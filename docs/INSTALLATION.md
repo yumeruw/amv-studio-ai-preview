@@ -11,7 +11,7 @@ Sous Windows, ouvrez le `.exe` ou le `.msi`. Téléchargez FFmpeg pour Windows e
 ## Linux desktop installation
 
 1. Choose the Ubuntu 24.04 x64 `.deb` to install with a graphical package manager that resolves dependencies. It declares FFmpeg and the system GStreamer plugins used for playback.
-2. For the AppImage, install FFmpeg, WebKitGTK 4.1, the applicable GTK/GStreamer packages and FUSE 2 compatibility from your distribution’s package manager. On Ubuntu 24.04 the FUSE compatibility package is `libfuse2t64`. In your file manager, open the AppImage’s **Properties → Permissions**, allow it to run as a program and open the file.
+2. The AppImage uses the host’s media stack. On Ubuntu 24.04 install `ffmpeg`, `libwebkit2gtk-4.1-0`, `libgtk-3-0t64`, `libayatana-appindicator3-1`, `gstreamer1.0-libav`, `gstreamer1.0-plugins-good`, `ca-certificates`, `curl` and `xdg-utils` through the package manager. FUSE must be available. In your file manager, open **Properties → Permissions**, allow the AppImage to run as a program and open it.
 
 Sous Linux, ouvrez le `.deb` dans votre gestionnaire de paquets pour installer ses dépendances. Pour l’AppImage, installez les bibliothèques nécessaires dans le gestionnaire de paquets, puis autorisez l’exécution dans les propriétés du fichier. Les instructions ciblent Ubuntu 24.04 x64.
 

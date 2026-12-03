@@ -32,7 +32,9 @@ Décrivez le montage et choisissez ses sources. L’agent peut rechercher des pl
 
 ## Visuels du logiciel
 
-Les captures seront ajoutées quand une version actuelle de l’application aura été photographiée avec des médias dont la diffusion est autorisée.
+![Écran d’accueil d’AMV Studio AI sous Ubuntu, sans projet récent](docs/brand/ubuntu-home.webp)
+
+Écran d’accueil de l’alpha lancée sous Ubuntu 24.04 avec un profil vide.
 
 ## Moteurs IA
 

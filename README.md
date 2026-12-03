@@ -32,7 +32,9 @@ Give the agent a brief and choose its source footage. It can search indexed shot
 
 ## App visuals
 
-Screenshots will be added when a capture of the current application with cleared sample media is available.
+![AMV Studio AI home screen on Ubuntu, with no recent projects](docs/brand/ubuntu-home.webp)
+
+Home screen of the alpha running on Ubuntu 24.04 with a fresh profile.
 
 ## AI engines
 
