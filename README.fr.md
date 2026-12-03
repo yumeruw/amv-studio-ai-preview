@@ -12,7 +12,11 @@ Préparez un AMV avec un agent de montage IA local, revoyez sa proposition sur u
 
 ## Téléchargements
 
-La première alpha publique est en préparation. Les paquets Windows et Linux seront accessibles ici après validation.
+[![EXE](https://img.shields.io/badge/Windows-x64%20EXE-6d3db7)](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.1.0-alpha.1/amv-studio-ai_0.1.0_x64-setup.exe) [![MSI](https://img.shields.io/badge/Windows-x64%20MSI-6d3db7)](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.1.0-alpha.1/amv-studio-ai_0.1.0_x64_en-US.msi) [![DEB](https://img.shields.io/badge/Linux-x64%20DEB-311847)](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.1.0-alpha.1/amv-studio-ai_0.1.0_amd64.deb) [![AppImage](https://img.shields.io/badge/Linux-x64%20AppImage-311847)](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.1.0-alpha.1/amv-studio-ai_0.1.0_amd64.AppImage)
+
+Les installateurs Windows sont non signés. Les paquets Linux ciblent Ubuntu 24.04 x64.
+
+[Notes de la préversion](https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.1.0-alpha.1) · [Empreintes SHA-256](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.1.0-alpha.1/SHA256SUMS.txt) · [Notices et sources tierces](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.1.0-alpha.1/THIRD-PARTY-NOTICES.zip)
 
 ## Le projet
 
@@ -40,7 +44,7 @@ Décrivez le montage et choisissez ses sources. L’agent peut rechercher des pl
 
 | Moteur | Rôle |
 | --- | --- |
-| FFmpeg, TransNetV2 et Search+ | Repèrent les coupes et mesurent des indices comme le mouvement et l’intensité. Le mode hybride TransNetV2 demande des poids compatibles, vérifiés séparément. |
+| FFmpeg, TransNetV2 et Search+ | Repèrent les coupes et mesurent des indices comme le mouvement et l’intensité. Le mode hybride TransNetV2 est réservé aux builds préparés avec des poids compatibles et vérifiés. |
 | SigLIP 2 et WD Tagger | Retrouvent des plans à partir d’une description et ajoutent des tags visuels. |
 | Analyse musicale intégrée et Librosa | Détectent les temps forts et estiment l’énergie pour caler le montage. Beat This! peut être évalué avec une installation locale compatible. |
 | Qwen et llama.cpp | Interprètent le brief, examinent des images choisies et proposent des actions via les outils du Studio. |

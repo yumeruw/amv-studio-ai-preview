@@ -12,7 +12,11 @@ Plan an anime music video with a local AI editing agent, review the proposal in 
 
 ## Downloads
 
-The first public alpha is in preparation. This section will link to the verified Windows and Linux packages when they are available.
+[![EXE](https://img.shields.io/badge/Windows-x64%20EXE-6d3db7)](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.1.0-alpha.1/amv-studio-ai_0.1.0_x64-setup.exe) [![MSI](https://img.shields.io/badge/Windows-x64%20MSI-6d3db7)](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.1.0-alpha.1/amv-studio-ai_0.1.0_x64_en-US.msi) [![DEB](https://img.shields.io/badge/Linux-x64%20DEB-311847)](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.1.0-alpha.1/amv-studio-ai_0.1.0_amd64.deb) [![AppImage](https://img.shields.io/badge/Linux-x64%20AppImage-311847)](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.1.0-alpha.1/amv-studio-ai_0.1.0_amd64.AppImage)
+
+Windows installers are unsigned. The Linux packages target Ubuntu 24.04 x64.
+
+[Alpha release notes](https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.1.0-alpha.1) · [SHA-256 checksums](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.1.0-alpha.1/SHA256SUMS.txt) · [Third-party notices and sources](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.1.0-alpha.1/THIRD-PARTY-NOTICES.zip)
 
 ## About the project
 
@@ -40,7 +44,7 @@ Home screen of the alpha running on Ubuntu 24.04 with a fresh profile.
 
 | Engine | Role |
 | --- | --- |
-| FFmpeg, TransNetV2 and Search+ | Detect cuts and measure visual signals such as motion and intensity. Hybrid TransNetV2 requires a separately verified compatible checkpoint. |
+| FFmpeg, TransNetV2 and Search+ | Detect cuts and measure visual signals such as motion and intensity. Hybrid TransNetV2 is available in development builds prepared with a verified compatible checkpoint. |
 | SigLIP 2 and WD Tagger | Rank indexed shots against a written description and add visual tags. |
 | Built-in music analysis and Librosa | Identify beats and estimate energy so the Studio can time edits to the music. Beat This! is available for evaluation with a compatible local setup. |
 | Qwen and llama.cpp | Interpret the brief, review selected frames and propose actions through the Studio’s editing tools. |
