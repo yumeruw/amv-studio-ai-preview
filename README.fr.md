@@ -8,7 +8,7 @@
 
 ![Alpha expérimentale](https://img.shields.io/badge/Alpha-expérimentale-8b5cf6) ![Systèmes](https://img.shields.io/badge/Systèmes-Windows%20%7C%20Linux-311847) ![Inférence](https://img.shields.io/badge/Inférence-locale-311847)
 
-Préparez un AMV avec un agent de montage IA local, revoyez sa proposition sur une timeline multipiste et finissez le montage à la main. AMV Studio AI travaille avec les vidéos et la musique que vous importez.
+AMV Studio AI est un logiciel de montage d’AMV pour Windows et Linux. Importez vos vidéos et votre musique, montez à la main ou générez un premier montage dans le Studio IA, puis reprenez-le sur la même timeline. Les analyses s’exécutent sur votre machine. L’installation de modules peut nécessiter un téléchargement. [Confidentialité et données locales](docs/PRIVACY.md)
 
 ## Téléchargements
 
@@ -18,72 +18,53 @@ Les installateurs Windows sont non signés. Les paquets Linux ciblent Ubuntu 24.
 
 [Notes de la préversion](https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.1.0-alpha.1) · [Empreintes SHA-256](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.1.0-alpha.1/SHA256SUMS.txt) · [Notices et sources tierces](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.1.0-alpha.1/THIRD-PARTY-NOTICES.zip)
 
-## Le projet
+## Les espaces de travail
 
-AMV Studio AI réunit un éditeur manuel et un Studio IA qui partagent le même projet et la même timeline. Les moteurs visuels, musicaux et narratifs travaillent sur le même montage. L’analyse et l’inférence s’exécutent sur votre machine. L’installation des modules facultatifs contacte leurs fournisseurs. [Confidentialité et données locales](docs/PRIVACY.md)
+- **Montage** réunit la médiathèque, le moniteur et la timeline multipiste. Vous pouvez découper et déplacer des clips, régler leur son et prévisualiser le résultat.
+- **Dérushage** détecte les coupes, conserve un index des plans et permet de les prévisualiser ou de les insérer dans le montage. SigLIP 2 ajoute la recherche par description. WD Tagger ajoute les tags visuels.
+- **Studio IA** analyse le rythme et l’énergie du morceau, puis assemble des plans à partir des sources retenues et de vos choix artistiques. Le montage obtenu reste modifiable.
+- **Paramètres** affiche l’état de FFmpeg et des modules installés. Vous pouvez y installer ou réparer les composants proposés.
+- **Exporter** crée un MP4 depuis le projet enregistré. L’encodage logiciel fonctionne sur CPU. Les options matérielles dépendent du pilote et de la configuration.
 
-## Agent de montage IA local
+![Médiathèque, aperçu et timeline dans l’espace Montage](docs/brand/preview-montage.png)
 
-Décrivez le montage et choisissez ses sources. L’agent peut rechercher des plans indexés, donner une direction artistique à chaque passage, générer un premier montage et proposer des retouches ciblées avec les outils de l’éditeur. Revoyez les plans, le rythme et les raccords avant d’appliquer sa proposition. Vous pouvez verrouiller les plans à conserver, annuler les retouches appliquées et noter vos choix artistiques dans le projet.
+Dans Montage, un plan de test est placé sur la première piste vidéo. Le moniteur affiche le résultat à la position de lecture.
 
-## Fonctionnalités
+![Aperçu et miniatures de trois plans détectés dans Dérushage](docs/brand/preview-shots.png)
 
-- Montage multipiste avec découpe, réglages audio, proxys et récupération des projets.
-- Dérushage, index des plans, recherche par description et tags visuels via les modules facultatifs compatibles.
-- Analyse de la musique, génération de montages et remplacement ciblé de plans.
-- Prévisualisation et export MP4 avec encodage logiciel ou accélération matérielle compatible.
-- Gestion des modèles et moteurs depuis les paramètres quand leur installation y est proposée.
+Le Dérushage a découpé cette vidéo de test en trois plans. On peut les parcourir et envoyer le plan sélectionné vers la timeline.
 
-## Visuels du logiciel
+![Forme d’onde et temps détectés dans le Studio IA](docs/brand/preview-studio.png)
 
-![Écran d’accueil d’AMV Studio AI sous Ubuntu, sans projet récent](docs/brand/ubuntu-home.webp)
+Le Studio IA affiche la forme d’onde et les repères rythmiques d’une piste de test analysée par le moteur intégré.
 
-Écran d’accueil de l’alpha lancée sous Ubuntu 24.04 avec un profil vide.
+## Créer un premier AMV
 
-## Moteurs IA
+1. Depuis l’accueil, ouvrez un projet existant ou cliquez sur **Ouvrir le montage** pour commencer une session libre.
+2. Importez vos vidéos dans la médiathèque ou ajoutez les fichiers ou dossiers depuis **Dérushage**.
+3. Dans **Dérushage**, sélectionnez les sources, cochez **Détecter les plans** et lancez l’analyse pour créer leur index. L’analyse par contenu et les tags sont facultatifs.
+4. Dans **Studio IA**, choisissez une musique du projet ou un fichier audio. Laissez le Studio l’analyser avec le moteur intégré ou avec Librosa, si vous l’avez installé. Parcourez les temps et les sections détectés.
+5. Dans **Vidéos à utiliser**, sélectionnez les sources indexées. Dans **Direction artistique**, donnez une direction à l’ensemble du montage ou ajustez un passage.
+6. Cliquez sur **Créer le montage** pour générer une première version.
+7. Revoyez les plans et les raccords dans le Studio. Remplacez un plan ou recréez un passage si nécessaire, puis affinez le montage sur la timeline.
+8. Enregistrez le projet. Dans **Montage**, cliquez sur **Exporter**, choisissez les réglages et lancez l’export MP4.
 
-| Moteur | Rôle |
-| --- | --- |
-| FFmpeg, TransNetV2 et Search+ | Repèrent les coupes et mesurent des indices comme le mouvement et l’intensité. Le mode hybride TransNetV2 est réservé aux builds préparés avec des poids compatibles et vérifiés. |
-| SigLIP 2 et WD Tagger | Retrouvent des plans à partir d’une description et ajoutent des tags visuels. |
-| Analyse musicale intégrée et Librosa | Détectent les temps forts et estiment l’énergie pour caler le montage. Beat This! peut être évalué avec une installation locale compatible. |
-| Qwen et llama.cpp | Interprètent le brief, examinent des images choisies et proposent des actions via les outils du Studio. |
+Pour ce parcours, il faut FFmpeg et FFprobe, des vidéos avec un index à jour et une musique analysée. Le moteur intégré suffit pour commencer. Librosa est recommandé pour une analyse rythmique plus détaillée. Le pack visuel OpenCV, SigLIP 2, WD Tagger, l’agent local et les accélérateurs sont facultatifs.
 
 ## Installation
 
-1. Sous Windows x64, ouvrez le programme `.exe` ou utilisez le paquet `.msi`. Si l’installateur le demande, installez le runtime Microsoft WebView2. Installez séparément FFmpeg et FFprobe 6.0 ou plus récents. [Installation Windows](docs/INSTALLATION.md#windows-desktop-installation)
-2. Sous Ubuntu 24.04 x64, ouvrez le `.deb` avec un gestionnaire qui résout les dépendances. Pour l’AppImage, installez les dépendances et autorisez son exécution depuis le gestionnaire de fichiers. [Installation Linux](docs/INSTALLATION.md#linux-desktop-installation)
-3. Ouvrez AMV Studio AI, créez un projet et importez une vidéo et une musique que vous avez le droit d’utiliser. Les modèles disponibles s’installent depuis les paramètres. Le montage manuel et l’export fonctionnent sans modèle téléchargé.
+- **Windows x64.** Ouvrez l’EXE ou le MSI. L’installateur peut lancer le programme Microsoft Evergreen si WebView2 manque. Au premier démarrage, utilisez **Installer FFmpeg** si l’application ne trouve pas de paire compatible.
+- **Ubuntu 24.04 x64.** Ouvrez le DEB avec un gestionnaire qui résout les dépendances, ou installez les bibliothèques système requises et rendez l’AppImage exécutable. WebKitGTK et GStreamer assurent notamment l’affichage et la lecture. Sous Linux, l’installation assistée de FFmpeg s’appuie sur PackageKit lorsqu’il est disponible.
 
-## Configuration matérielle
+FFmpeg et FFprobe doivent provenir du même build compatible, en version 6.0 ou ultérieure. Le guide détaille l’installation manuelle avec PowerShell, WinGet et APT ainsi que la vérification des empreintes. L’application installe un Python privé pour ses packs Librosa et OpenCV. Le montage de base et l’export logiciel fonctionnent sans Python ni modèle téléchargé. [Guide Windows et Linux](docs/INSTALLATION.md)
 
-Le montage de base fonctionne sur CPU. Les gros projets et les modules IA demandent davantage de mémoire et de stockage. Le modèle Qwen et son projecteur visuel occupent environ 6,24 Gio à eux seuls. L’accélération dépend de l’encodeur ou du modèle choisi, du pilote et de la mémoire GPU disponible. [Configuration et dépendances](docs/INSTALLATION.md#requirements)
+## État de l’alpha
 
-## Architecture technique
+La génération automatique produit déjà un premier montage. La sélection des plans, les raccords et la cohérence artistique restent irréguliers. Prévoyez une revue avant l’export.
 
-```mermaid
-flowchart LR
-    A[Vidéos autorisées] --> V[Détection et index des plans]
-    B[Musique] --> M[Rythme et énergie]
-    V --> D[Studio et agent IA local]
-    M --> D
-    C[Brief artistique] --> D
-    D --> R[Montage modifiable et revue]
-    R --> T[Timeline React et backend Rust]
-    T --> F[Export FFmpeg local]
-```
+L’agent conversationnel local est une preuve de concept distincte. Il peut chercher des plans indexés et proposer des retouches à partir d’une consigne, avec une fiabilité encore faible. Même une demande artistique simple peut être mal comprise ou mal appliquée. Enregistrez le projet avant d’ouvrir l’agent et vérifiez ses propositions sur la timeline.
 
-Tauri relie l’éditeur React au backend Rust, qui gère les projets, les autorisations des médias, les exports et les moteurs locaux. L’agent utilise les outils déclarés pour le projet actif. [Présentation technique](docs/PROJECT_OVERVIEW.md)
-
-## Limites actuelles
-
-L’alpha peut rater une action entre deux images examinées, choisir un raccord faible ou rendre une proposition incomplète. Vérifiez la continuité, le rythme et le son avant l’export. La validation varie selon le système, le pilote et le module installé. Les poids TransNetV2 et le moteur Beat This! ne sont distribués séparément que si leurs conditions sont vérifiées.
-
-## Feuille de route
-
-- Valider davantage de configurations Windows et Linux, de formats et de GPU.
-- Évaluer la continuité et la reconnaissance des personnages sur des séquences annotées.
-- Améliorer la révision des montages et la précision des remplacements ciblés.
+La validation doit se poursuivre sur une installation Windows vierge et sur Linux natif, notamment pour l’installation des dépendances, AppImage avec FUSE et la lecture sur une sortie audio physique. Les parcours CUDA, NVDEC et NVENC restent à qualifier sur du matériel compatible.
 
 ## Licence et crédits
 

@@ -1,4 +1,5 @@
 //! Optional PyTorch environments. A runtime is isolated from model weights and indexes.
+use crate::external_process::{background_command, python_command, python_program};
 use std::{
     fs,
     io::{self, Read},
@@ -87,7 +88,7 @@ pub(crate) fn check_backend(
         "{DEVICE_WORKER}\nimport safetensors, numpy\nfrom PIL import Image\nassert torch.__version__ == '{version}'\nassert numpy.__version__ == '2.2.6'\ndevice = select_device('{}')\nassert (torch.ones(1, device=device) + 1).item() == 2",
         backend.name()
     );
-    let mut command = Command::new(python);
+    let mut command = python_command(python);
     command.args(["-I", "-B", "-c", &script]);
     run(
         &mut command,
@@ -205,7 +206,7 @@ pub(crate) fn command_uv(
         Ok(size == bytes && format!("{:x}", hash.finalize()) == digest)
     };
     if !verified(&local)? {
-        let mut curl = Command::new("curl");
+        let mut curl = background_command("curl");
         curl.args([
             "-q",
             "--fail",
@@ -241,7 +242,7 @@ pub(crate) fn command_uv(
         fs::copy(&local, &temporary).map_err(|e| e.to_string())?;
         fs::rename(temporary, cached).map_err(|e| e.to_string())?;
     }
-    let mut tar = Command::new("tar");
+    let mut tar = background_command("tar");
     tar.env_remove("TAR_OPTIONS")
         .current_dir(scratch)
         .arg("-xf")
@@ -254,7 +255,7 @@ pub(crate) fn command_uv(
         check,
         discard_stdout,
     )?;
-    let mut uv = Command::new(scratch.join(member));
+    let mut uv = background_command(scratch.join(member));
     uv.env("UV_CACHE_DIR", downloads.join("wheels"))
         .env("UV_PYTHON_INSTALL_DIR", root.join("managed-python"));
     Ok(uv)
@@ -292,7 +293,7 @@ pub(crate) fn prepare_environment(
     check: &impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
     let make_command = || {
-        let mut command = Command::new(uv.get_program());
+        let mut command = background_command(uv.get_program());
         command.envs(
             uv.get_envs()
                 .filter_map(|(key, value)| value.map(|value| (key, value))),
@@ -335,7 +336,9 @@ pub(crate) fn prepare_environment(
             "unsafe-best-match",
         ]);
     }
-    deps.arg("--python").arg(python(staging)).arg(lock);
+    deps.arg("--python")
+        .arg(python_program(python(staging)))
+        .arg(lock);
     run(
         &mut deps,
         "Installation des dépendances Python",

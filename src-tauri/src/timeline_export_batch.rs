@@ -140,7 +140,7 @@ fn render_video(
         }
         let _ = write!(graph, "concat=n={}:v=1:a=0[vout]", group.len());
         write_export_graph(&path, &graph)?;
-        let mut command = ffmpeg_render_command();
+        let mut command = ffmpeg_render_command()?;
         command.args(["-filter_complex_threads", "2"]);
         append_ffmpeg_inputs(&mut command, &inputs, decoder, &fps, true);
         GraphArgument::File(graph_option, &path).append_to(&mut command);
@@ -300,7 +300,7 @@ fn render_audio(
         let mut graph = String::new();
         append_audio_graph(&mut graph, &clips, start, end - start);
         write_export_graph(graph_path, &graph)?;
-        let mut command = ffmpeg_render_command();
+        let mut command = ffmpeg_render_command()?;
         command.args(["-filter_complex_threads", "2"]);
         append_ffmpeg_inputs(&mut command, &inputs, None, "", true);
         GraphArgument::File(graph_option, graph_path).append_to(&mut command);
@@ -394,7 +394,7 @@ pub(super) fn encode(
     control: &ExportControl,
     progress: impl FnMut(f64),
 ) -> Result<(), String> {
-    let mut command = ffmpeg_render_command();
+    let mut command = ffmpeg_render_command()?;
     command
         .args([
             "-filter_complex_threads",

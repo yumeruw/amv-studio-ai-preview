@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { convertFileSrc } from '@tauri-apps/api/core';
+import { usePlayableMediaUrl } from './playableMedia';
 
 export default function SourceExcerpt({ source, start, end, error, label, muted, className, renderControls, playbackRate = 1 }: {
   source: string; start: number; end: number; error: string; label?: string; muted?: boolean; className?: string;
@@ -7,6 +7,7 @@ export default function SourceExcerpt({ source, start, end, error, label, muted,
   renderControls?: (player: RefObject<HTMLVideoElement | null>) => ReactNode;
 }) {
   const [failed, setFailed] = useState(false);
+  const playback = usePlayableMediaUrl(source);
   const player = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     const video = player.current;
@@ -16,9 +17,9 @@ export default function SourceExcerpt({ source, start, end, error, label, muted,
       video.playbackRate = playbackRate;
     }
   }, [start, end, playbackRate]);
-  if (failed) return <p role="alert">{error}</p>;
+  if (failed || playback?.failed) return <p role="alert">{error}</p>;
   return <><video ref={player} controls={!renderControls} preload="metadata" playsInline muted={muted}
-    className={className} aria-label={label} src={convertFileSrc(source)}
+    className={className} aria-label={label} src={playback?.url}
     onError={() => setFailed(true)}
     onLoadedMetadata={(event) => { event.currentTarget.currentTime = start; event.currentTarget.playbackRate = playbackRate; }}
     onSeeking={(event) => {

@@ -1,3 +1,4 @@
+use crate::external_process::python_command;
 use std::{
     collections::HashMap,
     fs,
@@ -267,7 +268,7 @@ fn worker(
     let work = Scratch::new(root)?;
     fs::write(work.0.join("worker.py"), WORKER).map_err(|e| e.to_string())?;
     fs::write(work.0.join("analysis_protocol.py"), PROTOCOL).map_err(|e| e.to_string())?;
-    let mut command = Command::new(python);
+    let mut command = python_command(python);
     command
         .current_dir(&work.0)
         .args(["-I", "-B", "worker.py"])

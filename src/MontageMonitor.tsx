@@ -1,6 +1,7 @@
 import { useInterfaceText } from './LocaleProvider';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { convertFileSrc } from '@tauri-apps/api/core';
+import { playableMediaUrl } from './playableMedia';
 import { allowAudioPreview, allowImagePreview, allowVideoPreview, errorMessage } from './projectApi';
 import type { ActiveTimelineMedia } from './timelinePlayback';
 import { areTimelineSourcesReady, montageMediaElementVolume, prepareTimelinePlayback } from './timelinePlayback';
@@ -352,7 +353,7 @@ function MontageMonitor({ project, projectPath, timeClock, playing, seekRevision
           : media.media_type === 'audio'
             ? allowAudioPreview(media.path, projectPath)
             : allowImagePreview(media.path, projectPath);
-        const cached = request.then((path) => convertFileSrc(path));
+        const cached = request.then((path) => media.media_type === 'image' ? convertFileSrc(path) : playableMediaUrl(path));
         cacheRef.current.set(key, cached);
         void cached.then((url) => {
           if (mountedRef.current && cacheRef.current.get(key) === cached) {

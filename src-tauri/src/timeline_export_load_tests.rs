@@ -146,7 +146,8 @@ fn exports_large_timelines_with_long_original_paths() {
                 .abs()
                 < 0.00001
         );
-        let pixels = hidden_command("ffmpeg")
+        let pixels = media_command("ffmpeg")
+            .unwrap()
             .args(["-v", "error", "-xerror", "-i"])
             .arg(&export)
             .args([

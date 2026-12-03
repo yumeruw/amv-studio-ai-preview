@@ -1,3 +1,5 @@
-# AMV STUDIO AI
+# AMV Studio AI
 
-[Read the English overview](README.md) · [Lire en français](README.fr.md)
+[English overview and quick start](README.md) · [Lire en français](README.fr.md)
+
+[Windows installation](docs/INSTALLATION.md#windows-desktop-installation) · [Linux installation](docs/INSTALLATION.md#linux-desktop-installation)

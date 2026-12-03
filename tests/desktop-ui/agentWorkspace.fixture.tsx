@@ -62,6 +62,8 @@ function Fixture() {
     return { ...refreshed, modified_at: 1 };
   });
   return <LocaleProvider><EditorScreen project={project} session={session} onProjectChanged={setProject}
+    mediaDependencies={{ value: { platform: 'windows', arch: 'x86_64', version: '9.1', can_install: true, details: null },
+      error: undefined, refresh: () => {} }}
     startWithProjectDialog={false} onProjectOpened={async () => {}} onSaved={() => {}}
     recoveryId={null} recovered={false} recoveredSourceChanged={false} onRecoveryResolved={() => {}} onBack={async () => {}} /></LocaleProvider>;
 }
@@ -116,6 +118,7 @@ async function run() {
       case 'agent_runtime_status': return simulateInference
         ? { state: 'ready', device: 'cpu', contextTokens: 32768, memoryRisk: false } : { state: 'unloaded' };
       case 'list_indexed_sources': return library;
+      case 'librosa_status': return { supported: true, present: false, ready: false, details: null };
       case 'allow_video_preview': case 'allow_audio_preview': return args.path;
       case 'get_video_thumbnail': case 'get_audio_waveform': return '/cache/shot.jpg';
       case 'get_video_thumbnails':

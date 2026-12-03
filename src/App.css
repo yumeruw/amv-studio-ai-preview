@@ -62,6 +62,23 @@ button:focus-visible { outline: 1px solid #d7b5eb; outline-offset: 1px; }
   flex-direction: column;
 }
 
+.dependency-notice {
+  align-self: flex-start;
+  max-width: min(100%, 38rem);
+  padding: .65rem .85rem;
+  border: 1px solid #55436d;
+  border-radius: .55rem;
+  background: #1d152b;
+}
+
+.dependency-notice p {
+  margin: .35rem 0;
+}
+
+.dependency-notice .analysis-controls {
+  flex-wrap: wrap;
+}
+
 .welcome-screen,
 .home-screen,
 .settings-screen {

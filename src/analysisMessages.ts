@@ -21,6 +21,8 @@ export const analysisMessages = {
   libraryChecking: ["Chargement de la bibliothèque…", "Loading the library…"],
   engine: ['Moteur d’analyse', 'Analysis engine'],
   librosa: ['Librosa (recommandé)', 'Librosa (recommended)'],
+  librosaUnavailable: ['Librosa (indisponible)', 'Librosa (unavailable)'],
+  useBuiltIn: ['Utiliser l’analyse intégrée', 'Use built-in analysis'],
   builtIn: ['Analyse intégrée (Rust)', 'Built-in analysis (Rust)'],
   verifyBeatThis: ['Vérification de Beat This!…', 'Checking Beat This!…'],
   beatThisUnavailable: ["Beat This! est indisponible. Vérifiez le modèle dans Paramètres → Analyse musicale ou choisissez un autre moteur.", "Beat This! is unavailable. Check the model under Settings → Music analysis or switch engines."],

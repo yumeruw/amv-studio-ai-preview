@@ -13,6 +13,8 @@ import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialo
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import './EditorScreen.css';
 import SettingsScreen from './SettingsScreen';
+import { MediaDependencyControls, type MediaDependencyState } from './DependencySetup';
+import { playableMediaUrl } from './playableMedia';
 import AnalysisWorkspace, { AnalysisTaskIndicator, type AnalysisMode, type ShotRange } from './AnalysisWorkspace';
 import { transferStudioMontage, type MontagePlan } from './automaticMontage';
 import { validateTimelineDocument } from './timelineEditorAdapter';
@@ -120,6 +122,7 @@ interface Props {
   project: ProjectDocument | null;
   session: ProjectSessionInfo | null;
   startWithProjectDialog: boolean;
+  mediaDependencies: MediaDependencyState;
   onProjectChanged: (project: ProjectDocument) => void;
   onProjectOpened: (session: ProjectSessionResponse) => Promise<void>;
   onSaved: () => void;
@@ -446,7 +449,8 @@ function ExportProgressStatus({ locale, phase, progress, timing }: {
 
 const EditorScreen = ({
   project,
-  session,
+  session: workspaceSession,
+  mediaDependencies,
   startWithProjectDialog,
   onProjectChanged,
   onProjectOpened,
@@ -457,6 +461,7 @@ const EditorScreen = ({
   onRecoveryResolved,
   onBack,
 }: Props) => {
+  const session = workspaceSession?.path ? workspaceSession : null;
   const { t: ui, count: uiCount, percent, preciseNumber, seconds } = useInterfaceLocalizer();
   const { locale } = useLocale();
   const exportLanguage = useMemo(() => createLocalizer(locale, exportMessages), [locale]);
@@ -483,8 +488,8 @@ const EditorScreen = ({
   }));
   const [montageAgentHost, setMontageAgentHost] = useState<HTMLDivElement | null>(null);
   const montageAgentVisible = agentOpen && analysisMode === null && !showApplicationSettings;
-  const analysisContext = useRef({ project, session, analysisMode });
-  analysisContext.current = { project, session, analysisMode };
+  const analysisContext = useRef({ project, session: workspaceSession, analysisMode });
+  analysisContext.current = { project, session: workspaceSession, analysisMode };
   const [exportPath, setExportPath] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [exportPhase, setExportPhase] = useState<ExportPhase>('idle');
@@ -655,7 +660,7 @@ const EditorScreen = ({
     else onProjectChanged(next);
   };
   const insertAnalyzedShot = async (path: string, scene: ShotRange) => {
-    const sessionId = session?.session_id;
+    const sessionId = workspaceSession?.session_id;
     const findMedia = (document: ProjectDocument) => document.media.find((item) =>
       normalizeMediaPath(item.path) === normalizeMediaPath(path));
     const imported = project && findMedia(project) ? undefined : (await createMediaReferences([path]))[0];
@@ -672,7 +677,7 @@ const EditorScreen = ({
   };
 
   const applyAutomaticMontage = async (plan: MontagePlan, signal: AbortSignal, sources: string[]) => {
-    if (!session || !project || !canEditTimeline() || plan.fps !== project.fps) {
+    if (!workspaceSession || !project || !canEditTimeline() || plan.fps !== project.fps) {
       throw new Error(ui('proposalProjectChanged'));
     }
     const paths = [...new Set([plan.music, ...plan.cuts.map(({ source }) => source)])];
@@ -682,7 +687,7 @@ const EditorScreen = ({
     const imported = missing.length ? await createMediaReferences(missing) : [];
     signal.throwIfAborted();
     const current = analysisContext.current;
-    if (current.session?.session_id !== session.session_id || current.project !== project
+    if (current.session?.session_id !== workspaceSession.session_id || current.project !== project
       || current.analysisMode !== 'automatic' || !canEditTimeline()) {
       throw new Error(ui('verificationProjectChanged'));
     }
@@ -1138,7 +1143,7 @@ const EditorScreen = ({
     setCollapsedMediaFolders((current) => current.includes(folder) ? current.filter((item) => item !== folder) : [...current, folder]);
   };
 
-  const handleSaveAs = async (): Promise<boolean> => {
+  const handleSaveAs = async (studioSources?: string[]): Promise<boolean> => {
     if (activeMediaOperation.current || !project) return false;
     activeMediaOperation.current = 'save';
     setLoading(true);
@@ -1160,8 +1165,11 @@ const EditorScreen = ({
         throw new Error(ui('projectExtension'));
       }
       const projectPath = extension ? selectedPath : `${selectedPath}.amvproj`;
+      const document = studioSources
+        ? { ...project, studio_sources: studioSources.length ? [...new Set(studioSources)] : undefined }
+        : project;
       const saved = await createProjectFromDocumentAtPath(
-        projectPath, project, recoveryIdRef.current ?? undefined, session?.session_id,
+        projectPath, document, recoveryIdRef.current ?? undefined, session?.session_id,
       );
       await onProjectOpened(saved);
       markProjectSaved(saved.document);
@@ -1183,7 +1191,7 @@ const EditorScreen = ({
   const handleSave = async (studioSources?: string[]): Promise<boolean> => {
     if (activeMediaOperation.current) return false;
     if (!project) return false;
-    if (!session) return handleSaveAs();
+    if (!session) return handleSaveAs(studioSources);
     activeMediaOperation.current = 'save';
     setLoading(true);
     setError(null);
@@ -1948,8 +1956,8 @@ const EditorScreen = ({
         : item.media_type === 'audio'
           ? await allowAudioPreview(item.path, session?.path)
           : await allowImagePreview(item.path, session?.path);
-      if (previewRequestRef.current !== requestId) return;
-      setPreviewUrl(convertFileSrc(canonicalPath));
+      const url = item.media_type === 'image' ? convertFileSrc(canonicalPath) : await playableMediaUrl(canonicalPath);
+      if (previewRequestRef.current === requestId) setPreviewUrl(url);
     } catch (cause) {
       if (previewRequestRef.current !== requestId) return;
       setPreviewLoading(false);
@@ -2853,11 +2861,11 @@ const EditorScreen = ({
             {ui('montage')}
           </button>
           <button type="button" aria-pressed={analysisMode === 'shots'} className={analysisMode === 'shots' ? 'active' : ''}
-            disabled={!session || loading || importing || exporting} title={!session ? ui('saveBeforeShotWorkspace') : ui('openShotWorkspace')}
+            disabled={!workspaceSession || loading || importing || exporting} title={ui('openShotWorkspace')}
             onClick={() => navigateEditorWorkspace('shots')}>
             {ui('shotWorkspace')}
           </button>
-          <button type="button" disabled={!session || loading || importing || exporting}
+          <button type="button" disabled={!workspaceSession || loading || importing || exporting}
             aria-pressed={analysisMode === 'automatic'} className={analysisMode === 'automatic' ? 'active' : ''}
             onClick={() => navigateEditorWorkspace('automatic')}>{ui('studioWorkspace')}</button>
         </nav>
@@ -2886,6 +2894,7 @@ const EditorScreen = ({
       </header>
 
       {error && <div className="editor-save-error" role="alert"><OperationErrorContent error={error} fallback={ui('unexpectedError')} /></div>}
+      {!analysisMode && <MediaDependencyControls status={mediaDependencies} onlyIfNeeded />}
       <div className={montageAgentVisible ? 'amv-agent-layout amv-agent-layout-open' : 'amv-agent-layout'}>
       <div
         className={`editor-body ${dropHoverTarget === 'workspace' ? 'editor-body-drop-target' : ''}`}
@@ -3492,7 +3501,7 @@ const EditorScreen = ({
           style={{ height: `${timelineHeight}px` }}
         >
           {project && <ProjectTimeline
-            key={session?.session_id ?? project.id}
+            key={project.id}
             project={project}
             projectPath={session?.path ?? undefined}
             controlsRef={projectTimelineRef}
@@ -3860,11 +3869,12 @@ const EditorScreen = ({
         </div>,
         document.body
       )}
-      {session && project && <AnalysisWorkspace key={session.session_id}
-        mode={analysisMode} sessionId={session.session_id} projectPath={session.path} media={media} fps={project.fps}
+      {workspaceSession && project && <AnalysisWorkspace key={project.id}
+        mode={analysisMode} sessionId={workspaceSession.session_id} projectPath={session?.path} media={media} fps={project.fps}
+        mediaDependencies={mediaDependencies}
         direction={project.studio_direction} onDirection={(direction) => {
           const current = analysisContext.current;
-          if (current.project && current.session?.session_id === session.session_id) {
+          if (current.project && current.session?.session_id === workspaceSession.session_id) {
             onProjectChanged({ ...current.project, studio_direction: direction });
           }
         }}
@@ -3874,12 +3884,13 @@ const EditorScreen = ({
         onAgentTimeline={(base, next) => {
           const current = analysisContext.current;
           const timeline = projectTimelineRef.current;
-          if (!timeline || !current.project || current.session?.session_id !== session.session_id) return false;
+          if (!timeline || !current.project || current.session?.session_id !== workspaceSession.session_id) return false;
           return publishMontageAgentEdit(base, next, current.project, timeline.commitExternalChange);
         }}
         settingsOpen={Boolean(showApplicationSettings)} onOpenCutsSettings={() => setShowApplicationSettings('cuts')} />}
       {showApplicationSettings && (
         <SettingsScreen variant="overlay" initialSection={showApplicationSettings === 'cuts' ? 'cuts' : undefined}
+          mediaDependencies={mediaDependencies}
           onBack={() => setShowApplicationSettings(false)} />
       )}
       {closeProtectionStatus !== 'ready' && (

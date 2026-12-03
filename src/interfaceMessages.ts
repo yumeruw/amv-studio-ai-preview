@@ -366,6 +366,7 @@ export const interfaceMessages = {
   visualMetricsUnavailable: ["Les mesures visuelles ne sont pas disponibles.", "Visual measurements are unavailable."],
   usableSemanticShots: ["{value1} · {value2}/{value3} plans analysés par SigLIP 2.", "{value1} · SigLIP 2 analyzed {value2} of {value3} shots."],
   analysisFailed: ["Analyse impossible.", "Could not analyze the video."],
+  musicAnalysisFailed: ["L’analyse musicale a échoué.", "Could not analyze the music."],
   indexingSources: ["Indexation des sources…", "Indexing sources…"],
   indexingFailed: ["Indexation impossible.", "Could not index the sources."],
   operationInterrupted: ["Opération interrompue.", "Operation interrupted."],

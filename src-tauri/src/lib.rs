@@ -1,3 +1,4 @@
+use crate::external_process::{background_command, media_command};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
@@ -5,9 +6,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
-
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -17,8 +15,12 @@ use uuid::Uuid;
 mod ai_torch_runtime;
 mod analysis_worker;
 mod export_process;
+mod external_process;
 mod intelligence_settings;
+#[cfg(target_os = "linux")]
+mod linux_media;
 mod local_agent;
+mod media_dependencies;
 mod music_analysis;
 mod semantic_model;
 mod semantic_search;
@@ -880,6 +882,39 @@ fn register_project_session(
     })
 }
 
+#[tauri::command]
+fn create_draft_session(
+    document: ProjectDocument,
+    sessions: State<'_, ProjectSessions>,
+) -> Result<ProjectSessionResponse, String> {
+    register_draft_session(sessions.inner(), document)
+}
+
+fn register_draft_session(
+    sessions: &ProjectSessions,
+    document: ProjectDocument,
+) -> Result<ProjectSessionResponse, String> {
+    validate_document(&document)?;
+    let session_id = Uuid::new_v4().to_string();
+    sessions.sessions.lock().map_err(|e| e.to_string())?.insert(
+        session_id.clone(),
+        ProjectSession {
+            // Drafts have no file or relative media base. File-only operations
+            // continue to require a saved project.
+            path: PathBuf::new(),
+            project_id: document.id.clone(),
+            last_saved_content: Vec::new(),
+            proxies: HashSet::new(),
+            proxy_access: HashSet::new(),
+        },
+    );
+    Ok(ProjectSessionResponse {
+        session_id,
+        path: String::new(),
+        document,
+    })
+}
+
 fn resolve_project_session(
     sessions: &ProjectSessions,
     session_id: &str,
@@ -895,6 +930,9 @@ fn resolve_project_session(
 
     if session.project_id != document_id {
         return Err("Project document identifier does not match its session".into());
+    }
+    if session.path.as_os_str().is_empty() {
+        return Err("saveProjectFirst".into());
     }
     if !session.path.is_file() {
         return Err("Project file was moved, deleted, or is inaccessible".into());
@@ -2482,7 +2520,7 @@ fn open_project_folder_path(project_path: &Path) -> Result<(), String> {
         let windows_dir = std::env::var_os("WINDIR")
             .ok_or_else(|| "Could not locate Windows Explorer".to_string())?;
         let explorer = PathBuf::from(windows_dir).join("explorer.exe");
-        Command::new(explorer)
+        background_command(explorer)
             .arg(folder)
             .spawn()
             .map_err(|error| format!("Could not open the project folder: {error}"))?;
@@ -2506,7 +2544,7 @@ fn open_project_folder_path(project_path: &Path) -> Result<(), String> {
 
 #[cfg(target_os = "linux")]
 fn project_folder_opener(folder: &Path) -> Command {
-    let mut command = Command::new("xdg-open");
+    let mut command = background_command("xdg-open");
     command.arg(folder);
     command
 }
@@ -2923,8 +2961,8 @@ fn probe_av_media(path: &Path) -> Result<(MediaType, Option<Value>), String> {
         .map_err(|error| format!("Analyse impossible pour « {} » : {error}", path.display()))
 }
 
-fn av_probe_command(path: &Path) -> Command {
-    let mut command = Command::new("ffprobe");
+fn av_probe_command(path: &Path) -> Result<Command, String> {
+    let mut command = media_command("ffprobe")?;
     command.args([
         "-v",
         "error",
@@ -2933,15 +2971,13 @@ fn av_probe_command(path: &Path) -> Command {
         "-of",
         "json",
     ]);
-    #[cfg(windows)]
-    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     command.args(export_process::LOCAL_MEDIA_INPUT).arg(path);
-    command
+    Ok(command)
 }
 
 fn probe_av_streams(path: &Path) -> Result<FfprobeOutput, String> {
     let (output, truncated) = export_process::run(
-        &mut av_probe_command(path),
+        &mut av_probe_command(path)?,
         "FFprobe",
         Some(export_process::PROBE_TIMEOUT),
         || Ok(()),
@@ -3049,9 +3085,7 @@ fn create_media_reference(path: String) -> Result<MediaReference, String> {
     .and_then(|stream| stream.index)
     .ok_or_else(|| format!("Le flux principal de « {name} » est introuvable."))?;
     let stream = format!("0:{primary}");
-    let mut command = Command::new("ffmpeg");
-    #[cfg(windows)]
-    command.creation_flags(0x0800_0000);
+    let mut command = media_command("ffmpeg")?;
     command
         .args(["-hide_banner", "-loglevel", "error", "-xerror"])
         .args(export_process::LOCAL_MEDIA_INPUT)
@@ -3208,6 +3242,17 @@ fn allow_audio_preview(
         &path,
         project_path.as_deref(),
     )
+}
+
+#[tauri::command]
+fn playable_media_url(app: tauri::AppHandle, path: String) -> Result<Option<String>, String> {
+    #[cfg(target_os = "linux")]
+    return linux_media::playable_media_url(app, path);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (app, path);
+        Ok(None)
+    }
 }
 
 fn authorize_media_preview(
@@ -3519,7 +3564,7 @@ fn create_audio_waveform_cache(path: &Path, cache_dir: &Path) -> Result<PathBuf,
             .unwrap_or("audio-waveform"),
         Uuid::new_v4()
     ));
-    let mut command = Command::new("ffmpeg");
+    let mut command = media_command("ffmpeg")?;
     command
         .args(["-hide_banner", "-loglevel", "error", "-y"])
         .args(export_process::LOCAL_MEDIA_INPUT);
@@ -3538,8 +3583,6 @@ fn create_audio_waveform_cache(path: &Path, cache_dir: &Path) -> Result<PathBuf,
         "-f",
         "image2",
     ]);
-    #[cfg(windows)]
-    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let result = export_process::run(
         command.arg(&temp_path),
         "FFmpeg",
@@ -3815,7 +3858,7 @@ fn extract_video_frame_to_bmp(
     output_path: &Path,
     seek_seconds: f64,
 ) -> Result<(), String> {
-    let mut command = Command::new("ffmpeg");
+    let mut command = media_command("ffmpeg")?;
     command.args([
         "-hide_banner",
         "-loglevel",
@@ -3841,8 +3884,6 @@ fn extract_video_frame_to_bmp(
             "-vcodec",
             "bmp",
         ]);
-    #[cfg(windows)]
-    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
 
     export_process::run(
         command.arg(output_path),
@@ -4124,6 +4165,18 @@ async fn get_project_thumbnail(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = tauri::generate_context!();
+    #[cfg(target_os = "linux")]
+    let (context, media_server) = {
+        let mut context = context;
+        let server = linux_media::MediaServer::bind().ok();
+        if let Some((server, _)) = &server {
+            let security = &mut context.config_mut().app.security;
+            server.allow_in_csp(&mut security.csp);
+            server.allow_in_csp(&mut security.dev_csp);
+        }
+        (context, server)
+    };
     tauri::Builder::default()
         .manage(ProjectSessions::default())
         .manage(ExportJobs::default())
@@ -4150,7 +4203,20 @@ pub fn run() {
             }
         })
         .plugin(tauri_plugin_dialog::init())
+        .setup(move |app| {
+            #[cfg(windows)]
+            external_process::set_managed_media_root(test_paths::dir(app.handle(), "local-data")?);
+            #[cfg(target_os = "linux")]
+            if let Some((server, listener)) = media_server {
+                server.serve(listener, app.asset_protocol_scope());
+                app.manage(server);
+            }
+            #[cfg(not(any(windows, target_os = "linux")))]
+            let _ = app;
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
+            create_draft_session,
             create_project_at_path,
             create_project_from_document_at_path,
             open_project_at_path,
@@ -4170,6 +4236,7 @@ pub fn run() {
             create_media_references,
             allow_video_preview,
             allow_audio_preview,
+            playable_media_url,
             wave_recovery::recover_wave_copy,
             wave_recovery::find_recovered_wave_copy,
             allow_image_preview,
@@ -4180,6 +4247,8 @@ pub fn run() {
             analyze_music,
             cancel_music_analysis,
             check_beat_this_installation,
+            music_analysis::python::librosa_status,
+            media_dependencies::media_dependencies_status,
             intelligence_settings::read_intelligence_settings,
             analyze_video_shots,
             shot_analysis::list_indexed_sources,
@@ -4210,7 +4279,7 @@ pub fn run() {
             cancel_timeline_export,
             export_timeline_mp4
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
@@ -4230,6 +4299,7 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::external_process::media_tool_available;
     use std::env;
 
     #[cfg(target_os = "linux")]
@@ -4249,10 +4319,7 @@ mod tests {
     }
 
     fn ffmpeg_available() -> bool {
-        Command::new("ffmpeg")
-            .arg("-version")
-            .output()
-            .is_ok_and(|output| output.status.success())
+        media_tool_available("ffmpeg")
     }
 
     fn create_test_image(path: &Path, width: u32, height: u32, format: &str) -> bool {
@@ -4260,7 +4327,7 @@ mod tests {
             return false;
         }
         let source = format!("color=c=0x7864a0:s={width}x{height}");
-        let mut command = Command::new("ffmpeg");
+        let mut command = media_command("ffmpeg").unwrap();
         command.args([
             "-v",
             "error",
@@ -4275,8 +4342,6 @@ mod tests {
             command.args(["-q:v", "2"]);
         }
         command.arg("-y");
-        #[cfg(windows)]
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         command.arg(path);
         command
             .output()
@@ -4288,13 +4353,11 @@ mod tests {
             return false;
         }
         let source = format!("color=c=0x7864a0:s={width}x{height}:d=2");
-        let mut command = Command::new("ffmpeg");
+        let mut command = media_command("ffmpeg").unwrap();
         command.args([
             "-v", "error", "-f", "lavfi", "-i", &source, "-t", "2", "-c:v", "mpeg4", "-pix_fmt",
             "yuv420p", "-an", "-y",
         ]);
-        #[cfg(windows)]
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         command.arg(path);
         command
             .output()
@@ -4308,7 +4371,7 @@ mod tests {
         let source = format!(
             "aevalsrc=sin(2*PI*440*t)*(0.15+0.85*abs(sin(2*PI*0.4*t))):s=44100:d={duration_seconds}"
         );
-        let mut command = Command::new("ffmpeg");
+        let mut command = media_command("ffmpeg").unwrap();
         command.args([
             "-hide_banner",
             "-loglevel",
@@ -4321,8 +4384,6 @@ mod tests {
             "pcm_s16le",
             "-y",
         ]);
-        #[cfg(windows)]
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         command.arg(path);
         command
             .output()
@@ -5511,6 +5572,13 @@ mod tests {
             missing: false,
         });
 
+        let draft = register_draft_session(&sessions, document.clone()).unwrap();
+        assert!(draft.path.is_empty());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        assert_eq!(
+            save_project_in_session(&sessions, &draft.session_id, document.clone()).unwrap_err(),
+            "saveProjectFirst"
+        );
         let created =
             create_project_from_document_file(&sessions, &path, document.clone(), None).unwrap();
         assert_eq!(created.document.name, "Saved AMV");
@@ -5521,6 +5589,7 @@ mod tests {
             fs::canonicalize(&path).unwrap().to_string_lossy()
         );
         assert!(fs::read_to_string(path).unwrap().contains("source.mp4"));
+        remove_project_session(&sessions, &draft.session_id).unwrap();
         remove_project_session(&sessions, &created.session_id).unwrap();
         let reopened = open_project_file(&sessions, Path::new(&created.path)).unwrap();
         assert_eq!(reopened.document.id, document.id);
@@ -6612,14 +6681,13 @@ mod tests {
 
     #[test]
     fn media_reference_import_validates_existing_supported_files() {
-        if Command::new("ffmpeg").arg("-version").output().is_err()
-            || Command::new("ffprobe").arg("-version").output().is_err()
-        {
+        if !ffmpeg_available() || !media_tool_available("ffprobe") {
             return;
         }
         let dir = temp_dir();
         let image = dir.join("poster.PNG");
-        let output = Command::new("ffmpeg")
+        let output = media_command("ffmpeg")
+            .unwrap()
             .args([
                 "-v",
                 "error",
@@ -6669,7 +6737,8 @@ mod tests {
             ),
         ] {
             let path = dir.join(name);
-            let result = Command::new("ffmpeg")
+            let result = media_command("ffmpeg")
+                .unwrap()
                 .args(["-v", "error"])
                 .args(args)
                 .arg("-y")
@@ -6948,11 +7017,8 @@ mod tests {
 
     #[test]
     fn ffprobe_imports_real_audio_when_ffprobe_is_installed() {
-        match Command::new("ffprobe").arg("-version").output() {
-            Ok(output) if output.status.success() => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return,
-            Ok(output) => panic!("FFprobe availability check failed: {}", output.status),
-            Err(error) => panic!("Could not check FFprobe availability: {error}"),
+        if !media_tool_available("ffprobe") {
+            return;
         }
 
         let dir = temp_dir();
@@ -6992,21 +7058,15 @@ mod tests {
 
     #[test]
     fn ffprobe_imports_real_video_when_ffmpeg_tools_are_installed() {
-        let ffmpeg_available = Command::new("ffmpeg")
-            .arg("-version")
-            .output()
-            .is_ok_and(|output| output.status.success());
-        let ffprobe_available = Command::new("ffprobe")
-            .arg("-version")
-            .output()
-            .is_ok_and(|output| output.status.success());
+        let ffmpeg_available = ffmpeg_available();
+        let ffprobe_available = media_tool_available("ffprobe");
         if !ffmpeg_available || !ffprobe_available {
             return;
         }
 
         let dir = temp_dir();
         let video_path = dir.join("generated.mp4");
-        let mut command = Command::new("ffmpeg");
+        let mut command = media_command("ffmpeg").unwrap();
         command.args([
             "-v",
             "error",
@@ -7019,8 +7079,6 @@ mod tests {
             "mpeg4",
             "-n",
         ]);
-        #[cfg(windows)]
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         let output = command.arg(&video_path).output().unwrap();
         assert!(
             output.status.success(),

@@ -1,7 +1,7 @@
+use crate::external_process::background_command;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -147,7 +147,7 @@ fn run_worker(
         Scratch::create().map_err(|e| format!("Dossier temporaire inaccessible : {e}"))?;
     let input = scratch.0.join("input.wav");
     // The optional worker only gets a WAV prepared by the same restricted decoder as Rust.
-    let mut ffmpeg = decode_audio_command(path, 22_050);
+    let mut ffmpeg = decode_audio_command(path, 22_050)?;
     ffmpeg
         .args(["-n", "-t", &MAX_SECONDS.to_string(), "-f", "wav"])
         .arg(&input);
@@ -158,7 +158,7 @@ fn run_worker(
         check,
         |stdout| export_process::drain_bounded(stdout, 0).map(|_| ()),
     )?;
-    let mut command = Command::new(worker);
+    let mut command = background_command(worker);
     command
         .current_dir(&scratch.0)
         .env("RTEN_NUM_THREADS", "2")

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { convertFileSrc } from '@tauri-apps/api/core';
+import { playableMediaUrl, usePlayableMediaUrl } from './playableMedia';
 import { allowVideoPreview, cancelProxyVideo, generateProxyVideo, getAudioWaveform, getAvailableVideoThumbnails, type MusicAnalysis } from './projectApi';
 import { projectFramesToSeconds } from './frameRate';
 import { createStudioThumbnailCache } from './studioThumbnails';
@@ -17,7 +18,7 @@ type PreviewQuality = 'original' | '480' | '720';
 const previewPreference = 'amv.studio.preview-quality';
 
 export default function StudioMusicTimeline({ enabled, source, projectPath, sessionId, analysis, plan, fps, sections, selection, seekRequest, onSelect, auditioning }: {
-  enabled: boolean; source: string; projectPath: string; sessionId: string; analysis: MusicAnalysis; plan?: MontagePlan;
+  enabled: boolean; source: string; projectPath?: string; sessionId: string; analysis: MusicAnalysis; plan?: MontagePlan;
   fps: number; sections: NamedStudioSection[]; selection?: StudioTarget; seekRequest?: { frame: number }; auditioning: boolean;
   onSelect: (target: StudioTarget) => void;
 }) {
@@ -26,6 +27,7 @@ export default function StudioMusicTimeline({ enabled, source, projectPath, sess
   const { t, count, preciseNumber } = useMemo(() => createLocalizer(locale, analysisMessages), [locale]);
   const { t: studioText, seconds: formatSeconds } = useMemo(() => createLocalizer(locale, studioMessages), [locale]);
   const audio = useRef<HTMLAudioElement>(null);
+  const audioPlayback = usePlayableMediaUrl(source);
   const canvas = useRef<HTMLCanvasElement>(null);
   const playhead = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -67,7 +69,7 @@ export default function StudioMusicTimeline({ enabled, source, projectPath, sess
   }, [duration]);
 
   useEffect(() => {
-    if (!seekRequest || !enabled || appliedSeek.current === seekRequest) return;
+    if (!seekRequest || !enabled || !audioPlayback?.url || appliedSeek.current === seekRequest) return;
     appliedSeek.current = seekRequest;
     const position = seekRequest.frame * frameSeconds;
     seek(position);
@@ -78,7 +80,7 @@ export default function StudioMusicTimeline({ enabled, source, projectPath, sess
         view.scrollLeft = Math.max(0, x - view.clientWidth * 0.15);
       }
     }
-  }, [seekRequest, enabled, frameSeconds, duration, seek]);
+  }, [seekRequest, enabled, frameSeconds, duration, seek, audioPlayback?.url]);
   useEffect(() => {
     const node = canvas.current;
     const ctx = node?.getContext('2d');
@@ -199,12 +201,15 @@ export default function StudioMusicTimeline({ enabled, source, projectPath, sess
         const id = crypto.randomUUID();
         proxyJob = id;
         void original(path).then(async (source) => {
-          if (!cancelled) proxies.set(path, convertFileSrc(await generateProxyVideo(source, sessionId, id, quality === '480' ? 480 : 720)));
+          if (!cancelled) {
+            const proxy = await generateProxyVideo(source, sessionId, id, quality === '480' ? 480 : 720);
+            if (!cancelled) proxies.set(path, await playableMediaUrl(proxy));
+          }
         }).catch(() => undefined).finally(() => { proxyJob = undefined; });
       }
       return proxies.get(path);
     };
-    const stop = startStudioPreview(music, [first, second], plan, (path) => original(path).then((url) => convertFileSrc(url)),
+    const stop = startStudioPreview(music, [first, second], plan, (path) => original(path).then(playableMediaUrl),
       setCutIndex, setPreviewError, proxyFor);
     return () => {
       cancelled = true;
@@ -217,7 +222,7 @@ export default function StudioMusicTimeline({ enabled, source, projectPath, sess
     <header><strong>{analysis.bpm == null ? t('unknownTempo') : t('bpm', { value: preciseNumber(analysis.bpm) })}</strong>
       <span>{stamp(duration)} · {count('beatOne', 'beatOther', analysis.beats_seconds.length)} · {count('downbeatOne', 'downbeatOther', analysis.downbeats_seconds.length)}</span>
     </header>
-    <audio ref={audio} preload="metadata" src={convertFileSrc(source)} />
+    <audio ref={audio} preload="metadata" src={audioPlayback?.url} />
     <label className="studio-axis-zoom">{studioText('zoom')}
       <input type="range" min={1} max={4} step={0.25} value={zoom} onChange={(event) => {
         const view = scroller.current;
@@ -272,7 +277,8 @@ export default function StudioMusicTimeline({ enabled, source, projectPath, sess
       <video ref={secondVideo} muted playsInline preload="auto" aria-hidden="true" />
       {previewError && <p role="status">{studioText('previewError')}</p>}
     </div>}
-    <StudioTransport player={audio} duration={duration} seek={seek}>
+    {audioPlayback?.failed && <p role="alert">{studioText('audioError')}</p>}
+    <StudioTransport player={audio} duration={duration} seek={seek} disabled={!audioPlayback?.url}>
       {plan && <>
         <button aria-pressed={preview} onClick={() => {
           setPreviewError(false);

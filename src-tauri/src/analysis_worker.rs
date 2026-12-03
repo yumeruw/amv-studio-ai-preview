@@ -359,7 +359,7 @@ def handle(request, output):
     output.write(request.encode("ascii"))
 serve(handle)
 "#;
-            let mut command = Command::new(&python);
+            let mut command = crate::external_process::python_command(&python);
             command
                 .current_dir(&scratch.0)
                 .args(["-I", "-B", "-c", script]);

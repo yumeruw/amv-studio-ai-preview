@@ -1,3 +1,4 @@
+use crate::external_process::{background_command, media_command};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -7,7 +8,7 @@ use std::{
     io::{Read, Write},
     net::TcpListener,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -444,7 +445,7 @@ pub(crate) async fn install_agent_pack(
                 )
             };
             let mut last = Instant::now();
-            let mut download = Command::new("curl");
+            let mut download = background_command("curl");
             download
                 .args([
                     "-q",
@@ -559,7 +560,7 @@ fn start(
     }
     let scratch = Scratch::new(root)?;
     for asset in &list[2..] {
-        let mut extract = Command::new("tar");
+        let mut extract = background_command("tar");
         extract
             .env_remove("TAR_OPTIONS")
             .current_dir(&scratch.0)
@@ -596,7 +597,7 @@ fn start(
     fs::File::create(&key_path)
         .and_then(|mut file| writeln!(file, "{key}"))
         .map_err(|e| e.to_string())?;
-    let mut command = Command::new(&executable);
+    let mut command = background_command(&executable);
     let cuda = device == "cuda";
     let budget = crate::intelligence_settings::agent_memory_budget(cuda);
     let context = resources
@@ -656,11 +657,6 @@ fn start(
     }
     let log = fs::File::create(scratch.0.join("llama.log")).map_err(|e| e.to_string())?;
     command.stderr(log);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
     check(cancel)?;
     configure(&mut command);
     let process = ManagedChild::spawn(&mut command).map_err(|e| e.to_string())?;
@@ -1279,7 +1275,7 @@ pub(crate) struct AgentFrameBatch {
 
 fn extract_frame(source: &Path, timestamp: i64, cancel: &AtomicBool) -> Result<String, String> {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
-    let mut command = Command::new("ffmpeg");
+    let mut command = media_command("ffmpeg")?;
     command
         .args(["-hide_banner", "-loglevel", "error", "-ss"])
         .arg(format!(
@@ -1447,7 +1443,7 @@ mod tests {
     }
 
     fn gpu_memory() -> Option<Vec<u64>> {
-        let result = Command::new("nvidia-smi")
+        let result = background_command("nvidia-smi")
             .args(["--query-gpu=memory.used", "--format=csv,noheader,nounits"])
             .output()
             .ok()?;
@@ -1476,7 +1472,7 @@ mod tests {
         }
         #[cfg(windows)]
         {
-            let metrics = Command::new("powershell.exe")
+            let metrics = background_command("powershell.exe")
                 .args(["-NoProfile", "-Command"])
                 .arg(format!("(Get-Process -Id {pid}).WorkingSet64"))
                 .output()
@@ -1492,7 +1488,7 @@ mod tests {
 
     #[cfg(windows)]
     fn process_cpu_ms(pid: u32) -> Option<u64> {
-        let metrics = Command::new("powershell.exe")
+        let metrics = background_command("powershell.exe")
             .args(["-NoProfile", "-Command"])
             .arg(format!(
                 "[long](Get-Process -Id {pid}).TotalProcessorTime.TotalMilliseconds"

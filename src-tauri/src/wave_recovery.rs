@@ -1,3 +1,4 @@
+use crate::external_process::media_command;
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
@@ -120,7 +121,7 @@ fn recover(source: &Path, output: &Path) -> Result<RecoveredWave, String> {
             .and_then(|_| copy.sync_all())
             .map_err(|e| e.to_string())?;
         drop(copy);
-        let mut ffmpeg = std::process::Command::new("ffmpeg");
+        let mut ffmpeg = media_command("ffmpeg")?;
         ffmpeg
             .args([
                 "-nostdin",
@@ -442,11 +443,7 @@ mod tests {
 
     #[test]
     fn recovers_only_complete_pcm_samples_and_refuses_overwrite() {
-        if std::process::Command::new("ffmpeg")
-            .arg("-version")
-            .output()
-            .is_err()
-        {
+        if !crate::external_process::media_tool_available("ffmpeg") {
             return;
         }
         let body = 96_000_u32;

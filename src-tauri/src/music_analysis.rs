@@ -1,4 +1,5 @@
 //! Source-relative audio analysis. No project frame rate or timeline state is involved.
+use crate::external_process::media_command;
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -13,7 +14,7 @@ use tauri::Manager;
 #[path = "music_beat_this.rs"]
 mod beat_this;
 #[path = "music_python.rs"]
-mod python;
+pub(crate) mod python;
 
 const RATE: usize = 16_000;
 const HOP: usize = RATE / 100;
@@ -333,7 +334,8 @@ pub(crate) async fn analyze_music(
         };
         check()?;
         let project_path = session_path()?.ok_or(CANCELLED)?;
-        let path = super::canonical_audio_preview_path(Path::new(&source), Some(&project_path))?;
+        let project_path = (!project_path.as_os_str().is_empty()).then_some(project_path.as_path());
+        let path = super::canonical_audio_preview_path(Path::new(&source), project_path)?;
         if !app.asset_protocol_scope().is_allowed(&path) {
             return Err("Le média audio n’est pas autorisé pour l’aperçu.".into());
         }
@@ -475,7 +477,7 @@ fn analyze_file(
 ) -> Result<MusicAnalysis, String> {
     check()?;
     super::validate_wave_length(path)?;
-    let mut command = decode_audio_command(path, RATE);
+    let mut command = decode_audio_command(path, RATE)?;
     command.args(["-f", "s16le", "pipe:1"]);
     let (frames, samples) = super::export_process::run(
         &mut command,
@@ -487,8 +489,8 @@ fn analyze_file(
     analyze_features(&frames, samples, check)
 }
 
-fn decode_audio_command(path: &Path, rate: usize) -> Command {
-    let mut command = Command::new("ffmpeg");
+fn decode_audio_command(path: &Path, rate: usize) -> Result<Command, String> {
+    let mut command = media_command("ffmpeg")?;
     command
         .args([
             "-nostdin",
@@ -515,7 +517,7 @@ fn decode_audio_command(path: &Path, rate: usize) -> Command {
             "-c:a",
             "pcm_s16le",
         ]);
-    command
+    Ok(command)
 }
 
 #[derive(Default)]
@@ -767,6 +769,7 @@ fn detect_downbeats(frames: &[Frame], beats: &[usize]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::external_process::media_tool_available;
 
     #[test]
     fn persistent_analysis_cache_round_trips_and_is_source_versioned() {
@@ -949,7 +952,7 @@ mod tests {
 
     #[test]
     fn music_analysis_ffmpeg_wav() {
-        if Command::new("ffmpeg").arg("-version").output().is_err() {
+        if !media_tool_available("ffmpeg") {
             eprintln!("FFmpeg absent, essai WAV ignoré.");
             return;
         }

@@ -4,6 +4,7 @@ import type { CSSProperties } from 'react';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import SettingsScreen from './SettingsScreen';
+import { MediaDependencyControls, useMediaDependencies } from './DependencySetup';
 import OperationErrorContent from './OperationErrorContent';
 import { useLocale } from './LocaleProvider';
 import { createLocalizer } from './localization';
@@ -13,6 +14,7 @@ import welcomeArtwork from './assets/branding/Sakura-home-4k.webp';
 import amvMascotLogo from './assets/branding/amv-studio-mascot-ui.png';
 import {
   closeProjectSession,
+  createDraftSession,
   discardProjectRecovery,
   errorMessage,
   getProjectThumbnail,
@@ -234,6 +236,7 @@ function App() {
   const closingEditorRef = useRef(false);
   const activeSessionRef = useRef<ProjectSessionInfo | null>(null);
   const preloadStarted = useRef(false);
+  const mediaDependencies = useMediaDependencies();
 
   useEffect(() => {
     if (preloadStarted.current) return;
@@ -283,7 +286,7 @@ function App() {
       const restored = await restoreProjectRecovery(recoveryId);
       const nextSession = restored.session_id && restored.path
         ? { session_id: restored.session_id, path: restored.path }
-        : null;
+        : await createDraftSession(restored.document);
       activeSessionRef.current = nextSession;
       setActiveSession(nextSession);
       setActiveRecoveryId(restored.recovery_id);
@@ -428,13 +431,21 @@ function App() {
     }
   };
 
-  const enterManualEditor = (createProject = false) => {
-    if (openingProjectRef.current || switchingSessionRef.current) return;
-    activeSessionRef.current = null;
-    setActiveSession(null);
-    setCurrentProject(createFreeSessionDocument());
-    setStartWithProjectDialog(createProject);
-    setView('editor');
+  const enterManualEditor = async (createProject = false) => {
+    if (openingProjectRef.current || switchingSessionRef.current || activeSessionRef.current) return;
+    openingProjectRef.current = true;
+    setOpeningProjectId('draft');
+    setOpenError(null);
+    try {
+      const draft = await createDraftSession(createFreeSessionDocument());
+      setStartWithProjectDialog(createProject);
+      await activateSession(draft);
+    } catch (cause) {
+      setOpenError(errorMessage(cause, t('openError')));
+    } finally {
+      openingProjectRef.current = false;
+      setOpeningProjectId(null);
+    }
   };
 
   if (view === 'editor') {
@@ -454,6 +465,7 @@ function App() {
       <EditorScreen
         project={currentProject}
         session={activeSession}
+        mediaDependencies={mediaDependencies}
         startWithProjectDialog={startWithProjectDialog}
         onProjectChanged={setCurrentProject}
         onProjectOpened={activateSession}
@@ -471,7 +483,7 @@ function App() {
   }
 
   if (view === 'settings') {
-    return <SettingsScreen onBack={() => setView(settingsReturnView)} />;
+    return <SettingsScreen mediaDependencies={mediaDependencies} onBack={() => setView(settingsReturnView)} />;
   }
 
   if (view === 'welcome') {
@@ -523,6 +535,7 @@ function App() {
               <span>{t('recent')}</span>
             </button>
           </div>
+          <MediaDependencyControls status={mediaDependencies} onlyIfNeeded />
           {openError && <div className="welcome-error" role="alert"><OperationErrorContent error={openError} fallback={t('openError')} /></div>}
           {listError && <div className="welcome-error" role="alert"><OperationErrorContent error={listError} fallback={t('loadError')} /></div>}
           <nav className="welcome-secondary" aria-label={t('actions')}>

@@ -42,7 +42,8 @@ def frames(source, backend, input_options, surface_format, color):
     timestamps = Path(f"timestamps-{uuid4().hex}.txt")
     timestamps.touch(exist_ok=False)
     command = [
-        "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-copyts", "-threads", "2",
+        os.environ.get("AMV_CUTS_FFMPEG", "ffmpeg"),
+        "-nostdin", "-v", "error", "-xerror", "-copyts", "-threads", "2",
         *input_options, *decode, "-i", source,
         "-map", "0:V:0", "-an", "-sn", "-dn", "-filter_threads", "1",
         "-vf", f"{scale},settb=AVTB,metadata=add:key=amv.frame:value=1,"

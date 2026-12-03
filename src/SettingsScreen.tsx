@@ -15,6 +15,7 @@ import { agentMessages, agentRuntimeLabels } from './agentMessages';
 import { agentContextSizes, agentStatus, installAgentPack, preloadAgent, readAgentResources, removeAgentPack, saveAgentResources,
   stopAgent, unloadAgent, useAgentRuntime, validContextSize, type AgentPack, type AgentResources } from './localAgentApi';
 import { readStudioMusicEngine, saveStudioMusicEngine } from './studioPreferences';
+import { LibrosaControls, MediaDependencyControls, useLibrosa, type MediaDependencyState } from './DependencySetup';
 import {
   finishSettingsInstallTask, getSettingsInstallResult, getSettingsInstallTask, markSettingsInstallCancelling,
   startSettingsInstallTask, subscribeSettingsInstallTask, updateSettingsInstallProgress,
@@ -30,6 +31,7 @@ type Localizer = ReturnType<typeof createLocalizer<keyof typeof settingsMessages
 interface SettingsScreenProps {
   variant?: 'page' | 'overlay';
   initialSection?: 'cuts';
+  mediaDependencies: MediaDependencyState;
   onBack: () => void;
 }
 
@@ -50,14 +52,14 @@ function taskMessage({ t }: Localizer, task: NonNullable<ReturnType<typeof getSe
   if (task.cancelling) return t('cancelling');
   if (task.kind === 'import_transnet') return t('packImporting');
   if (task.kind === 'uninstall' || task.kind === 'uninstall_cuda' || task.kind === 'uninstall_wd' || task.kind === 'remove_agent') return t('packRemoving');
-  return t(task.progress?.stage === 'download' ? 'packDownloading' : 'packBusy');
+  return t(task.progress?.stage === 'download' ? 'packDownloading' : task.progress?.stage === 'verify' ? 'checking' : 'packBusy');
 }
 
 function inventoryScope(section: Section): IntelligenceSettingsScope | undefined {
-  return section === 'music' || section === 'hardware' || section === 'storage' ? section : undefined;
+  return section === 'hardware' || section === 'storage' ? section : undefined;
 }
 
-export default function SettingsScreen({ variant = 'page', initialSection, onBack }: SettingsScreenProps) {
+export default function SettingsScreen({ variant = 'page', initialSection, mediaDependencies, onBack }: SettingsScreenProps) {
   const { locale, preference, savePreference } = useLocale();
   const language = useMemo(() => createLocalizer(locale, settingsMessages), [locale]);
   const { t, bytes, count, percent } = language;
@@ -116,6 +118,7 @@ export default function SettingsScreen({ variant = 'page', initialSection, onBac
   const needsCuts = section === 'cuts' || section === 'motion' || section === 'hardware';
   const needsSemantic = section === 'images' || section === 'hardware';
   const scope = inventoryScope(section);
+  const librosa = useLibrosa(section === 'music');
 
   useEffect(() => { if (initialSection) setSection(initialSection); }, [initialSection]);
   useEffect(() => {
@@ -262,7 +265,6 @@ export default function SettingsScreen({ variant = 'page', initialSection, onBac
     : 'details' in query
       ? <div role="alert"><TechnicalStatus text={t('unavailable')} details={query.details} detailsLabel={t('details')} /></div>
       : null;
-  const music = inventory.music && 'value' in inventory.music ? inventory.music.value : undefined;
   const hardware = inventory.hardware && 'value' in inventory.hardware ? inventory.hardware.value : undefined;
   const storage = inventory.storage && 'value' in inventory.storage ? inventory.storage.value : undefined;
   const languageName = locale === 'fr' ? 'Français' : 'English';
@@ -291,6 +293,8 @@ export default function SettingsScreen({ variant = 'page', initialSection, onBac
             <span>{taskMessage(language, task)}</span>
             <progress aria-label={taskMessage(language, task)} max={1} value={taskProgress} />
             {taskProgress !== undefined && <span>{percent(taskProgress)}</span>}
+            {taskProgress === undefined && task.progress?.stage === 'download' && task.progress.completed > 0
+              && <span>{bytes(task.progress.completed)}</span>}
             {task.kind !== 'import_transnet' && task.kind !== 'remove_agent' && <button type="button" disabled={task.cancelling}
               onClick={() => void cancelPack()}>{t('cancel')}</button>}
           </div> : result && <div role={result.state === 'failed' ? 'alert' : 'status'}>
@@ -403,6 +407,7 @@ export default function SettingsScreen({ variant = 'page', initialSection, onBac
           </label> : <dl><dt>{t('language')}</dt><dd>{languageName}</dd></dl>}
           {languageError && <p role="alert">{t('languageError')}</p>}
         </section>}
+        {section === 'general' && <MediaDependencyControls status={mediaDependencies} embedded />}
         {section === 'music' && <section className="settings-card">
           <p>{t('musicExample')}</p>
           <label>{t('defaultMusicEngine')}
@@ -411,16 +416,15 @@ export default function SettingsScreen({ variant = 'page', initialSection, onBac
               try { saveStudioMusicEngine(next); setEngine(next); setSaveError(false); }
               catch { setSaveError(true); }
             }}>
-              <option value="librosa">{t('recommendedLibrosa')}</option>
+              <option value="librosa">{t('preferredLibrosa')}</option>
               <option value="rust">{t('rustMusic')}</option>
             </select>
           </label>
           <p>{t('musicPreferenceHint')}</p>
           {saveError && <p role="alert">{t('saveMusicError')}</p>}
-          {pending(inventory.music)}
+          <LibrosaControls status={librosa} embedded />
           <dl>
             <dt>{t('rustMusic')}</dt><dd>{t('musicDevice')} · {t('ready')}</dd>
-            <dt>Librosa 0.11.0</dt><dd>{t('musicDevice')} · {t(music ? music.local_librosa ? 'installed' : 'notInstalled' : 'unknown')}</dd>
             <dt>Beat This!</dt><dd>{t('beatThisPurpose')}</dd>
           </dl>
           <button type="button" disabled={beatThis === 'checking'} onClick={() => void checkBeatThis()}>

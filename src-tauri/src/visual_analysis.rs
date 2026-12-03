@@ -1,8 +1,8 @@
+use crate::external_process::{media_command, python_command};
 use std::{
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    process::Command,
     sync::{RwLock, RwLockReadGuard},
     time::Duration,
 };
@@ -131,7 +131,7 @@ pub(crate) fn runtime(root: &Path) -> Option<(PathBuf, PathBuf)> {
 }
 
 fn smoke(python: &Path, check: &impl Fn() -> Result<(), String>) -> Result<(), String> {
-    let mut command = Command::new(python);
+    let mut command = python_command(python);
     command.args(["-I", "-B", "-c", "import cv2, numpy; assert cv2.__version__ == '4.11.0'; assert numpy.__version__ == '2.2.6'; cv2.resize(numpy.zeros((4, 4), numpy.uint8), (2, 2))"]);
     run(
         &mut command,
@@ -297,7 +297,7 @@ pub(crate) fn status(root: &Path, check: &impl Fn() -> Result<(), String>) -> Cu
     let tools = || -> Result<(), String> {
         for tool in ["ffmpeg", "ffprobe"] {
             run(
-                Command::new(tool).arg("-version"),
+                media_command(tool)?.arg("-version"),
                 tool,
                 Some(Duration::from_secs(5)),
                 check,
@@ -346,7 +346,7 @@ pub(crate) fn status(root: &Path, check: &impl Fn() -> Result<(), String>) -> Cu
 fn nvdec_probe(root: &Path, check: &impl Fn() -> Result<(), String>) -> Result<(), String> {
     let work = InstallScratch::new(root)?;
     let clip = work.0.join("nvdec.m2v");
-    let mut encode = Command::new("ffmpeg");
+    let mut encode = media_command("ffmpeg")?;
     encode
         .args([
             "-v",
@@ -370,7 +370,7 @@ fn nvdec_probe(root: &Path, check: &impl Fn() -> Result<(), String>) -> Result<(
         check,
         runtime::discard_stdout,
     )?;
-    let mut decode = Command::new("ffmpeg");
+    let mut decode = media_command("ffmpeg")?;
     decode
         .args([
             "-v",
@@ -543,7 +543,7 @@ pub(crate) fn analyze(
     }
     check()?;
     let scratch = scratch(cache)?;
-    let mut probe = Command::new("ffprobe");
+    let mut probe = media_command("ffprobe")?;
     probe
         .args(["-v", "error"])
         .args(input_options)
@@ -566,7 +566,7 @@ pub(crate) fn analyze(
         .and_then(|s| crate::shot_analysis::micros(s.trim()))
         .unwrap_or(0);
 
-    let mut decode = Command::new("ffmpeg");
+    let mut decode = media_command("ffmpeg")?;
     decode.current_dir(&scratch.0)
         .args(["-nostdin", "-v", "error", "-xerror", "-copyts", "-threads", "2"])
         .args(input_options).arg("-i").arg(source)
@@ -591,7 +591,7 @@ pub(crate) fn analyze(
         "scenes.json",
         &serde_json::to_vec(&(origin, bounds)).map_err(|e| e.to_string())?,
     )?;
-    let mut worker = Command::new(python);
+    let mut worker = python_command(python);
     worker
         .current_dir(&scratch.0)
         .env("OPENBLAS_NUM_THREADS", "1")

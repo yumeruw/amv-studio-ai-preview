@@ -1,6 +1,6 @@
+use crate::external_process::{media_command, media_program, python_command};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -794,7 +794,7 @@ fn probe_timing(
     path: &Path,
     check: &impl Fn() -> Result<(), String>,
 ) -> Result<VideoTiming, String> {
-    let mut probe = Command::new("ffprobe");
+    let mut probe = media_command("ffprobe")?;
     probe
         .args(["-v", "error"])
         .args(INPUT_OPTIONS)
@@ -835,7 +835,7 @@ fn probe_timing(
     let (end_us, expected_last) = match (stream_start, stream_duration) {
         (Some(start), Some(duration)) if duration > 0 => (start - origin + duration, None),
         _ => {
-            let mut packets = Command::new("ffprobe");
+            let mut packets = media_command("ffprobe")?;
             packets
                 .args(["-v", "error"])
                 .args(INPUT_OPTIONS)
@@ -884,7 +884,7 @@ fn scan(
         ..
     } = probe_timing(path, &check)?;
 
-    let mut ffmpeg = Command::new("ffmpeg");
+    let mut ffmpeg = media_command("ffmpeg")?;
     ffmpeg.args(["-nostdin", "-v", "error", "-xerror", "-copyts", "-threads", "2"])
         .args(INPUT_OPTIONS).arg("-i").arg(path).args([
             "-map", "0:V:0", "-an", "-sn", "-dn", "-filter_threads", "1",
@@ -964,6 +964,7 @@ fn scan_amv_tools(
     }
     let visual = enrich && timing.end_us <= visual_analysis::MAX_DURATION_US;
     let backend = if engine.nvdec() { "nvdec" } else { "cpu" };
+    let ffmpeg = media_program("ffmpeg")?;
     let request = (
         source,
         backend,
@@ -981,6 +982,7 @@ fn scan_amv_tools(
     };
     let mut key = vec![
         cache.as_os_str().to_owned(),
+        ffmpeg.as_os_str().to_owned(),
         python.as_os_str().to_owned(),
         opencv_site.as_os_str().to_owned(),
         backend.into(),
@@ -1036,7 +1038,7 @@ fn scan_amv_tools(
             ] {
                 std::fs::write(scratch.0.join(name), content).map_err(|e| e.to_string())?;
             }
-            let mut worker = Command::new(&python);
+            let mut worker = python_command(&python);
             if engine.hybrid() {
                 visual_analysis::stage_weights(
                     root,
@@ -1053,6 +1055,7 @@ fn scan_amv_tools(
                 worker.env_remove("AMV_CUTS_OPENCV_SITE");
             }
             worker
+                .env("AMV_CUTS_FFMPEG", &ffmpeg)
                 .current_dir(&scratch.0)
                 .env("OPENBLAS_NUM_THREADS", "1")
                 .args(["-I", "-B", "cuts_worker.py", "--serve", backend]);
@@ -1573,7 +1576,8 @@ mod tests {
     fn ends_at_video_even_when_mkv_audio_continues() {
         let fixture =
             Fixture(std::env::temp_dir().join(format!("amv-shots-{}.mkv", uuid::Uuid::new_v4())));
-        let output = Command::new("ffmpeg")
+        let output = media_command("ffmpeg")
+            .unwrap()
             .args([
                 "-v",
                 "error",
@@ -1946,7 +1950,7 @@ mod tests {
     fn detects_cuts_at_source_timestamps_with_vfr_and_fractional_fps() {
         let path = std::env::temp_dir().join(format!("amv-shots-{}.mp4", uuid::Uuid::new_v4()));
         let fixture = Fixture(path);
-        let output = Command::new("ffmpeg")
+        let output = media_command("ffmpeg").unwrap()
             .args(["-v", "error", "-f", "lavfi", "-i",
                 "color=black:s=128x72:r=24000/1001:d=1[a];color=white:s=128x72:r=24000/1001:d=1[b];color=black:s=128x72:r=24000/1001:d=1[c];[a][b][c]concat=n=3:v=1:a=0,select='not(mod(n,2))+eq(n,25)'",
                 "-fps_mode", "passthrough", "-c:v", "mpeg4", "-output_ts_offset", "10"])

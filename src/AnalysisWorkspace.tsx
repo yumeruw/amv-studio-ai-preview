@@ -1,5 +1,6 @@
 import { isIncompleteWav, presentOperationError } from './operationErrorPresentation';
 import OperationErrorContent from './OperationErrorContent';
+import { LibrosaControls, MediaDependencyControls, useLibrosa, type MediaDependencyState } from './DependencySetup';
 import type { InterfaceText } from './interfaceMessages';
 import { Component, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ErrorInfo, type MouseEvent, type ReactNode } from 'react';
 import { convertFileSrc } from '@tauri-apps/api/core';
@@ -193,11 +194,12 @@ function useAnalysisJob(cancel: (id: string) => Promise<boolean>) {
   };
 }
 
-export default function AnalysisWorkspace({ mode, sessionId, projectPath, media, fps, direction, onDirection, onSave, onNavigate, onInsert, onApply, onOpenCutsSettings, settingsOpen,
+export default function AnalysisWorkspace({ mode, sessionId, projectPath, mediaDependencies, media, fps, direction, onDirection, onSave, onNavigate, onInsert, onApply, onOpenCutsSettings, settingsOpen,
   project, agentOpen, montageAgentHost, agentSelectedClip, onAgentOpen, onAgentTimeline }: {
   mode: AnalysisMode | null;
   sessionId: string;
-  projectPath: string;
+  projectPath?: string;
+  mediaDependencies: MediaDependencyState;
   media: MediaReference[];
   fps: number;
   direction?: StudioDirection;
@@ -286,9 +288,11 @@ export default function AnalysisWorkspace({ mode, sessionId, projectPath, media,
     <div className={studioAgentVisible ? 'amv-agent-layout amv-agent-layout-open' : 'amv-agent-layout'}>
     <div className={`analysis-workspace-content${mode === 'shots' ? ' analysis-workspace-content-shots'
       : mode === 'automatic' ? ' analysis-workspace-content-studio' : ''}`}>
+      <MediaDependencyControls status={mediaDependencies} onlyIfNeeded />
       {libraryError && <AnalysisError message={libraryError} />}
       <div hidden={mode !== 'shots'}><ShotWorkspace enabled={mode === 'shots'} projectPath={projectPath} sessionId={sessionId} media={media} libraryLoaded={libraryLoaded}
           onInsert={onInsert} indexed={shots} library={library} onAnalyzed={onIndexed} onOpenCutsSettings={onOpenCutsSettings} settingsOpen={settingsOpen}
+          mediaVersion={mediaDependencies.value?.version}
           onLibraryRemoved={(paths) => {
             const keys = new Set(paths.map(shotSourceKey));
             forgetRemovedAnalysisSources(paths);
@@ -299,7 +303,7 @@ export default function AnalysisWorkspace({ mode, sessionId, projectPath, media,
           }}
           onSemanticCount={onSemanticCount} onRefreshLibrary={() => setLibraryReload((value) => value + 1)} />
       </div>
-      <div className="studio-host" hidden={mode !== 'automatic'}><StudioErrorBoundary ui={ui} key={`${sessionId}:${projectPath}`} onExit={() => onNavigate(null)}>
+      <div className="studio-host" hidden={mode !== 'automatic'}><StudioErrorBoundary ui={ui} onExit={() => onNavigate(null)}>
         <AutomaticWorkspace enabled={mode === 'automatic'} shots={shots} fps={fps} media={media} sessionId={sessionId}
           projectPath={projectPath} library={library} lastRemoved={lastRemoved} settingsOpen={settingsOpen} onApply={onApply} onAnalyzed={onIndexed}
           projectDirection={direction} onDirection={onDirection} onSave={onSave} project={project}
@@ -314,8 +318,9 @@ export default function AnalysisWorkspace({ mode, sessionId, projectPath, media,
   </section>;
 }
 
-function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, onInsert, onAnalyzed, indexed, library, onLibraryRemoved, onSemanticCount, onRefreshLibrary, onOpenCutsSettings, settingsOpen }: {
-  enabled: boolean; projectPath: string; sessionId: string; media: MediaReference[]; libraryLoaded: boolean; onInsert: (source: string, scene: ShotRange) => Promise<void>;
+function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, onInsert, onAnalyzed, indexed, library, onLibraryRemoved, onSemanticCount, onRefreshLibrary, onOpenCutsSettings, settingsOpen, mediaVersion }: {
+  enabled: boolean; projectPath?: string; sessionId: string; media: MediaReference[]; libraryLoaded: boolean; onInsert: (source: string, scene: ShotRange) => Promise<void>;
+  mediaVersion?: string | null;
   onAnalyzed: (result: IndexedShot) => void;
   onRefreshLibrary: () => void;
   indexed: IndexedShot[];
@@ -326,7 +331,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
   settingsOpen: boolean;
 }) {
   const { t: ui, count: uiCount, duration, number, seconds, percent } = useInterfaceLocalizer();
-  const [saved] = useState(() => readDerushState(projectPath));
+  const [saved] = useState(() => projectPath ? readDerushState(projectPath) : undefined);
   const { locale } = useLocale();
   const { t, count } = useMemo(() => createLocalizer(locale, analysisMessages), [locale]);
   const libraryCounts = useMemo(() => {
@@ -367,6 +372,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
   const [page, setPage] = useState(0);
   const [selected, setSelected] = useState<number | null>(saved?.selectedScene ?? null);
   const [openFolders, setOpenFolders] = useState<string[]>(() => {
+    if (!projectPath) return [];
     try { return JSON.parse(localStorage.getItem(`amv-derush-open-folders:${encodeURIComponent(projectPath)}`) ?? '[]'); }
     catch { return []; }
   });
@@ -380,9 +386,9 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
   const [inserting, setInserting] = useState(false);
   const job = useAnalysisJob(cancelVideoShots);
   const restoreRequested = useRef(false);
-  useEffect(() => writeDerushState(projectPath, {
+  useEffect(() => { if (projectPath) writeDerushState(projectPath, {
     sources: paths, threshold, engine, hardware, selectedSource: source, selectedScene: selected ?? 0,
-  }), [projectPath, paths, threshold, engine, hardware, source, selected]);
+  }); }, [projectPath, paths, threshold, engine, hardware, source, selected]);
   useEffect(() => {
     if (!enabled || settingsOpen) return;
     let current = true;
@@ -390,7 +396,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
     void visualToolsStatus().then((status) => { if (current) setTools(status); })
       .catch((cause) => { if (current) setToolsError(errorMessage(cause, ui('shotToolsUnavailable'))); });
     return () => { current = false; };
-  }, [enabled, settingsOpen]);
+  }, [enabled, settingsOpen, mediaVersion]);
   const projectVideos = media.filter((item) => item.media_type === 'video' && !item.missing
     && /^(?:[a-z]:[\\/]|[\\/])/i.test(item.path)
     && VIDEO_EXTENSIONS.includes(item.path.split('.').pop()?.toLowerCase() ?? ''));
@@ -737,7 +743,9 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
   const setGroupSelection = (paths: string[], checked: boolean) => setLibrarySelection((current) => toggleStudioSources(current, paths, checked));
   const toggleFolder = (folder: string) => setOpenFolders((current) => {
     const next = current.includes(folder) ? current.filter((item) => item !== folder) : [...current, folder];
-    try { localStorage.setItem(`amv-derush-open-folders:${encodeURIComponent(projectPath)}`, JSON.stringify(next)); } catch { /* Optional UI preference. */ }
+    if (projectPath) {
+      try { localStorage.setItem(`amv-derush-open-folders:${encodeURIComponent(projectPath)}`, JSON.stringify(next)); } catch { /* Optional UI preference. */ }
+    }
     return next;
   });
   return <div className="derush-library">
@@ -965,7 +973,7 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
   project, agentOpen, agentHost, agentSelectedClip, onAgentOpen, onAgentTimeline }: {
   enabled: boolean;
   shots: IndexedShot[]; fps: number; media: MediaReference[];
-  sessionId: string; projectPath: string;
+  sessionId: string; projectPath?: string;
   onApply: (plan: MontagePlan, signal: AbortSignal, sources: string[]) => Promise<void>;
   onAnalyzed: (result: IndexedShot) => void;
   onSemanticCount: (path: string, count: number) => void;
@@ -996,7 +1004,7 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
     agentVisibleFrom, setAgentVisibleFrom } = enabled ? studioChat : montageChat;
   const [agentWork, setAgentWork] = useState<{ surface: AgentSurface; phase: 'indexing' | 'loading' | 'reasoning' }>();
   const audioMedia = useMemo(() => media.filter((entry) => entry.media_type === 'audio' && !entry.missing), [media]);
-  const [saved] = useState(() => readStudioProjectState(projectPath, fps));
+  const [saved] = useState(() => projectPath ? readStudioProjectState(projectPath, fps) : undefined);
   const [song, setSong] = useState(saved?.song ?? audioMedia[0]?.path ?? '');
   const [paths, setPaths] = useState<string[]>(project.studio_sources ?? saved?.sources ?? []);
   const [sourceFilter, setSourceFilter] = useState('');
@@ -1009,8 +1017,15 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
   };
   const { density, global: intent } = direction;
   const [engine, setEngine] = useState(saved?.engine ?? readStudioMusicEngine);
+  const librosa = useLibrosa(enabled && !settingsOpen);
   const [beatThisAvailable, setBeatThisAvailable] = useState<boolean>();
-  const musicEngineReady = engine !== 'beat_this' || beatThisAvailable === true;
+  const musicEngineReady = engine === 'rust' || (engine === 'beat_this' ? beatThisAvailable === true : librosa.value?.ready === true);
+  const [musicError, setMusicError] = useState(false);
+  useEffect(() => {
+    if (!saved && engine === 'librosa' && (librosa.error !== undefined || librosa.value?.ready === false)) {
+      setEngine('rust');
+    }
+  }, [saved, engine, librosa.error, librosa.value?.ready]);
   const [analysis, setAnalysis] = useState<{ source: string; result: MusicAnalysis }>();
   const analysisAttempt = useRef<{ song: string; engine: typeof engine }>(undefined);
   const [plan, setPlan] = useState<MontagePlan | undefined>(() => saved?.sources.length === paths.length
@@ -1099,10 +1114,10 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
     setPlan((current) => current && withoutShotSources(current.cuts.map((cut) => cut.source), lastRemoved).length < current.cuts.length
       ? undefined : current);
   }, [lastRemoved]);
-  useEffect(() => writeStudioProjectState(projectPath, {
+  useEffect(() => { if (projectPath) writeStudioProjectState(projectPath, {
     song, sources: paths, density, engine, intent, plan,
     planInputs: plan ? { song, sources: paths, density, engine, fps, intent } : undefined,
-  }), [projectPath, song, paths, density, engine, intent, plan, fps]);
+  }); }, [projectPath, song, paths, density, engine, intent, plan, fps]);
   useEffect(() => {
     const kind = agentWork?.surface ?? 'studio';
     setAnalysisTask('studio', progress ? { kind, label: ui(kind === 'montage' ? 'montageProgress' : 'studioProgress', { value: progress.label }), ratio: progress.ratio,
@@ -1163,6 +1178,7 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
   const choose = async (kind: 'audio' | 'video' | 'folder') => {
     setChoosing(true);
     setError('');
+    setMusicError(kind === 'audio');
     try {
       if (kind === 'folder') { addSources(await pickShotFolder(ui('pickFolderDialog'))); return; }
       const picked = await open({ title: ui(kind === 'audio' ? 'pickAudioDialog' : 'pickVideosDialog'), multiple: kind === 'video', filters: [{
@@ -1210,6 +1226,7 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
         return;
       }
       if (action === 'analyze') {
+        setMusicError(false);
         analysisAttempt.current = { song, engine };
         setAnalysis(undefined);
         setProgress({ label: ui('prepareMusicAnalysis') });
@@ -1647,7 +1664,11 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
           setAgentError(message);
           updateAgentTurn(turn, (entry) => ({ ...entry, status: 'failed' }));
         }
-        else setError(failureMessage);
+        else {
+          setMusicError(action === 'analyze');
+          if (action === 'analyze' && engine === 'librosa') librosa.refresh();
+          setError(failureMessage);
+        }
       }
     } finally {
       job.requestId = undefined;
@@ -1675,6 +1696,10 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
     return () => { window.clearTimeout(scheduled); };
   }, [enabled, song, engine, sessionId, musicEngineReady, agentRunning]);
   const locked = Boolean(progress) || choosing;
+  const selectEngine = (next: typeof engine) => {
+    analysisAttempt.current = undefined;
+    setEngine(next); setAnalysis(undefined); setPlan(undefined); setError(''); setMusicError(false);
+  };
   const studioProgress = agentWork ? undefined : progress;
   const applyAgentReview = () => {
     if (!agentReview || locked || active.current) return;
@@ -1732,14 +1757,18 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
           onChange={(event) => {
             const value = event.currentTarget.value;
             const next = value === 'beat_this' && beatThisAvailable ? 'beat_this' : value === 'rust' ? 'rust' : 'librosa';
-            setEngine(next); setAnalysis(undefined); setPlan(undefined);
+            selectEngine(next);
           }}>
-          <option value="librosa">{t('librosa')}</option>
+          <option value="librosa" disabled={!librosa.value?.ready && engine !== 'librosa'}>
+            {t(librosa.value?.ready ? 'librosa' : 'librosaUnavailable')}
+          </option>
           <option value="rust">{t('builtIn')}</option>
           {(beatThisAvailable || engine === 'beat_this') && <option value="beat_this" disabled={!beatThisAvailable}>Beat This!</option>}
         </select>
       </div>
       {engine === 'beat_this' && !musicEngineReady && <p role="status">{t(beatThisAvailable === undefined ? 'verifyBeatThis' : 'beatThisUnavailable')}</p>}
+      {enabled && !librosa.value?.ready && <LibrosaControls status={librosa} />}
+      {engine !== 'rust' && !musicEngineReady && <button type="button" onClick={() => selectEngine('rust')}>{t('useBuiltIn')}</button>}
     </fieldset>
     {analysis && <StudioMusicTimeline key={analysis.source} enabled={enabled} source={analysis.source} projectPath={projectPath} sessionId={sessionId}
       analysis={analysis.result} plan={plan} fps={fps} sections={sections} selection={selection} seekRequest={seekRequest} onSelect={selectItem}
@@ -1753,7 +1782,7 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
       {studioProgress.stageDetail && <small>{studioProgress.eta === undefined
         ? ui('estimating') : ui('stageRemainingDuration', { value: duration(studioProgress.eta) })}</small>}
       {!studioProgress.saving && <button onClick={stop}>{ui('cancel')}</button>}</div>}
-    {error && <AnalysisError message={error} />}
+    {error && <AnalysisError message={error} music={musicError} />}
     {!!visualWarnings.length && <details><summary>{ui('partialVisualAnalysis')}</summary>
       <ul>{visualWarnings.map((warning) => <li key={warning}><OperationErrorContent error={warning} fallback={ui('visualMetricsUnavailable')} /></li>)}</ul>
     </details>}
@@ -1837,7 +1866,8 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
     </aside>
     </div>
     <div className="analysis-controls studio-actions">
-      <button type="button" aria-expanded={agentOpen} onClick={() => onAgentOpen(!agentOpen)}>{agentText('title')}</button>
+      <button type="button" disabled={!projectPath} title={!projectPath ? ui('saveAsProject') : undefined}
+        aria-expanded={agentOpen} onClick={() => onAgentOpen(!agentOpen)}>{agentText('title')}</button>
       <button className="studio-primary" title={!analysis ? t('analyzeFirst') : !paths.length ? t('selectVideo')
         : plan?.cuts.every((cut) => cut.locked) ? studioText('allLocked') : undefined}
         disabled={locked || !analysis || !paths.length || plan?.cuts.every((cut) => cut.locked)} onClick={() => void run('generate')}>{t('generate')}</button>
@@ -1848,7 +1878,7 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
       {saveNotice && <small role="status">{studioText('savedProject')}</small>}
       {plan && <button className="studio-primary" disabled={locked} onClick={() => void run('apply')}>{studioText('transfer')}</button>}
     </div>
-    {agentOpen && agentHost && !settingsOpen && <AgentPanel key={surface} host={agentHost} projectPath={projectPath} studio={enabled}
+    {projectPath && agentOpen && agentHost && !settingsOpen && <AgentPanel key={surface} host={agentHost} projectPath={projectPath} studio={enabled}
       busy={agentWork?.surface === surface} phase={agentWork?.surface === surface ? agentWork.phase : undefined}
       blocked={locked} turns={agentTurns.slice(agentVisibleFrom)} usage={agentUsage} compacted={agentCompacted}
       canReset={agentTurns.length > Math.min(agentChat.current.start, agentVisibleFrom)}
@@ -1890,7 +1920,7 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
 
 
 function WaveRecovery({ path, projectPath, onBusy, onRecovered }: {
-  path: string; projectPath: string;
+  path: string; projectPath?: string;
   onBusy: (busy: boolean) => void;
   onRecovered: (path: string, lost: number) => void;
 }) {
@@ -1916,11 +1946,11 @@ function WaveRecovery({ path, projectPath, onBusy, onRecovered }: {
   </div>;
 }
 
-function AnalysisError({ message }: { message: string }) {
+function AnalysisError({ message, music }: { message: string; music?: boolean }) {
   const ui = useInterfaceText();
   const corrupt = /corrupt input packet|1094995529|invalid data found when processing input/i.test(message);
   return <div role="alert" className="studio-error">
-    {corrupt ? <p>{ui('decoderRejected')}</p> : <OperationErrorContent error={message} fallback={ui('analysisFailed')} />}
+    {corrupt ? <p>{ui('decoderRejected')}</p> : <OperationErrorContent error={message} fallback={ui(music ? 'musicAnalysisFailed' : 'analysisFailed')} />}
     {corrupt && <details><summary>{ui('technicalDetails')}</summary><pre>{message}</pre></details>}
   </div>;
 }

@@ -6,6 +6,11 @@ import { createLocalizer, type Locale, type MessageCatalog } from './localizatio
 // Older timeline helpers and IPC commands return text. Match their messages
 // at the presentation boundary and keep subprocess output for diagnostics.
 export const operationMessages = {
+  mediaToolsUnavailable: ['FFmpeg et FFprobe sont indisponibles. Vérifiez les outils multimédias dans Paramètres.', 'FFmpeg and FFprobe are unavailable. Check Media tools in Settings.'],
+  mediaStreamUnavailable: ['Le lecteur local n’a pas pu démarrer.', 'The local media player could not start.'],
+  mediaInstallUnavailable: ['Installez FFmpeg depuis le gestionnaire de paquets de votre système.', 'Install FFmpeg through your system’s package manager.'],
+  librosaUnavailable: ['Installez ou réparez Librosa, ou choisissez l’analyse intégrée.', 'Install or repair Librosa, or choose built-in analysis.'],
+  saveProjectFirst: ['Enregistrez le projet pour utiliser cette fonction.', 'Save the project to use this feature.'],
   projectAlreadyExists: ["Ce chemin contient déjà un fichier projet. Choisissez un autre emplacement.","A project file already exists at this path. Choose another location."],
   projectSaveConflict: ["Le fichier projet a changé sur le disque. Utilisez « Enregistrer sous… » pour conserver vos modifications.","The project file changed on disk. Use Save as to keep your changes."],
   projectReadFailed: ["Impossible de lire le fichier projet.","Could not read the project file."],
@@ -123,6 +128,11 @@ const legacyMessages = new Map<string, string>([
 const INCOMPLETE_WAV = /^Ce WAV est incomplet\b/;
 
 const backendMessages = [
+  [/^mediaToolsUnavailable$/, 'mediaToolsUnavailable'],
+  [/^mediaInstallUnavailable$/, 'mediaInstallUnavailable'],
+  [/^mediaStreamUnavailable$/, 'mediaStreamUnavailable'],
+  [/^librosaUnavailable$/, 'librosaUnavailable'],
+  [/^saveProjectFirst$/, 'saveProjectFirst'],
   [/^A project file already exists/, 'projectAlreadyExists'],
   [/^Project file (?:changed on disk|content no longer matches)/, 'projectSaveConflict'],
   [/^Could not read project:|^Could not resolve project file path:/, 'projectReadFailed'],
@@ -135,7 +145,7 @@ const backendMessages = [
   [/^Recovery snapshot is corrupt|^Unsupported recovery snapshot version/, 'recoveryInvalid'],
   [/^Recovery storage is unavailable:/, 'recoveryStorageUnavailable'],
   [INCOMPLETE_WAV, 'wavTruncated'],
-  [/^L’accès au fichier est refusé pour l’aperçu\.|^Le média audio n’est pas autorisé pour l’aperçu\./, 'mediaPreviewDenied'],
+  [/^mediaPreviewDenied$|^L’accès au fichier est refusé pour l’aperçu\.|^Le média audio n’est pas autorisé pour l’aperçu\./, 'mediaPreviewDenied'],
   [/^L’emplacement de la copie WAV récupérée est invalide\./, 'recoveredWaveLocationInvalid'],
   [/^(?:La vidéo|Le projet|L['’]audio|L['’]image) est introuvable ou inaccessible/, 'fileUnavailable'],
   [/^(?:FFmpeg|FFprobe) (?:introuvable|indisponible|is not available)/i, 'ffmpegUnavailable'],

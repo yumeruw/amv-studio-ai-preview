@@ -1,3 +1,4 @@
+use crate::external_process::{background_command, python_command};
 use std::{
     fs,
     io::{self, Read},
@@ -212,7 +213,7 @@ pub(crate) fn install(
     let lock = staged.0.join("requirements.lock");
     fs::write(&lock, LOCK).map_err(|e| e.to_string())?;
     runtime::prepare(root, &staged.0, &lock, Backend::Cpu, check)?;
-    let mut smoke = Command::new(python(&staged.0));
+    let mut smoke = python_command(python(&staged.0));
     smoke.args(["-I", "-B", "-c", "import torch; from transformers import Siglip2Model, Siglip2ImageProcessor; assert torch.__version__ == '2.8.0+cpu'"]);
     run(
         &mut smoke,
@@ -239,7 +240,7 @@ pub(crate) fn download_model(
             model.repository, model.revision, file.name
         );
         let target = model_dir.join(&file.name);
-        let mut command = Command::new("curl");
+        let mut command = background_command("curl");
         command
             .args([
                 "-q",
@@ -379,7 +380,7 @@ fn inference_command(
     fs::write(scratch.join("torch_device.py"), DEVICE_WORKER).map_err(|e| e.to_string())?;
     let json = serde_json::to_vec(request).map_err(|e| e.to_string())?;
     fs::write(scratch.join("request.json"), json).map_err(|e| e.to_string())?;
-    let mut command = Command::new(python(runtime_root));
+    let mut command = python_command(python(runtime_root));
     command
         .current_dir(scratch)
         .env("OPENBLAS_NUM_THREADS", "1")
@@ -428,7 +429,7 @@ pub(crate) fn infer(
             ] {
                 fs::write(worker.0.join(name), contents).map_err(|e| e.to_string())?;
             }
-            let mut command = Command::new(&python);
+            let mut command = python_command(&python);
             command
                 .current_dir(&worker.0)
                 .env("OPENBLAS_NUM_THREADS", "1")

@@ -11,7 +11,7 @@ if (!appData || (mode && mode !== '--visual')) {
 const root = resolve(appData, 'music-python');
 const venv = join(root, 'venv');
 const here = dirname(fileURLToPath(import.meta.url));
-const pythonPath = (environment) => join(environment, process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+const pythonPath = (environment) => join(environment, process.platform === 'win32' ? 'Scripts/pythonw.exe' : 'bin/python');
 
 if (mode === '--visual') {
   const python = pythonPath(venv);
@@ -28,7 +28,7 @@ mkdirSync(root, { recursive: true });
 mkdirSync(staged);
 
 function run(command, args) {
-  const result = spawnSync(command, args, { stdio: 'inherit' });
+  const result = spawnSync(command, args, { stdio: 'inherit', windowsHide: true });
   if (result.error || result.status !== 0) throw result.error ?? new Error(`${command} a échoué (${result.status})`);
 }
 

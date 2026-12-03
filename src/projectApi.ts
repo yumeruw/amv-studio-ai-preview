@@ -189,6 +189,8 @@ export const readIntelligenceSettings = (scope?: IntelligenceSettingsScope) =>
   invoke<IntelligenceSettings>('read_intelligence_settings', { scope });
 
 export const listProjects = () => invoke<ProjectSummary[]>('list_projects');
+export const createDraftSession = (document: ProjectDocument) =>
+  invoke<ProjectSessionResponse>('create_draft_session', { document });
 
 export const openProjectAtPath = (path: string) =>
   invoke<ProjectSessionResponse>('open_project_at_path', { path });
@@ -388,8 +390,13 @@ export const visualToolsStatus = visualStatusQuery.read;
 export const invalidateVisualToolsStatus = visualStatusQuery.invalidate;
 export const publishVisualToolsStatus = visualStatusQuery.publish;
 export type VisualPackAction = 'install_visual' | 'install_cuts_cpu' | 'install_cuts_cuda' | 'install_transnet' | 'import_transnet';
+export type DependencyInstall = 'install_librosa' | 'install_media';
+export type LibrosaStatus = { supported: boolean; present: boolean; ready: boolean; details: string | null };
+export type MediaDependenciesStatus = { platform: string; arch: string; version: string | null; can_install: boolean; details: string | null };
+export const librosaStatus = () => invoke<LibrosaStatus>('librosa_status');
+export const mediaDependenciesStatus = () => invoke<MediaDependenciesStatus>('media_dependencies_status');
 export type SemanticProgress = {
-  stage: 'download' | 'runtime' | 'frames' | 'inference';
+  stage: 'download' | 'runtime' | 'verify' | 'frames' | 'inference';
   completed: number;
   total: number | null;
   device?: 'cpu' | 'cuda';
@@ -400,7 +407,7 @@ export type SemanticMatch = { source: string; start_us: number; end_us: number; 
 export type WdVariant = 'vit' | 'eva02';
 export type WdStatus = { supported: boolean; selected: WdVariant | null;
   models: { variant: WdVariant; installed: boolean; model_bytes: number }[] };
-export type SemanticOperation = { kind: 'install' | 'uninstall' | 'install_cuda' | 'uninstall_cuda' | VisualPackAction }
+export type SemanticOperation = { kind: 'install' | 'uninstall' | 'install_cuda' | 'uninstall_cuda' | VisualPackAction | DependencyInstall }
   | { kind: 'install_wd' | 'uninstall_wd'; variant: WdVariant }
   | { kind: 'select_wd'; variant: WdVariant | null }
   | { kind: 'index_wd'; source: string; variant: WdVariant }
@@ -408,6 +415,7 @@ export type SemanticOperation = { kind: 'install' | 'uninstall' | 'install_cuda'
   | { kind: 'text'; query: string; sources?: string[]; filters?: SemanticFilters; with_content?: boolean }
   | { kind: 'similar'; source: string; start_us: number; filters?: SemanticFilters };
 type SemanticOutput = { kind: 'model'; status: SemanticModelStatus }
+  | { kind: 'dependencies' }
   | { kind: 'wd'; status: WdStatus }
   | { kind: 'cuts'; status: VisualToolsStatus }
   | { kind: 'indexed'; count: number; cached: boolean }

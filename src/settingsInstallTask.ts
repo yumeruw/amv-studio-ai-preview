@@ -1,8 +1,8 @@
-import type { SemanticProgress, VisualPackAction } from './projectApi';
+import type { DependencyInstall, SemanticProgress, VisualPackAction } from './projectApi';
 
 export type SettingsInstallKind = 'install' | 'uninstall' | 'install_cuda' | 'uninstall_cuda'
   | 'install_wd' | 'uninstall_wd'
-  | 'install_agent_cpu' | 'install_agent_cuda' | 'remove_agent' | VisualPackAction;
+  | 'install_agent_cpu' | 'install_agent_cuda' | 'remove_agent' | VisualPackAction | DependencyInstall;
 export interface SettingsInstallTask {
   id: string;
   kind: SettingsInstallKind;

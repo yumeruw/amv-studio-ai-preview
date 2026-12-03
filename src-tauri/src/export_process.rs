@@ -258,7 +258,8 @@ mod tests {
     use std::io::Write;
 
     fn test_child(mode: &str) -> Command {
-        let mut command = Command::new(std::env::current_exe().unwrap());
+        let mut command =
+            crate::external_process::background_command(std::env::current_exe().unwrap());
         command.args([
             "--exact",
             "export_process::tests::process_fixture",

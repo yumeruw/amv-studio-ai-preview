@@ -1,9 +1,9 @@
+use crate::external_process::media_command;
 use std::{
     collections::{HashMap, HashSet},
     fs,
     io::{BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
-    process::Command,
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -75,6 +75,8 @@ pub(crate) enum Operation {
     InstallCuda,
     UninstallCuda,
     InstallVisual,
+    InstallLibrosa,
+    InstallMedia,
     InstallCutsCpu,
     InstallCutsCuda,
     InstallTransnet,
@@ -120,6 +122,7 @@ pub(crate) struct Filters {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Output {
+    Dependencies,
     Wd {
         status: wd_tagger::Status,
     },
@@ -301,6 +304,8 @@ pub(crate) async fn run_semantic_job(
                 | Operation::InstallCuda
                 | Operation::UninstallCuda
                 | Operation::InstallVisual
+                | Operation::InstallLibrosa
+                | Operation::InstallMedia
                 | Operation::InstallCutsCpu
                 | Operation::InstallCutsCuda
                 | Operation::InstallTransnet
@@ -330,6 +335,22 @@ pub(crate) async fn run_semantic_job(
         let cache = crate::test_paths::dir(&app, "cache")?;
         let library = root.join("semantic-index");
         match operation {
+            Operation::InstallLibrosa | Operation::InstallMedia => {
+                let report = |stage| {
+                    let _ = on_progress.send(Progress {
+                        stage,
+                        completed: 0,
+                        total: None,
+                        device: None,
+                    });
+                };
+                if matches!(operation, Operation::InstallLibrosa) {
+                    crate::music_analysis::python::install(&root, &check, &report)?;
+                } else {
+                    crate::media_dependencies::install(&root, &check, &on_progress)?;
+                }
+                Ok(Output::Dependencies)
+            }
             Operation::InstallWd { variant } => {
                 wd_tagger::install(&root, variant, &check, &on_progress)?;
                 Ok(Output::Wd {
@@ -682,7 +703,7 @@ fn extract_frame(
     path: &Path,
     check: &impl Fn() -> Result<(), String>,
 ) -> Result<Option<u64>, String> {
-    let mut ffmpeg = Command::new("ffmpeg");
+    let mut ffmpeg = media_command("ffmpeg")?;
     ffmpeg
         .args(["-nostdin", "-v", "error", "-xerror", "-threads", "2"])
         .args(shot_analysis::INPUT_OPTIONS)

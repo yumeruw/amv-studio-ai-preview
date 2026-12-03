@@ -101,6 +101,8 @@ test('a late probe cannot overwrite published settings or block a retry after fa
 });
 
 test('native error summaries retain actionable guidance and keep diagnostics available', () => {
+  assert.match(presentOperationError('librosaUnavailable', 'Could not analyze the music.', 'en').summary, /Install or repair Librosa/);
+  assert.match(presentOperationError('mediaToolsUnavailable', 'Import failed.', 'fr').summary, /Paramètres/);
   const conflict = 'Project file changed on disk before save publication; save conflict detected';
   assert.match(presentOperationError(conflict, 'Save failed.', 'en').summary, /Save as/);
   assert.match(presentOperationError(conflict, 'Échec de sauvegarde.', 'fr').summary, /Enregistrer sous/);

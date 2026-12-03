@@ -3,9 +3,9 @@ import { useLocale } from './LocaleProvider';
 import { createLocalizer } from './localization';
 import { studioMessages, studioTimestamp as stamp } from './studioMessages';
 
-export default function StudioTransport({ player, duration, seek, start = 0, playbackError, children }: {
+export default function StudioTransport({ player, duration, seek, start = 0, playbackError, children, disabled }: {
   player: RefObject<HTMLMediaElement | null>; duration: number; seek?: (time: number) => void; start?: number;
-  playbackError?: string; children?: ReactNode;
+  playbackError?: string; children?: ReactNode; disabled?: boolean;
 }) {
   const { locale } = useLocale();
   const { t, percent } = useMemo(() => createLocalizer(locale, studioMessages), [locale]);
@@ -31,7 +31,7 @@ export default function StudioTransport({ player, duration, seek, start = 0, pla
   const playLabel = t(playing ? 'pause' : 'play');
   const muteLabel = t(muted ? 'unmute' : 'mute');
   return <div className="analysis-controls studio-transport">
-    <button type="button" className="studio-primary" title={playLabel} aria-label={playLabel} onClick={() => {
+    <button type="button" className="studio-primary" title={playLabel} aria-label={playLabel} disabled={disabled} onClick={() => {
       const media = player.current;
       if (!media) return;
       if (!media.paused) { media.pause(); return; }
@@ -40,7 +40,7 @@ export default function StudioTransport({ player, duration, seek, start = 0, pla
     }}><span aria-hidden="true">{playing ? 'Ⅱ' : '▶'}</span></button>
     <span className="studio-transport-time">{stamp(time)} / {stamp(duration)}</span>
     <input className="studio-transport-seek" type="range" min={0} max={duration} step="any" value={Math.min(duration, time)}
-      aria-label={t('seek')} aria-valuetext={stamp(time, true)} onChange={(event) => {
+      aria-label={t('seek')} aria-valuetext={stamp(time, true)} disabled={disabled} onChange={(event) => {
         const next = start + event.currentTarget.valueAsNumber;
         const media = player.current;
         if (!media || !Number.isFinite(next)) return;

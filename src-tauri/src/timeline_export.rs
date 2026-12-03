@@ -1,3 +1,4 @@
+use crate::external_process::media_command;
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -7,9 +8,6 @@ use std::process::{ChildStdin, Command};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
-
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -529,15 +527,8 @@ fn seconds(value: f64) -> String {
     format!("{value:.12}")
 }
 
-fn hidden_command(program: &str) -> Command {
-    let mut command = Command::new(program);
-    #[cfg(windows)]
-    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    command
-}
-
 fn proxy_timing(path: &Path, control: &ExportControl) -> Result<Value, String> {
-    let mut command = hidden_command("ffprobe");
+    let mut command = media_command("ffprobe")?;
     command.args(["-v", "error", "-show_streams", "-show_format", "-show_entries", "stream=codec_type,width,height,start_time,duration:stream_side_data=rotation:format=start_time,duration", "-of", "json"])
         .args(export_process::LOCAL_MEDIA_INPUT).arg(path);
     probe_json(command, control)
@@ -566,8 +557,8 @@ fn compare_proxy_frame_times(
         .open(&file_path)
         .map_err(|e| format!("Fichier temporaire inaccessible : {e}"))?;
     let temporary = TimesFile(file_path);
-    let command_for = |path: &Path| {
-        let mut command = hidden_command("ffprobe");
+    let command_for = |path: &Path| -> Result<Command, String> {
+        let mut command = media_command("ffprobe")?;
         command
             .args([
                 "-v",
@@ -582,10 +573,10 @@ fn compare_proxy_frame_times(
             ])
             .args(export_process::LOCAL_MEDIA_INPUT)
             .arg(path);
-        command
+        Ok(command)
     };
     export_process::run(
-        &mut command_for(source),
+        &mut command_for(source)?,
         "FFprobe",
         None,
         || control.check(),
@@ -597,7 +588,7 @@ fn compare_proxy_frame_times(
     let input = fs::File::open(&temporary.0)
         .map_err(|e| format!("Lecture des timestamps impossible : {e}"))?;
     export_process::run(
-        &mut command_for(proxy),
+        &mut command_for(proxy)?,
         "FFprobe",
         None,
         || control.check(),
@@ -790,7 +781,7 @@ fn render_video_proxy(
             }
         }
         first = false;
-        let mut command = hidden_command("ffmpeg");
+        let mut command = media_command("ffmpeg")?;
         command.args([
             "-hide_banner",
             "-loglevel",
@@ -981,7 +972,8 @@ fn select_av1_fallback_decoders(listing: &str) -> Vec<&'static str> {
 }
 
 fn available_decoder_listing() -> Option<String> {
-    let output = hidden_command("ffmpeg")
+    let output = media_command("ffmpeg")
+        .ok()?
         .args(["-hide_banner", "-decoders"])
         .output()
         .ok();
@@ -1114,7 +1106,9 @@ pub struct AvailableH264Encoder {
 static H264_DETECTION_CACHE: Mutex<Option<Vec<AvailableH264Encoder>>> = Mutex::new(None);
 
 fn h264_probe(encoder: H264Encoder, device: Option<&Path>) -> bool {
-    let mut command = hidden_command("ffmpeg");
+    let Ok(mut command) = media_command("ffmpeg") else {
+        return false;
+    };
     command.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
     if let Some(path) = device {
         command.arg("-vaapi_device").arg(path);
@@ -1156,7 +1150,7 @@ fn probe_export_dimensions(
     plan: &ExportPlan,
     control: &ExportControl,
 ) -> Result<(), String> {
-    let mut command = hidden_command("ffmpeg");
+    let mut command = media_command("ffmpeg")?;
     let input = format!(
         "color=black:size={}x{}:rate={}/{}",
         plan.width, plan.height, plan.fps_numerator, plan.fps_denominator
@@ -1193,7 +1187,7 @@ fn detect_h264_encoders(refresh: bool) -> Result<Vec<AvailableH264Encoder>, Stri
             return Ok(result.clone());
         }
     }
-    let mut version = hidden_command("ffmpeg");
+    let mut version = media_command("ffmpeg")?;
     version.arg("-version");
     export_process::run(
         &mut version,
@@ -1392,8 +1386,8 @@ fn build_ffmpeg_command(
     encoder: H264Encoder,
     device: Option<&Path>,
     graph: GraphArgument<'_>,
-) -> Command {
-    let mut command = ffmpeg_render_command();
+) -> Result<Command, String> {
+    let mut command = ffmpeg_render_command()?;
     let bound_threads = matches!(graph, GraphArgument::File(_, _));
     if bound_threads {
         command.args(["-filter_complex_threads", "2"]);
@@ -1403,11 +1397,11 @@ fn build_ffmpeg_command(
     graph.append_to(&mut command);
     command.args(["-map", "[vout]"]);
     append_mp4_output(&mut command, plan, encoder, device, "[aout]", output_path);
-    command
+    Ok(command)
 }
 
-fn ffmpeg_render_command() -> Command {
-    let mut command = hidden_command("ffmpeg");
+fn ffmpeg_render_command() -> Result<Command, String> {
+    let mut command = media_command("ffmpeg")?;
     command.args([
         "-hide_banner",
         "-loglevel",
@@ -1416,7 +1410,7 @@ fn ffmpeg_render_command() -> Command {
         "-n",
         "-xerror",
     ]);
-    command
+    Ok(command)
 }
 
 fn append_ffmpeg_inputs(
@@ -1499,7 +1493,7 @@ fn append_mp4_output(
 }
 
 fn filter_graph_file_option(control: &ExportControl) -> Result<&'static str, String> {
-    let mut command = hidden_command("ffmpeg");
+    let mut command = media_command("ffmpeg")?;
     command.args(["-hide_banner", "-h", "full"]);
     let legacy = export_process::run(
         &mut command,
@@ -1593,14 +1587,15 @@ fn media_input(
     let kind = match &media.media_type {
         MediaType::Video | MediaType::Audio => {
             let verify_error = |error| format!("Vérification de « {} » : {error}", media.name);
-            let probe: super::FfprobeOutput = probe_json(super::av_probe_command(&path), control)
+            let probe: super::FfprobeOutput = super::av_probe_command(&path)
+                .and_then(|command| probe_json(command, control))
                 .map_err(|error| {
-                if error == EXPORT_CANCELLED {
-                    error
-                } else {
-                    verify_error(error)
-                }
-            })?;
+                    if error == EXPORT_CANCELLED {
+                        error
+                    } else {
+                        verify_error(error)
+                    }
+                })?;
             let (detected, metadata) = super::media_metadata(&probe).map_err(verify_error)?;
             if detected != media.media_type {
                 return Err(format!(
@@ -2016,7 +2011,7 @@ fn probe_json<T: serde::de::DeserializeOwned>(
 }
 
 fn run_ffprobe_controlled(path: &Path, control: &ExportControl) -> Result<Value, String> {
-    let mut command = hidden_command("ffprobe");
+    let mut command = media_command("ffprobe")?;
     command.args([
         "-v",
         "error",
@@ -2343,7 +2338,7 @@ fn export_controlled_with_settings(
                 graph_option.map_or(GraphArgument::Inline(&graph), |option| {
                     GraphArgument::File(option, &graph_path)
                 }),
-            );
+            )?;
             run_ffmpeg_command(
                 &mut command,
                 &plan,
@@ -2472,6 +2467,7 @@ pub async fn export_timeline_mp4(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::external_process::media_tool_available;
     use std::collections::HashSet;
 
     include!("timeline_export_load_tests.rs");
@@ -2875,6 +2871,7 @@ mod tests {
             None,
             GraphArgument::Inline(""),
         )
+        .unwrap()
         .get_args()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect::<Vec<_>>();
@@ -2962,7 +2959,8 @@ mod tests {
     }
 
     fn create_media(path: &Path, args: &[&str]) {
-        let output = hidden_command("ffmpeg")
+        let output = media_command("ffmpeg")
+            .unwrap()
             .args(["-hide_banner", "-loglevel", "error"])
             .args(args)
             .arg("-y")
@@ -2977,12 +2975,7 @@ mod tests {
     }
 
     fn ffmpeg_tools_available() -> bool {
-        ["ffmpeg", "ffprobe"].iter().all(|program| {
-            hidden_command(program)
-                .arg("-version")
-                .output()
-                .is_ok_and(|output| output.status.success())
-        })
+        ["ffmpeg", "ffprobe"].into_iter().all(media_tool_available)
     }
 
     #[test]
@@ -3376,7 +3369,8 @@ mod tests {
                 let graph = GraphArgument::Inline(
                     "testsrc2=size=640x360:rate=30:duration=1[vout];sine=frequency=440:sample_rate=48000:duration=1[aout]",
                 );
-                let mut command = build_ffmpeg_command(&plan, &path, None, encoder, None, graph);
+                let mut command =
+                    build_ffmpeg_command(&plan, &path, None, encoder, None, graph).unwrap();
                 run_ffmpeg_command(
                     &mut command,
                     &plan,
@@ -3399,7 +3393,8 @@ mod tests {
     }
 
     fn ffmpeg_encoder_available(encoder: &str) -> bool {
-        hidden_command("ffmpeg")
+        media_command("ffmpeg")
+            .unwrap()
             .args(["-hide_banner", "-encoders"])
             .output()
             .is_ok_and(|output| {
@@ -3415,7 +3410,8 @@ mod tests {
     }
 
     fn ffmpeg_decoder_can_decode(decoder: &str, source: &Path) -> bool {
-        let output = hidden_command("ffmpeg")
+        let output = media_command("ffmpeg")
+            .unwrap()
             .args(["-hide_banner", "-loglevel", "error", "-c:v", decoder, "-i"])
             .arg(source)
             .args(["-frames:v", "1", "-f", "null", "-"])
@@ -3535,7 +3531,8 @@ mod tests {
     }
 
     fn sample_rgb(path: &Path, time: f64) -> [u8; 3] {
-        let output = hidden_command("ffmpeg")
+        let output = media_command("ffmpeg")
+            .unwrap()
             .args(["-hide_banner", "-loglevel", "error", "-ss"])
             .arg(seconds(time))
             .args(["-i"])
@@ -3577,7 +3574,8 @@ mod tests {
     }
 
     fn decoded_audio(path: &Path) -> Vec<f32> {
-        let output = hidden_command("ffmpeg")
+        let output = media_command("ffmpeg")
+            .unwrap()
             .args(["-v", "error", "-xerror", "-i"])
             .arg(path)
             .args([
@@ -3896,7 +3894,8 @@ mod tests {
                     "{stream}"
                 );
             }
-            let decode = hidden_command("ffmpeg")
+            let decode = media_command("ffmpeg")
+                .unwrap()
                 .args(["-v", "error", "-xerror", "-i"])
                 .arg(&path)
                 .args(["-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-"])

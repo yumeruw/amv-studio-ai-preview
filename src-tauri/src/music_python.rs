@@ -1,7 +1,8 @@
+use crate::external_process::python_command;
+use crate::{ai_torch_runtime as runtime, semantic_model};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
     time::Duration,
 };
 
@@ -9,6 +10,99 @@ use serde::Deserialize;
 
 use super::{Intensity, MusicAnalysis, MusicSection, Onset, RhythmEngine, decode_audio_command};
 use crate::export_process::{drain_bounded, run};
+
+pub(crate) const UNAVAILABLE: &str = "librosaUnavailable";
+const LOCK: &str = include_str!("../../workers/music/requirements.lock");
+
+pub(crate) fn supported() -> bool {
+    cfg!(all(
+        target_arch = "x86_64",
+        any(windows, target_os = "linux")
+    ))
+}
+
+fn verify(root: &Path, check: &impl Fn() -> Result<(), String>) -> Result<(), String> {
+    let python = runtime::python(root);
+    if !python.is_file() {
+        return Err(UNAVAILABLE.into());
+    }
+    let mut command = python_command(python);
+    command.args([
+        "-I",
+        "-B",
+        "-c",
+        concat!(
+            "import sys, librosa, numpy as np, scipy.signal, soundfile, numba\n",
+            "assert sys.version_info[:2] == (3, 10) and librosa.__version__ == '0.11.0'\n",
+            "assert np.isfinite(librosa.feature.rms(y=np.ones(4096, dtype=np.float32))).all()\n",
+            "assert scipy.signal.find_peaks([0, 1, 0])[0].tolist() == [1]\n",
+        ),
+    ]);
+    run(
+        &mut command,
+        "Vérification Librosa",
+        Some(Duration::from_secs(60)),
+        check,
+        runtime::discard_stdout,
+    )
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct Status {
+    supported: bool,
+    present: bool,
+    ready: bool,
+    details: Option<String>,
+}
+
+pub(crate) fn status(root: &Path) -> Status {
+    let root = root.join("music-python");
+    let present = root.join("venv").exists();
+    let verification = present.then(|| verify(&root, &|| Ok(())));
+    Status {
+        supported: supported(),
+        present,
+        ready: matches!(verification, Some(Ok(()))),
+        details: verification
+            .and_then(Result::err)
+            .filter(|error| error != UNAVAILABLE),
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn librosa_status(app: tauri::AppHandle) -> Result<Status, String> {
+    let root = crate::test_paths::dir(&app, "local-data")?;
+    tauri::async_runtime::spawn_blocking(move || status(&root))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn install(
+    root: &Path,
+    check: &impl Fn() -> Result<(), String>,
+    report: &impl Fn(&'static str),
+) -> Result<(), String> {
+    let destination = root.join("music-python");
+    if verify(&destination, check).is_ok() {
+        return Ok(());
+    }
+    if !supported() {
+        return Err(UNAVAILABLE.into());
+    }
+    check()?;
+    let installer = semantic_model::Scratch::new(root)?;
+    let staged = semantic_model::Scratch::new(root)?;
+    let lock = installer.0.join("requirements.lock");
+    fs::write(&lock, LOCK).map_err(|error| error.to_string())?;
+    report("download");
+    let uv = runtime::command_uv(root, &installer.0, check)?;
+    report("runtime");
+    runtime::prepare_environment(&uv, &staged.0, &lock, None, check)?;
+    report("verify");
+    verify(&staged.0, check)?;
+    check()?;
+    runtime::publish_environment(&staged, destination)
+}
 
 const FILES: &[(&str, &str)] = &[
     ("worker.py", include_str!("../../workers/music/worker.py")),
@@ -68,14 +162,9 @@ pub(super) fn analyze(
     check: &impl Fn() -> Result<(), String>,
     report: &impl Fn(&'static str),
 ) -> Result<MusicAnalysis, String> {
-    let runtime = root.join("music-python").join("venv");
-    let python = runtime.join(if cfg!(windows) {
-        "Scripts/python.exe"
-    } else {
-        "bin/python"
-    });
+    let python = runtime::python(&root.join("music-python"));
     if !python.is_file() {
-        return Err("Le pack local Librosa est absent. Installez le pack Python d’AMV ou choisissez le moteur Rust dans le Studio.".into());
+        return Err(UNAVAILABLE.into());
     }
     check()?;
     crate::validate_wave_length(source)?;
@@ -97,7 +186,7 @@ pub(super) fn analyze(
     }
     let pcm = scratch.0.join("input.f32");
     report("decode");
-    let mut ffmpeg = decode_audio_command(source, 22_050);
+    let mut ffmpeg = decode_audio_command(source, 22_050)?;
     ffmpeg
         .args(["-t", "1201", "-c:a", "pcm_f32le", "-f", "f32le", "-n"])
         .arg(&pcm);
@@ -109,7 +198,7 @@ pub(super) fn analyze(
         |stdout| drain_bounded(stdout, 0).map(|_| ()),
     )?;
     report("librosa");
-    let mut worker = Command::new(python);
+    let mut worker = python_command(python);
     worker
         .current_dir(&scratch.0)
         .env("OPENBLAS_NUM_THREADS", "2")
@@ -185,6 +274,45 @@ pub(super) fn analyze(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "downloads the pinned Python and Librosa wheels into an isolated profile"]
+    fn installs_and_repairs_librosa_into_clean_profile() {
+        let root = crate::semantic_model::Scratch::new(&std::env::temp_dir()).unwrap();
+        assert!(!super::status(&root.0).present);
+        let cancelled = super::install(&root.0, &|| Err("cancelled".into()), &|_| {});
+        assert_eq!(cancelled.unwrap_err(), "cancelled");
+        assert!(!root.0.join("music-python").exists());
+        super::install(&root.0, &|| Ok(()), &|_| {}).unwrap();
+        assert!(super::status(&root.0).ready);
+
+        let source = root.0.join("sample.wav");
+        let mut ffmpeg = crate::external_process::media_command("ffmpeg").unwrap();
+        ffmpeg
+            .args([
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=12",
+            ])
+            .arg(&source);
+        assert!(ffmpeg.status().unwrap().success());
+        let result = super::analyze(&source, &root.0, &|| Ok(()), &|_| {}).unwrap();
+        assert_eq!(
+            result.rhythm_engine,
+            crate::music_analysis::RhythmEngine::Librosa
+        );
+        assert!(!result.waveform.is_empty());
+
+        let python = crate::external_process::python_program(super::runtime::python(
+            &root.0.join("music-python"),
+        ));
+        std::fs::remove_file(python).unwrap();
+        assert!(super::status(&root.0).present && !super::status(&root.0).ready);
+        super::install(&root.0, &|| Ok(()), &|_| {}).unwrap();
+        assert!(super::status(&root.0).ready);
+    }
     #[test]
     #[ignore = "pack Librosa installé et média local via AMV_MUSIC_PYTHON_TEST_ROOT / AMV_MUSIC_TEST_FILE"]
     fn analyzes_real_music_through_the_rust_bridge() {
