@@ -1,0 +1,3 @@
+# The Windows checkout contains tracked CRLF files. Ignore the line terminator
+# in diff --check while still reporting trailing spaces and tabs.
+* whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

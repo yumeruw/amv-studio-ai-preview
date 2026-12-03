@@ -1,0 +1,31 @@
+AMV STUDIO AI — Licence propriétaire à source consultable
+
+Copyright © 2026 Yumeruw
+
+1. Objet et droits accordés
+
+Dans cette licence, « titulaire » désigne Yumeruw pour les droits qu’il détient sur AMV STUDIO AI. « Logiciel » désigne les parties propriétaires du code, de la documentation et des binaires mises à disposition par le titulaire sous cette licence. Les composants tiers relèvent de l’article 5.
+
+Le titulaire vous accorde gratuitement une autorisation non exclusive et mondiale de consulter les sources obtenues licitement, de les copier et de les modifier pour votre propre usage, de compiler le logiciel et de l’installer et l’exécuter pour vos propres projets. Ces permissions incluent l’examen technique et les essais locaux. Les dons sont facultatifs et n’accordent aucun droit supplémentaire.
+
+2. Vidéos et autres réalisations
+
+Vous pouvez utiliser le logiciel et vos modifications locales pour créer, publier et monétiser des vidéos, y compris dans le cadre d’une commande rémunérée. Le titulaire ne réclame ni redevance ni droit sur vos réalisations au titre de cette licence. Vous restez responsable des droits sur vos médias, de vos autorisations de diffusion et des conditions applicables aux composants tiers employés.
+
+3. Exploitation et redistribution du logiciel
+
+Sous réserve des droits préservés aux articles 4 à 6, l’accord écrit du titulaire est nécessaire pour redistribuer, revendre, louer ou sous-licencier tout ou partie du logiciel ou d’une version dérivée, sous forme de source ou de binaire. L’accord est également nécessaire pour intégrer le logiciel à un produit commercial destiné à des tiers, commercialiser une version modifiée, ou fournir à des tiers un accès au logiciel sous forme de service commercial. Cette réserve porte sur la mise à disposition du logiciel. Elle ne limite pas la création et la monétisation des vidéos permises à l’article 2.
+
+Conservez les mentions de copyright, de licence et d’attribution dans les copies que vous êtes autorisé à réaliser. Le titulaire conserve ses droits de proposer ses propres versions, de les commercialiser et d’accorder d’autres licences. Les droits sur les marques et visuels du projet restent réservés dans la mesure où ils appartiennent au titulaire.
+
+4. GitHub
+
+Lorsque le titulaire rend les sources publiques sur GitHub, les permissions accordées à GitHub et aux utilisateurs par les conditions applicables de la plateforme sont préservées, notamment la consultation et le fork au moyen des fonctions de GitHub. Ces permissions s’exercent selon leur propre portée. La présence d’un fork ne constitue pas une autorisation supplémentaire de revendre le logiciel, de l’exploiter en tant que service commercial ou de le redistribuer hors des permissions accordées. [Conditions de GitHub, section D](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#d-user-generated-content)
+
+5. Composants tiers
+
+Chaque bibliothèque, modèle, ressource ou portion de code tiers conserve les conditions de son ayant droit. Cette licence ne réduit aucune permission accordée par ces conditions et ne se substitue pas aux obligations qui en découlent. Les attributions et mentions applicables figurent dans les notices et les fichiers concernés. [Mentions tierces](THIRD_PARTY_NOTICES.md)
+
+6. Droits légaux et garanties
+
+Les droits et exceptions prévus par la loi applicable sont préservés, y compris, selon les conditions légales, la copie de sauvegarde, l’observation ou l’étude du fonctionnement et les actes nécessaires à l’interopérabilité. Le logiciel est fourni en l’état dans la mesure permise par la loi. Cette stipulation ne limite ni les garanties ni les responsabilités que la loi interdit d’exclure. [Article L122-6-1 du Code de la propriété intellectuelle](https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000044365559)

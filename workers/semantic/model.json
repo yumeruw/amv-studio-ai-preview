@@ -1,0 +1,12 @@
+{
+  "repository": "google/siglip2-base-patch16-naflex",
+  "revision": "b53b807d3a2d5e2b3911292f2d69e5341cdc064c",
+  "files": [
+    {"name":"config.json","bytes":329,"sha256":"c0b8c2e7f0527b0bea1b1d9abe0381c0f294352df92439c54590b8420e539118"},
+    {"name":"preprocessor_config.json","bytes":393,"sha256":"1125703e5446d5b6ff4d5893a33bac128cdd21dc12e3dad2469a648fb0ae3bf7"},
+    {"name":"special_tokens_map.json","bytes":636,"sha256":"baec30ea10906f16adb8c18af7a34023002c1746542612b8b41c9f09e1351351"},
+    {"name":"tokenizer_config.json","bytes":40160,"sha256":"d2343400f0f86133053325951b696df8fd0f53a007cf6a546e6c2b4361344f47"},
+    {"name":"tokenizer.json","bytes":34356304,"sha256":"58a1696e79c9d97937389ed116f552a15c84811d7b8023918b86f4bc5775b1b0"},
+    {"name":"model.safetensors","bytes":1500985224,"sha256":"ac5f28bbdf92c0c1696ccbd3ce716426049cd67ad8045b66d0d938b0f9c8bbec"}
+  ]
+}

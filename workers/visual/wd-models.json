@@ -1,0 +1,18 @@
+{
+  "vit": {
+    "repository": "SmilingWolf/wd-vit-tagger-v3",
+    "revision": "7f6b584d0bd3f55c4531f14ba3d4761b2bccdc0f",
+    "files": [
+      {"name":"model.onnx","bytes":378536310,"sha256":"35f23693620b668f4d53fd3c62bf65e40af739bc52c7eb0fbc49258b58d065b6"},
+      {"name":"selected_tags.csv","bytes":308468,"sha256":"298633d94d0031d2081c0893f29c82eab7f0df00b08483ba8f29d1e979441217"}
+    ]
+  },
+  "eva02": {
+    "repository": "SmilingWolf/wd-eva02-large-tagger-v3",
+    "revision": "b25b82a03f7282e41aa2f257a52c7583b710bd1c",
+    "files": [
+      {"name":"model.onnx","bytes":1260435999,"sha256":"9e768793060c7939b277ccb382783e8670e8a042d29d77aa736be0c8cc898bfc"},
+      {"name":"selected_tags.csv","bytes":308468,"sha256":"298633d94d0031d2081c0893f29c82eab7f0df00b08483ba8f29d1e979441217"}
+    ]
+  }
+}
