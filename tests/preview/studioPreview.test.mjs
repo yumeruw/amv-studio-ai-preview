@@ -137,6 +137,57 @@ test('Studio batches thumbnails by source, shares identical requests and isolate
   assert.equal(requests.length, 4);
 });
 
+test('Studio publishes the first frame while its batch is still running', async () => {
+  let release;
+  const cache = createStudioThumbnailCache(async (_source, _times, onFrame) => {
+    onFrame(0, 'first.bmp');
+    await new Promise((resolve) => { release = resolve; });
+    return ['first.bmp', 'second.bmp'];
+  });
+  const first = cache.get('clip.mp4', 0);
+  const second = cache.get('clip.mp4', 1);
+  assert.equal(await first, 'first.bmp');
+  release();
+  assert.equal(await second, 'second.bmp');
+});
+
+test('Studio drops obsolete queued frames and aborts a batch after its last viewer leaves', async () => {
+  const active = new AbortController();
+  const skipped = new AbortController();
+  let start;
+  const started = new Promise((resolve) => { start = resolve; });
+  const cache = createStudioThumbnailCache(async (_source, times, _onFrame, signal) => {
+    const aborted = new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+    start({ times, aborted });
+    await aborted;
+    return [];
+  });
+  const first = cache.get('clip.mp4', 0, active.signal);
+  const obsolete = cache.get('clip.mp4', 1, skipped.signal);
+  skipped.abort();
+  assert.equal(await obsolete, null);
+  const batch = await started;
+  assert.deepEqual(batch.times, [0]);
+  active.abort();
+  assert.equal(await first, null);
+  await batch.aborted;
+});
+
+test('a thumbnail request survives when one of two viewers leaves', async () => {
+  const firstView = new AbortController();
+  const secondView = new AbortController();
+  const cache = createStudioThumbnailCache(async (_source, times, _onFrame, signal) => {
+    assert.deepEqual(times, [2]);
+    assert.equal(signal.aborted, false);
+    return ['still-needed.bmp'];
+  });
+  const first = cache.get('clip.mp4', 2, firstView.signal);
+  const second = cache.get('clip.mp4', 2, secondView.signal);
+  assert.equal(first, second);
+  firstView.abort();
+  assert.equal(await second, 'still-needed.bmp');
+});
+
 test('a late lightweight preview uses the same retimed source position and leaves the music running', () => {
   const music = { currentTime: 0.25, paused: false, playbackRate: 1 };
   const video = player();

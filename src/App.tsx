@@ -1,4 +1,6 @@
 import './App.css';
+import InitialSetup from './InitialSetup';
+import { readSetup } from './setupPreferences';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { convertFileSrc } from '@tauri-apps/api/core';
@@ -10,6 +12,7 @@ import { useLocale } from './LocaleProvider';
 import { createLocalizer } from './localization';
 import { agentStatus, preloadAgent, readAgentResources } from './localAgentApi';
 import { FREE_SESSION_NAME, homeMessages } from './homeMessages';
+import { queueTimelineThumbnailTask } from './timelineThumbnailQueue';
 import welcomeArtwork from './assets/branding/Sakura-home-4k.webp';
 import amvMascotLogo from './assets/branding/amv-studio-mascot-ui.png';
 import {
@@ -54,7 +57,7 @@ function requestProjectThumbnail(path: string, version: number): Promise<string 
     projectThumbnailRequests.set(path, existing);
     return existing.request;
   }
-  const request = getProjectThumbnail(path)
+  const request = queueTimelineThumbnailTask(() => getProjectThumbnail(path), () => -1)
     .then((thumbnailPath) => thumbnailPath ? convertFileSrc(thumbnailPath) : null)
     .catch(() => null)
     .then((url) => {
@@ -213,7 +216,8 @@ const createFreeSessionDocument = (): ProjectDocument => {
 
 function App() {
   const { t, count } = useHomeMessages();
-  const [view, setView] = useState<'welcome' | 'projects' | 'editor' | 'settings'>('welcome');
+  const [view, setView] = useState<'setup' | 'welcome' | 'projects' | 'editor' | 'settings'>(() =>
+    readSetup(() => localStorage)?.configured ? 'welcome' : 'setup');
   const [settingsReturnView, setSettingsReturnView] = useState<'welcome' | 'projects'>('welcome');
   const [startWithProjectDialog, setStartWithProjectDialog] = useState(false);
   const [currentProject, setCurrentProject] = useState<ProjectDocument | null>(null);
@@ -236,10 +240,11 @@ function App() {
   const closingEditorRef = useRef(false);
   const activeSessionRef = useRef<ProjectSessionInfo | null>(null);
   const preloadStarted = useRef(false);
-  const mediaDependencies = useMediaDependencies();
+  const setupRequired = view === 'setup';
+  const mediaDependencies = useMediaDependencies(!setupRequired);
 
   useEffect(() => {
-    if (preloadStarted.current) return;
+    if (setupRequired || preloadStarted.current) return;
     preloadStarted.current = true;
     const resources = readAgentResources();
     if (!resources.preload || resources.mode === 'economy') return;
@@ -248,7 +253,7 @@ function App() {
       const preferred = installed.find((pack) => pack.recommended) ?? installed[0];
       if (preferred) await preloadAgent(crypto.randomUUID(), preferred.device, resources);
     }).catch(() => { /* The agent settings expose the current runtime state. */ });
-  }, []);
+  }, [setupRequired]);
 
   const refreshProjects = useCallback(async () => {
     setLoading(true);
@@ -274,9 +279,10 @@ function App() {
   }, [t]);
 
   useEffect(() => {
+    if (setupRequired) return;
     void refreshProjects();
     void refreshRecoveries(true);
-  }, [refreshProjects, refreshRecoveries]);
+  }, [setupRequired, refreshProjects, refreshRecoveries]);
 
   const handleRestoreRecovery = async (recoveryId: string) => {
     if (restoringRecoveryId) return;
@@ -447,6 +453,8 @@ function App() {
       setOpeningProjectId(null);
     }
   };
+
+  if (view === 'setup') return <InitialSetup onFinish={() => setView('welcome')} />;
 
   if (view === 'editor') {
     return <Suspense fallback={<div className="app home-screen">

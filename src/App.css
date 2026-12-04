@@ -402,7 +402,7 @@ button:focus-visible { outline: 1px solid #d7b5eb; outline-offset: 1px; }
 .settings-card h2 { margin: 0 0 12px; font-size: 17px; }
 .settings-card h2 small { font-size: 12px; color: #bfb5c9; font-weight: 400; }
 .settings-card label { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-.settings-card :is(button, select) { padding: 5px 8px; color: #f0eaf4; background: #2a2035; border: 1px solid #6a507a; border-radius: 5px; }
+.settings-card :is(button, select) { min-height: 32px; padding: 5px 8px; color: var(--app-text); background: var(--control-bg); border: 1px solid var(--control-border); border-radius: var(--control-radius); }
 .settings-card select { color-scheme: dark; max-width: 100%; }
 .settings-card button:not(:disabled):hover { background: #3e2a4d; border-color: #a176b8; }
 .settings-card button:disabled { opacity: .6; }

@@ -49,6 +49,8 @@ pub(crate) struct VisualMetrics {
     palette: Option<Vec<(String, f32, String)>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     palette_device: Option<PaletteDevice>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    palette_preserves_color: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -72,6 +74,26 @@ pub(crate) enum Motion {
 }
 
 impl VisualMetrics {
+    pub(crate) fn discard_unverified_grayscale_palette(&mut self) {
+        // Older hybrid workers could report luminance as RGB. Keep their other metrics and cuts.
+        if !self.palette_preserves_color
+            && self.palette.as_ref().is_some_and(|colors| {
+                colors.iter().all(|(rgb, _, _)| {
+                    let [_, r1, r2, g1, g2, b1, b2] = rgb.as_bytes() else {
+                        return false;
+                    };
+                    r1.eq_ignore_ascii_case(g1)
+                        && r1.eq_ignore_ascii_case(b1)
+                        && r2.eq_ignore_ascii_case(g2)
+                        && r2.eq_ignore_ascii_case(b2)
+                })
+            })
+        {
+            self.palette = None;
+            self.palette_device = None;
+        }
+    }
+
     pub(crate) fn valid(&self) -> bool {
         [
             self.intensity,
@@ -147,7 +169,7 @@ pub(crate) fn install(root: &Path, check: &impl Fn() -> Result<(), String>) -> R
         return Err("Le module visuel est disponible sur Windows et Linux x86-64.".into());
     }
     let _runtime = runtime::reserve()?;
-    if runtime(root).is_some_and(|(python, _)| smoke(&python, check).is_ok()) {
+    if visual_ready(root, check) {
         return Ok(());
     }
     check()?;
@@ -182,6 +204,31 @@ pub(crate) fn install(root: &Path, check: &impl Fn() -> Result<(), String>) -> R
     )?;
     crate::analysis_worker::CUTS.retire();
     runtime::publish_environment(&staged, root.join("visual-python"))
+}
+
+fn visual_ready(root: &Path, check: &impl Fn() -> Result<(), String>) -> bool {
+    runtime(root).is_some_and(|(python, _)| smoke(&python, check).is_ok())
+}
+
+#[derive(Serialize)]
+pub(crate) struct VisualSetupStatus {
+    supported: bool,
+    present: bool,
+    ready: bool,
+}
+
+#[tauri::command]
+pub(crate) async fn visual_setup_status(
+    app: tauri::AppHandle,
+) -> Result<VisualSetupStatus, String> {
+    let root = crate::test_paths::dir(&app, "local-data")?;
+    tauri::async_runtime::spawn_blocking(move || VisualSetupStatus {
+        supported: supported(),
+        present: root.join("visual-python").exists() || runtime(&root).is_some(),
+        ready: visual_ready(&root, &|| Ok(())),
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 pub(crate) fn supported_hybrid() -> bool {
@@ -543,6 +590,7 @@ pub(crate) fn analyze(
     }
     check()?;
     let scratch = scratch(cache)?;
+    let started = std::time::Instant::now();
     let mut probe = media_command("ffprobe")?;
     probe
         .args(["-v", "error"])
@@ -561,6 +609,7 @@ pub(crate) fn analyze(
         check,
         |pipe| drain_bounded(pipe, 64).map(|(bytes, _)| bytes),
     )?;
+    crate::analysis_worker::profile("Search+ · FFprobe", started);
     let origin = std::str::from_utf8(&origin)
         .ok()
         .and_then(|s| crate::shot_analysis::micros(s.trim()))
@@ -575,6 +624,7 @@ pub(crate) fn analyze(
             "-fps_mode", "passthrough", "-frames:v", MAX_SAMPLES,
             "-c:v", "pgm", "-threads", "1", "-f", "image2pipe", "-n", "samples.pgm"]);
     report();
+    let started = std::time::Instant::now();
     run(
         &mut decode,
         "FFmpeg (échantillons visuels)",
@@ -582,6 +632,7 @@ pub(crate) fn analyze(
         check,
         |pipe| drain_bounded(pipe, 0).map(|_| ()),
     )?;
+    crate::analysis_worker::profile("Search+ · décodage et extraction", started);
     check()?;
     let write = |name: &str, contents: &[u8]| {
         fs::write(scratch.0.join(name), contents).map_err(|e| e.to_string())
@@ -596,6 +647,7 @@ pub(crate) fn analyze(
         .current_dir(&scratch.0)
         .env("OPENBLAS_NUM_THREADS", "1")
         .args(["-I", "-B", "worker.py"]);
+    let started = std::time::Instant::now();
     let bytes = run(
         &mut worker,
         "Analyse du mouvement",
@@ -609,6 +661,7 @@ pub(crate) fn analyze(
             Ok(bytes)
         },
     )?;
+    crate::analysis_worker::profile("Search+ · processus Python et calcul", started);
     let metrics: Vec<Option<VisualMetrics>> =
         serde_json::from_slice(&bytes).map_err(|e| format!("Résultats visuels invalides : {e}"))?;
     if metrics.len() != bounds.len() || !metrics.iter().flatten().all(VisualMetrics::valid) {

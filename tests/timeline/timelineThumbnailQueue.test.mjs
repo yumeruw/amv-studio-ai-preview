@@ -22,3 +22,19 @@ test('a failed thumbnail request releases a queue slot for later work', async ()
   await assert.rejects(failed, /decode failed/);
   assert.equal(await succeeding, 'next');
 });
+
+test('an active selection takes the next available slot before speculative work', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const occupied = [queueTimelineThumbnailTask(() => gate), queueTimelineThumbnailTask(() => gate)];
+  const order = [];
+  const nearby = queueTimelineThumbnailTask(async () => order.push('nearby'));
+  const selection = queueTimelineThumbnailTask(async () => order.push('selection'), () => 2);
+  const controller = new AbortController();
+  const obsolete = queueTimelineThumbnailTask(async () => order.push('obsolete'), () => 3, controller.signal);
+  controller.abort();
+  await assert.rejects(obsolete, { name: 'AbortError' });
+  release();
+  await Promise.all([...occupied, nearby, selection]);
+  assert.deepEqual(order, ['selection', 'nearby']);
+});

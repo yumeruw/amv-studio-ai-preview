@@ -2,27 +2,26 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactN
 import amvMascotLogo from './assets/branding/amv-studio-mascot-ui.png';
 import amvToolsLicense from '../docs/AMV_TOOLS_LICENSE.txt?raw';
 import {
-  cancelSemanticJob, checkBeatThisInstallation, detectH264Hardware, errorMessage,
-  invalidateVisualToolsStatus, publishVisualToolsStatus, readIntelligenceSettings,
+  checkBeatThisInstallation, detectH264Hardware, errorMessage,
+  readIntelligenceSettings,
   runSemanticJob, semanticModelStatus, visualToolsStatus, wdTaggerStatus,
   type AvailableH264Encoder, type IntelligenceSettings, type IntelligenceSettingsScope,
-  type SemanticModelStatus, type VisualToolsStatus, type WdStatus, type WdVariant,
+  type SemanticModelStatus, type SemanticOperation, type VisualToolsStatus, type WdStatus, type WdVariant,
 } from './projectApi';
 import { createLocalizer, releasedLocales, type LanguagePreference } from './localization';
 import { useLocale } from './LocaleProvider';
 import { settingsMessages } from './settingsMessages';
 import { agentMessages, agentRuntimeLabels } from './agentMessages';
-import { agentContextSizes, agentStatus, installAgentPack, preloadAgent, readAgentResources, removeAgentPack, saveAgentResources,
+import { agentContextSizes, agentStatus, preloadAgent, readAgentResources, saveAgentResources,
   stopAgent, unloadAgent, useAgentRuntime, validContextSize, type AgentPack, type AgentResources } from './localAgentApi';
 import { readStudioMusicEngine, saveStudioMusicEngine } from './studioPreferences';
 import { LibrosaControls, MediaDependencyControls, useLibrosa, type MediaDependencyState } from './DependencySetup';
-import {
-  finishSettingsInstallTask, getSettingsInstallResult, getSettingsInstallTask, markSettingsInstallCancelling,
-  startSettingsInstallTask, subscribeSettingsInstallTask, updateSettingsInstallProgress,
-  type SettingsInstallKind, type SettingsInstallResult,
-} from './settingsInstallTask';
+import { getSettingsInstallResult, getSettingsInstallTask, subscribeSettingsInstallTask, type SettingsInstallKind } from './settingsInstallTask';
+import { cancelSettingsInstall, runSettingsInstall } from './runSettingsInstall';
+import InitialSetup from './InitialSetup';
+import InstallProgress from './InstallProgress';
 
-const sections = ['general', 'agent', 'music', 'cuts', 'motion', 'images', 'hardware', 'storage', 'credits'] as const;
+const sections = ['general', 'setup', 'agent', 'music', 'cuts', 'motion', 'images', 'hardware', 'storage', 'credits'] as const;
 const wdNames: Record<WdVariant, string> = { vit: 'ViT v3', eva02: 'EVA02 Large v3' };
 type Section = typeof sections[number];
 type Query<T> = { value: T } | { details: string };
@@ -52,7 +51,8 @@ function taskMessage({ t }: Localizer, task: NonNullable<ReturnType<typeof getSe
   if (task.cancelling) return t('cancelling');
   if (task.kind === 'import_transnet') return t('packImporting');
   if (task.kind === 'uninstall' || task.kind === 'uninstall_cuda' || task.kind === 'uninstall_wd' || task.kind === 'remove_agent') return t('packRemoving');
-  return t(task.progress?.stage === 'download' ? 'packDownloading' : task.progress?.stage === 'verify' ? 'checking' : 'packBusy');
+  const stage = task.progress?.stage;
+  return t(stage === 'download' ? 'packDownloading' : stage === 'extract' ? 'packExtracting' : stage === 'verify' ? 'checking' : 'packBusy');
 }
 
 function inventoryScope(section: Section): IntelligenceSettingsScope | undefined {
@@ -114,7 +114,7 @@ export default function SettingsScreen({ variant = 'page', initialSection, media
   const [checkingCuts, setCheckingCuts] = useState(false);
   const task = useSyncExternalStore(subscribeSettingsInstallTask, getSettingsInstallTask, getSettingsInstallTask);
   const result = useSyncExternalStore(subscribeSettingsInstallTask, getSettingsInstallResult, getSettingsInstallResult);
-  const taskProgress = task?.progress?.total ? Math.min(.99, task.progress.completed / task.progress.total) : undefined;
+  const taskProgress = task?.progress?.total ? Math.min(1, task.progress.completed / task.progress.total) : undefined;
   const needsCuts = section === 'cuts' || section === 'motion' || section === 'hardware';
   const needsSemantic = section === 'images' || section === 'hardware';
   const scope = inventoryScope(section);
@@ -183,31 +183,10 @@ export default function SettingsScreen({ variant = 'page', initialSection, media
     finally { setSelectingWd(false); }
   };
 
-  const changePack = async (kind: SettingsInstallKind, variant?: WdVariant) => {
-    const id = crypto.randomUUID();
-    if (!startSettingsInstallTask(id, kind)) return;
-    invalidateVisualToolsStatus();
-    let outcome: SettingsInstallResult;
-    try {
-      if (kind === 'install_agent_cpu' || kind === 'install_agent_cuda') {
-        await installAgentPack(id, kind === 'install_agent_cuda' ? 'cuda' : 'cpu', (progress) =>
-          updateSettingsInstallProgress(id, { stage: 'download', ...progress }));
-      } else if (kind === 'remove_agent') await removeAgentPack();
-      else {
-        const progress = (data: Parameters<typeof updateSettingsInstallProgress>[1]) => updateSettingsInstallProgress(id, data);
-        const output = kind === 'install_wd' || kind === 'uninstall_wd'
-          ? await runSemanticJob(id, { kind, variant: variant! }, undefined, progress)
-          : await runSemanticJob(id, { kind }, undefined, progress);
-        if (output.kind === 'cuts') publishVisualToolsStatus(output.status);
-        if (output.kind === 'wd') setWd({ value: output.status });
-      }
-      outcome = { kind, state: 'completed' };
-    } catch (cause) {
-      outcome = getSettingsInstallTask()?.cancelling
-        ? { kind, state: 'cancelled' }
-        : { kind, state: 'failed', details: errorDetails(cause) };
-    }
-    finishSettingsInstallTask(id, outcome);
+  const changePack = (kind: SettingsInstallKind, variant?: WdVariant) => {
+    const operation = variant && (kind === 'install_wd' || kind === 'uninstall_wd')
+      ? { kind, variant } : { kind } as SemanticOperation;
+    return runSettingsInstall(kind, operation, { onWdStatus: (value) => setWd({ value }) });
   };
 
   const navigate = (next: Section) => {
@@ -215,18 +194,6 @@ export default function SettingsScreen({ variant = 'page', initialSection, media
     setAgentConfirmation(undefined);
     focusHeading.current = true;
     setSection(next);
-  };
-
-  const cancelPack = async () => {
-    if (!task || task.cancelling) return;
-    try {
-      if (task.kind === 'install_agent_cpu' || task.kind === 'install_agent_cuda') {
-        markSettingsInstallCancelling(task.id);
-        await stopAgent(task.id);
-      } else if (await cancelSemanticJob(task.id)) markSettingsInstallCancelling(task.id);
-    } catch {
-      // The terminal result stays responsible for reporting installation failures.
-    }
   };
 
   const refreshCuts = async () => {
@@ -288,20 +255,19 @@ export default function SettingsScreen({ variant = 'page', initialSection, media
       <section className="settings-content" aria-labelledby="settings-title" ref={body}>
         <p className="settings-eyebrow">{t('title')}</p>
         <h1 id="settings-title" tabIndex={-1}>{t(section)}</h1>
-        {(task || result) && <section className="settings-card settings-operation">
+        {section !== 'setup' && (task || result) && <section className="settings-card settings-operation">
           {task ? <div className="analysis-controls" role="status">
             <span>{taskMessage(language, task)}</span>
-            <progress aria-label={taskMessage(language, task)} max={1} value={taskProgress} />
+            <InstallProgress task={task} label={taskMessage(language, task)} />
             {taskProgress !== undefined && <span>{percent(taskProgress)}</span>}
-            {taskProgress === undefined && task.progress?.stage === 'download' && task.progress.completed > 0
-              && <span>{bytes(task.progress.completed)}</span>}
             {task.kind !== 'import_transnet' && task.kind !== 'remove_agent' && <button type="button" disabled={task.cancelling}
-              onClick={() => void cancelPack()}>{t('cancel')}</button>}
+              onClick={() => void cancelSettingsInstall()}>{t('cancel')}</button>}
           </div> : result && <div role={result.state === 'failed' ? 'alert' : 'status'}>
             <TechnicalStatus text={t(result.state === 'failed' ? 'packError' : result.state === 'cancelled' ? 'packCancelled' : 'packDone')}
               details={result.state === 'failed' ? result.details : null} detailsLabel={t('details')} />
           </div>}
         </section>}
+        {section === 'setup' && <InitialSetup />}
         {section === 'agent' && <section className="settings-card">
           <h2>{agentText('pack')}</h2>
           <p>{agentText('packPurpose')}</p><p>{agentText('packVersion')}</p><p>{agentText('packHardware')}</p>

@@ -271,6 +271,34 @@ export const getVideoThumbnails = (path: string, timesSeconds: number[], project
 export const getAvailableVideoThumbnails = (path: string, timesSeconds: number[], projectPath?: string) =>
   invoke<Array<string | null>>('get_video_thumbnails', { path, timesSeconds, projectPath, allowPartial: true });
 
+type VideoThumbnailEvent = { kind: 'started' } | { kind: 'frame'; index: number; path: string | null };
+
+export async function streamVideoThumbnails(path: string, timesSeconds: number[], projectPath: string | undefined,
+  onFrame: (index: number, path: string | null) => void, signal: AbortSignal) {
+  if (signal.aborted) return [];
+  const requestId = crypto.randomUUID();
+  let started = false;
+  const cancel = () => {
+    if (started) void invoke('cancel_video_thumbnails', { requestId }).catch(() => undefined);
+  };
+  const channel = new Channel<VideoThumbnailEvent>((event) => {
+    if (event.kind === 'started') {
+      started = true;
+      if (signal.aborted) cancel();
+    } else if (!signal.aborted) {
+      onFrame(event.index, event.path);
+    }
+  });
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    return await invoke<Array<string | null>>('get_video_thumbnails', {
+      path, timesSeconds, projectPath, allowPartial: true, requestId, onThumbnail: channel,
+    });
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
 export const getAudioWaveform = (path: string, projectPath?: string) =>
   invoke<string>('get_audio_waveform', { path, projectPath });
 
@@ -314,6 +342,8 @@ export interface ShotProgress {
   analyzed_us: number;
   end_us: number;
   visual: boolean;
+  metadata?: boolean;
+  cpu_fallback?: boolean;
 }
 
 export interface ShotVisualMetrics {
@@ -392,11 +422,13 @@ export const publishVisualToolsStatus = visualStatusQuery.publish;
 export type VisualPackAction = 'install_visual' | 'install_cuts_cpu' | 'install_cuts_cuda' | 'install_transnet' | 'import_transnet';
 export type DependencyInstall = 'install_librosa' | 'install_media';
 export type LibrosaStatus = { supported: boolean; present: boolean; ready: boolean; details: string | null };
-export type MediaDependenciesStatus = { platform: string; arch: string; version: string | null; can_install: boolean; details: string | null };
+export type MediaDependenciesStatus = { platform: string; arch: string; version: string | null; can_install: boolean;
+  download_bytes?: number | null; disk_bytes?: number | null; details: string | null };
+export const visualSetupStatus = () => invoke<{ supported: boolean; present: boolean; ready: boolean }>('visual_setup_status');
 export const librosaStatus = () => invoke<LibrosaStatus>('librosa_status');
 export const mediaDependenciesStatus = () => invoke<MediaDependenciesStatus>('media_dependencies_status');
 export type SemanticProgress = {
-  stage: 'download' | 'runtime' | 'verify' | 'frames' | 'inference';
+  stage: 'download' | 'runtime' | 'extract' | 'verify' | 'frames' | 'inference';
   completed: number;
   total: number | null;
   device?: 'cpu' | 'cuda';
@@ -408,7 +440,8 @@ export type WdVariant = 'vit' | 'eva02';
 export type WdStatus = { supported: boolean; selected: WdVariant | null;
   models: { variant: WdVariant; installed: boolean; model_bytes: number }[] };
 export type SemanticOperation = { kind: 'install' | 'uninstall' | 'install_cuda' | 'uninstall_cuda' | VisualPackAction | DependencyInstall }
-  | { kind: 'install_wd' | 'uninstall_wd'; variant: WdVariant }
+  | { kind: 'install_wd'; variant: WdVariant; activate_if_unset?: boolean }
+  | { kind: 'uninstall_wd'; variant: WdVariant }
   | { kind: 'select_wd'; variant: WdVariant | null }
   | { kind: 'index_wd'; source: string; variant: WdVariant }
   | { kind: 'index'; source: string }

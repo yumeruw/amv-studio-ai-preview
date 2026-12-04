@@ -1,0 +1,110 @@
+.setup-screen {
+  height: 100%;
+  min-height: 0;
+  padding: clamp(14px, 3vw, 36px);
+  justify-content: center;
+  align-items: center;
+  background: radial-gradient(ellipse at 50% 0, #281b36, var(--app-bg) 65%);
+}
+
+.setup-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 940px);
+  min-height: 0;
+  max-height: 100%;
+  background: var(--app-surface);
+  border: 1px solid var(--control-border);
+  border-radius: 12px;
+}
+
+.setup-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px clamp(14px, 3vw, 26px);
+  border-bottom: 1px solid var(--app-border);
+}
+.setup-header img { width: 40px; height: 40px; object-fit: contain; }
+.setup-header h1 { margin: 0; font-size: clamp(1.25rem, 3vw, 1.7rem); }
+.setup-content { overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 0 clamp(14px, 3vw, 26px) 12px; }
+.setup-content p, .initial-setup-actions p { margin: 10px 0; color: var(--control-muted); line-height: 1.45; }
+.setup-content h2, .setup-optional > summary { margin: 14px 0 6px; font-size: .95rem; font-weight: 650; }
+.setup-profiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(204px, 100%), 1fr));
+  gap: 8px;
+  border: 0;
+  padding: 0;
+  margin: 16px 0;
+  min-width: 0;
+}
+.setup-profiles legend { font-weight: 650; font-size: .95rem; margin-bottom: 8px; padding: 0; }
+.setup-profiles label, .setup-component-select {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  cursor: pointer;
+}
+.setup-profiles label {
+  padding: 10px;
+  background: var(--app-surface-raised);
+  border: 1px solid var(--app-border);
+  border-radius: var(--control-radius);
+}
+.setup-profiles label:hover { border-color: var(--control-hover-border); }
+.setup-profiles label[data-selected="true"] { border-color: var(--app-accent-bright); background: #30213d; }
+.setup-profiles input, .setup-component input { flex: 0 0 auto; margin: .22em 0; }
+.setup-profiles small, .setup-component-select small { display: block; margin-top: 3px; }
+.setup-panel small { color: var(--control-muted); font-size: .83rem; line-height: 1.45; }
+.setup-hardware {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding: 8px 10px;
+  background: var(--app-surface-raised);
+  border-radius: var(--control-radius);
+  color: var(--control-muted);
+  font-size: .84rem;
+}
+.setup-hardware strong { color: var(--app-text); }
+.setup-components { margin: 0; padding: 0; list-style: none; }
+.setup-component {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 4px 12px;
+  padding: 9px 5px;
+  border-bottom: 1px solid var(--app-border-soft);
+  font-size: .9rem;
+  overflow-wrap: anywhere;
+}
+.setup-component-select, .setup-component-status { min-height: 22px; }
+.setup-component-status { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: end; gap: 4px 8px; color: var(--control-muted); text-align: end; }
+.setup-component-status[data-state="ready"] { color: #a4dfbd; }
+.setup-component-status:is([data-state="failed"], [data-state="checkFailed"]) { color: #f4adc1; }
+.setup-component-status[data-state="repair"] { color: #f5ca9d; }
+.setup-component-sizes { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.setup-component :is(progress, details, .setup-component-sizes, .install-transfer) { grid-column: 1 / -1; }
+.setup-component progress { width: 100%; height: 9px; }
+.setup-component pre { max-height: 10rem; overflow: auto; white-space: pre-wrap; user-select: text; }
+.setup-optional > summary { padding: 8px 10px; }
+.initial-setup-actions { border-top: 1px solid var(--app-border); padding: 8px clamp(14px, 3vw, 26px) 12px; }
+.initial-setup-actions p:first-child { margin-top: 0; }
+.initial-setup-actions .analysis-controls { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.initial-setup-actions button {
+  padding: 7px 12px;
+  min-height: 36px;
+  color: var(--app-text);
+  background: var(--control-bg);
+  border: 1px solid var(--control-border);
+  border-radius: var(--control-radius);
+}
+.initial-setup-actions .setup-primary { background: #633581; border-color: #b779d6; font-weight: 650; }
+.setup-embedded .setup-content { overflow: visible; }
+@media (max-width: 550px) {
+  .setup-component { grid-template-columns: minmax(0, 1fr); }
+  .setup-component-status { justify-content: start; text-align: start; }
+}

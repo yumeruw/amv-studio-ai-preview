@@ -118,6 +118,12 @@ export const studioMessages = {
   rms: ['Niveau RMS (dBFS)', 'RMS level (dBFS)'],
   impact: ['Impacts', 'Impacts'],
   proposedCuts: ["Plans du brouillon", "Draft shots"],
+  axisRuler: ['Graduation temporelle', 'Time ruler'],
+  goToTime: ['Aller au repère', 'Go to time'],
+  timePlaceholder: ['Ex. 01:23.500 ou 83,5 s', 'e.g. 01:23.500 or 83.5 s'],
+  invalidTime: ['Saisissez un repère compris dans le montage.', 'Enter a time within the edit.'],
+  cutRange: ['{start} à {end} · {duration}', '{start} to {end} · {duration}'],
+  cutSource: ['{name} · source à {time}', '{name} · source at {time}'],
   cut: ['Plan à {time} · {duration}', 'Shot at {time} · {duration}'],
   preview: ['Aperçu du montage', 'Edit preview'],
   previewError: ['Impossible de lire ce plan.', 'Could not play this shot.'],
@@ -178,3 +184,10 @@ export const studioTimestamp = (seconds: number, precise = false) => {
   const clock = `${String(Math.floor(whole / 60)).padStart(2, '0')}:${String(whole % 60).padStart(2, '0')}`;
   return precise ? `${clock}.${String(milliseconds % 1000).padStart(3, '0')}` : clock;
 };
+
+export function parseStudioTimestamp(value: string) {
+  const match = /^(?:(\d+):([0-5]\d(?:[.,]\d+)?|\d(?:[.,]\d+)?)|(\d+(?:[.,]\d+)?)(?:\s*s)?)$/i.exec(value.trim());
+  if (!match) return undefined;
+  const time = Number(match[1] ?? 0) * 60 + Number((match[2] ?? match[3]!).replace(',', '.'));
+  return Number.isFinite(time) ? time : undefined;
+}

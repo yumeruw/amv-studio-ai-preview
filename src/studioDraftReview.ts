@@ -7,9 +7,9 @@ import { exactWdExclusions, linksNarrativeEvent, nearDuplicate, shotEvidence, sh
 
 export type DraftFinding = { frame: number; kind: 'artifact' | 'excluded' | 'repetition' | 'subjectChange'
   | 'intensityJump' | 'visualJump' | 'chronology' | 'musicSync' };
-export type StudioDraftReview = { findings: DraftFinding[]; indexed: number; total: number };
+export type StudioDraftReview = { findings: DraftFinding[]; indexed: number; tagged: number; measured: number; total: number };
 
-function sceneAt(scenes: ShotAnalysis['scenes'] | undefined, time: number) {
+export function sceneAt(scenes: ShotAnalysis['scenes'] | undefined, time: number, end = time) {
   if (!scenes?.length) return undefined;
   let low = 0;
   let high = scenes.length;
@@ -19,7 +19,7 @@ function sceneAt(scenes: ShotAnalysis['scenes'] | undefined, time: number) {
     else high = middle;
   }
   const scene = scenes[low - 1];
-  return scene && time < scene.end_us ? scene : undefined;
+  return scene && time < scene.end_us && end <= scene.end_us + 1 ? scene : undefined;
 }
 
 export function reviewStudioDraft(plan: MontagePlan, direction: StudioDirection,
@@ -34,15 +34,17 @@ export function reviewStudioDraft(plan: MontagePlan, direction: StudioDirection,
   let marker = 0;
   let passage = 0;
   let indexed = 0;
+  let tagged = 0;
+  let measured = 0;
   const seen = new Map<string, { start: number; end: number }[]>();
   const recent: ReturnType<typeof shotFingerprints>[] = [];
   let previous: { path: string; shot: Parameters<typeof linksNarrativeEvent>[0] } | undefined;
   for (const cut of plan.cuts) {
     const frame = cut.startFrame;
     const path = normalizeMediaPath(cut.source);
-    const scene = sceneAt(indexes.get(path), cut.sourceInUs);
     const start = cut.sourceInUs;
     const end = start + sourceWindowUs(cut.frames, plan.fps, cut.playbackRate);
+    const scene = sceneAt(indexes.get(path), start, end);
     const add = (kind: DraftFinding['kind']) => findings.push({ frame, kind });
     const windows = seen.get(path) ?? [];
     const repeatedWindow = windows.some((window) => start < window.end && end > window.start);
@@ -53,6 +55,8 @@ export function reviewStudioDraft(plan: MontagePlan, direction: StudioDirection,
     const boundary = boundaries.has(frame);
     if (scene) {
       indexed++;
+      if (scene.content?.tags.length) tagged++;
+      if (scene.visual) measured++;
       const evidence = shotEvidence(scene.content);
       const shot = { start: scene.start_us, end: scene.end_us, visual: scene.visual, evidence,
         intensity: scene.visual?.intensity ?? undefined, previousSimilarity: scene.previous_similarity };
@@ -90,5 +94,5 @@ export function reviewStudioDraft(plan: MontagePlan, direction: StudioDirection,
       if (projectFramesToSeconds(distance, plan.fps) > 0.14) add('musicSync');
     }
   }
-  return { findings, indexed, total: plan.cuts.length };
+  return { findings, indexed, tagged, measured, total: plan.cuts.length };
 }

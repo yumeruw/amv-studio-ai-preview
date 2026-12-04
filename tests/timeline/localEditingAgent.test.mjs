@@ -70,6 +70,177 @@ test('a conversational question exposes read tools and rejects unsolicited timel
   assert.equal(result.apply, false);
 });
 
+test('a 128-shot Studio audit uses cached evidence and a natural follow-up stages only the three marked shots', async () => {
+  const fps = 24000 / 1001;
+  const slots = [24, 96, 144];
+  const layer = { ...plan, fps, frames: 128 * 24, cuts: Array.from({ length: 128 }, (_, i) =>
+    ({ startFrame: i * 24, frames: 24, source: 'B.mp4', sourceInUs: i * 2_000_000 })) };
+  const revisions = [
+    { source: 'B.mp4', scenes: layer.cuts.map(({ startFrame, sourceInUs }) => ({
+      start_us: sourceInUs, end_us: sourceInUs + 1_200_000,
+      visual: { activity: slots.includes(startFrame) ? .06 : .55, intensity: .4, brightness: .4 },
+      content: { samples: 3, artifact: slots.includes(startFrame) ? 'text_card' : null,
+        tags: [{ name: 'scenery', score: .9, category: 0, frames: 3 }] },
+    })) },
+    { source: 'C.mp4', scenes: slots.map((_, i) => ({
+      start_us: 4_000_000 * i, end_us: 4_000_000 * i + 3_000_000, visual: { activity: .55 },
+    })) },
+    { source: 'A.mp4', scenes: [{ start_us: 0, end_us: 3_000_000, visual: { activity: .08 } }] },
+  ];
+  const data = [];
+  let loads = 0;
+  const soundtrack = { ...analysis, duration_seconds: 128.128, rhythm_engine: 'librosa',
+    sections: [{ kind: 'drop', start_seconds: 0, end_seconds: 128.128 }],
+    beats_seconds: layer.cuts.map((_, i) => i * 1.001), drops_seconds: [1.01],
+    downbeats_seconds: [0, 4.004], onsets: [{ time_seconds: 1.005, strength: .8, accent: true }] };
+  const base = { project: { ...project, fps }, plan: layer, analysis: soundtrack,
+    sections: [{ id: 'drop-all', kind: 'drop', start: 0, end: layer.frames }],
+    direction: { ...direction, global: 'Paysages avec un rythme rapide' },
+    sources: data, visualAvailable: true, locale: 'fr', authorizedSources: ['B.mp4', 'C.mp4', 'A.mp4'],
+    loadDraftSources: async () => { if (!loads++) data.push(...revisions); } };
+  await runLocalEditingAgent('Quels repères musicaux y a-t-il après une seconde ?', context([
+    call('music', { seconds: 1, end_seconds: 1.02 }),
+    (messages) => {
+      assert.deepEqual(reply(messages).markers.map(({ kind }) => kind), ['beat', 'accent', 'drop']);
+      return answer;
+    },
+  ], base));
+  let reviewCalls = 0;
+  const consult = context([], { ...base, complete: async (messages, tools, schema) => {
+    reviewCalls++;
+    assert.deepEqual(tools, []);
+    assert.match(messages[0].content, /"indexed":128,"tagged":128/);
+    assert.match(messages[0].content, /Paysages avec un rythme rapide/);
+    assert.ok(slots.every((slot) => schema.properties.shots.items.properties.shot.enum.includes('studio-' + slot)));
+    return { content: JSON.stringify({ summary: '', shots: slots.map((slot) =>
+      ({ shot: 'studio-' + slot, reason: 'Carton détecté', query: 'static' })) }) };
+  } });
+  const request = 'Analyse mon montage sans le modifier et identifie les trois passages les moins cohérents avec sa direction artistique. Explique pourquoi.';
+  const report = await runLocalEditingAgent(request, consult);
+  assert.equal(reviewCalls, 1);
+  assert.equal(loads, 1);
+  assert.deepEqual(report.findings.map(({ slot }) => slot), slots);
+  assert.deepEqual([report.findings[0].start, report.findings[0].end], [1.001, 2.002]);
+  assert.match(report.findings[0].reason, /mesure une activité faible/);
+  assert.equal(report.plan, undefined);
+  assert.equal(report.apply, false);
+  await assert.rejects(runLocalEditingAgent(request, context([], { ...base, complete: async () => ({ content: JSON.stringify({
+    summary: '', shots: [{ shot: 'studio-123456', reason: 'Unsupported', query: 'scenery' }],
+  }) }) })), /invalidArguments/);
+
+  const history = [{ request, status: 'readOnly', findings: report.findings, events: consult.events }];
+  const searched = [];
+  const evaluated = [];
+  const retouch = context([], { ...base, history, query: async (query, scope) => {
+    assert.equal(query, 'landscape with active movement');
+    assert.deepEqual(scope, ['B.mp4', 'C.mp4', 'A.mp4']);
+    const scene = revisions[1].scenes[searched.length];
+    searched.push(scene.start_us);
+    return [{ source: 'A.mp4', start_us: 0, end_us: 3_000_000, score: .98 },
+      { ...scene, source: 'C.mp4', score: .9 }, { ...scene, source: 'private.mp4', score: 1 }];
+  }, complete: async (messages, tools, schema) => {
+    assert.deepEqual(tools, []);
+    if (schema.properties.shots) return { content: JSON.stringify(observations(schema.properties.shots.minItems)) };
+    const example = JSON.parse(messages.at(-1).content);
+    assert.ok(example.observation.shots.length >= 2);
+    assert.ok(example.observation.shots[example.candidatePosition]);
+    evaluated.push(example.target);
+    return { content: '{"supports_fit":true,"clear_conflict":false}' };
+  } });
+  const draft = await runLocalEditingAgent('Oui, change-moi ça.', retouch);
+  assert.equal(draft.apply, false);
+  assert.ok(draft.checkedContent);
+  assert.deepEqual(searched, [0, 4_000_000, 8_000_000]);
+  assert.deepEqual(evaluated, slots);
+  assert.deepEqual(draft.remainingFindings, []);
+  assert.equal(retouch.events.at(-1).tool, 'verify');
+  const changed = draft.plan.cuts.filter(({ source }) => source === 'C.mp4');
+  assert.deepEqual(changed.map(({ startFrame }) => startFrame), slots);
+  assert.ok(changed.every(({ sourceInUs }, index) => sourceInUs >= searched[index] + 990_000
+    && sourceInUs <= searched[index] + 1_010_000));
+  assert.equal(layer.cuts.every(({ source }) => source === 'B.mp4'), true);
+
+  const stale = await runLocalEditingAgent('Oui, change-moi ça.', context([], { ...base, history: [{ ...history[0], findings: [] }] }));
+  assert.equal(stale.issue, 'findingTargetMissing');
+  assert.equal(stale.plan, undefined);
+});
+
+test('scene inspection becomes available once the agent has an indexed candidate', async () => {
+  let step = 0;
+  const result = await runLocalEditingAgent('Quel plan correspond à une montagne enneigée ?', context([], {
+    complete: async (messages, tools) => {
+      const offered = tools.some(({ function: tool }) => tool.name === 'inspect_scene');
+      if (step++ === 0) {
+        assert.equal(offered, false);
+        return call('search_scenes', { query: 'snowy mountain' });
+      }
+      assert.equal(offered, true);
+      if (step === 2) return call('inspect_scene', { candidate: reply(messages).alternatives[0].id });
+      assert.equal(reply(messages).timestamps_us.length, 3);
+      return { content: 'Le plan C correspond à la description.' };
+    },
+  }));
+  assert.equal(result.message, 'Le plan C correspond à la description.');
+  assert.equal(result.plan, undefined);
+});
+
+test('a read-only request to find indexed shots gets a search if the model only reads the source list', async () => {
+  let step = 0;
+  const result = await runLocalEditingAgent('Quels plans à fond bleu trouves-tu dans les sources sélectionnées ?', context([], {
+    authorizedSources: sources.map(({ source }) => source),
+    complete: async (messages, tools) => {
+      switch (step++) {
+        case 0: return call('sources');
+        case 1: return { content: 'Je ne peux pas rechercher dans les sources.' };
+        case 2:
+          assert.match(messages.at(-1).content, /call search_scenes/);
+          assert.deepEqual(tools.map(({ function: tool }) => tool.name), ['search_scenes']);
+          return call('search_scenes', { query: 'blue background' });
+        default:
+          assert.equal(reply(messages).alternatives[0].source, 'C.mp4');
+          return { content: 'C.mp4 contient un plan pertinent.' };
+      }
+    },
+  }));
+  assert.equal(result.message, 'C.mp4 contient un plan pertinent.');
+  assert.equal(result.apply, false);
+});
+
+test('a visual comparison cannot end a requested replacement with a false draft claim', async () => {
+  let step = 0;
+  let replacement;
+  const result = await runLocalEditingAgent('Remplace le plan à 1,5 seconde par une montagne enneigée, sans appliquer la retouche.', context([], {
+    surface: 'montage', plan: undefined, visualAvailable: true, allowApply: false,
+    complete: async (messages, _tools, schema) => {
+      if (schema) return { content: JSON.stringify(observations(schema.properties.shots.minItems)) };
+      switch (step++) {
+        case 0: return call('search_scenes', { query: 'snowy mountain' });
+        case 1:
+          replacement = reply(messages).alternatives[0].replacement;
+          return call('replace_clip', replacement);
+        case 2:
+          assert.equal(reply(messages).error, 'compareCandidateFirst');
+          return call('review_sequence', replacement);
+        case 3:
+          assert.equal(reply(messages).staged, false);
+          assert.deepEqual(reply(messages).next, { tool: 'replace_clip', ...replacement });
+          assert.ok(reply(messages).cuts.some(({ preview_candidate }) => preview_candidate === true));
+          return { content: 'La retouche est déjà préparée.' };
+        case 4:
+          assert.match(messages.at(-1).content, /A comparison does not stage an edit/);
+          assert.ok(messages.at(-1).content.includes(JSON.stringify(replacement)));
+          return call('replace_clip', replacement);
+        default:
+          assert.equal(reply(messages).staged, true);
+          return call('verify', { apply: true });
+      }
+    },
+  }));
+  assert.equal(result.apply, false);
+  assert.equal(result.message, '');
+  assert.equal(result.project.timeline.tracks[0].clips[1].media_id, 'C');
+});
+
 test('conversation, consultation, delegated creation and a targeted retouch use different paths', () => {
   assert.equal(agentIntent('Bonjour !', 'studio'), 'conversation');
   assert.equal(agentIntent('Bonsoir !', 'montage'), 'conversation');
@@ -346,7 +517,7 @@ test('Montage resumes a compared candidate from the last page of a saved folder,
   rows.get(before.path).scenes.push(...Array.from({ length: 108 }, (_, n) => ({ start_us: (n + 1) * 1_000_000, end_us: (n + 2) * 1_000_000 })));
   rows.set(unwanted.path, indexed(unwanted.path, [{ start_us: 0, end_us: 10_000_000 }]));
   const library = indexedAgentSources(reopened.studio_sources, reopened.media,
-    [...rows.keys()].map((source) => ({ source, status: 'ready' })));
+    [...rows.keys()].map((source) => ({ source, status: 'ready' })), 'montage');
   assert.equal(library.length, 667);
   assert.equal(selection.reduce((count, source) => count + rows.get(source).scenes.length, 0), 774);
   assert.ok(!library.some(({ source }) => source === outside));
@@ -406,6 +577,7 @@ test('Montage resumes a compared candidate from the last page of a saved folder,
   assert.equal(indexedPaths.length, 666);
   assert.deepEqual(inspected, [before.path, replacement, after.path]);
   assert.equal(paused.pause.reason, 'inferenceInterrupted');
+  assert.equal(paused.pause.checkpoint.incompleteEdit, true);
   assert.equal(paused.project, undefined);
   assert.deepEqual(imports, []);
   let resumedStep = 0;
@@ -433,6 +605,46 @@ test('Montage resumes a compared candidate from the last page of a saved folder,
   const history = new TimelineHistory(reopened);
   history.record(reopened, confirmed.project);
   assert.deepEqual(history.undo(confirmed.project), reopened);
+});
+
+for (const surface of ['montage', 'studio']) test(`${surface} searches another authorized indexed folder for a targeted edit`, async () => {
+  const [before, current, alternate] = media.map((item, index) => ({ ...item, path: `/index/${index === 2 ? 'Mountain' : 'City'}/${item.path}` }));
+  const privateSource = '/index/Private/off-limits.mp4';
+  const inputProject = { ...project, media: [before, current], studio_sources: [before.path, current.path, alternate.path] };
+  const inputPlan = { ...plan, cuts: [{ ...plan.cuts[0], source: before.path }, { ...plan.cuts[1], source: current.path }] };
+  const scene = { start_us: 0, end_us: 6_000_000 };
+  const rows = [before, current, alternate].map(({ path }) => ({ source: path, scenes: [scene], semantic_count: 1 }));
+  let bound;
+  const result = await runLocalEditingAgent('Remplace le plan à 1,5 seconde par une montagne enneigée.', context([
+    call('search_scenes', { query: 'snowy mountain' }),
+    (messages) => {
+      assert.deepEqual(reply(messages).alternatives.map(({ source }) => source), [alternate.name]);
+      bound = reply(messages).alternatives[0].replacement;
+      return call(surface === 'montage' ? 'replace_clip' : 'replace_plan', bound);
+    },
+    (messages) => { assert.equal(reply(messages).staged, true); return call('verify', { apply: true }); },
+  ], {
+    surface, project: inputProject, plan: surface === 'studio' ? inputPlan : undefined,
+    sources: rows, authorizedSources: inputProject.studio_sources, allowApply: false,
+    query: async (_, scoped) => {
+      assert.deepEqual(scoped, inputProject.studio_sources);
+      return [{ source: privateSource, ...scene, score: 0.99 }, { source: alternate.path, ...scene, score: 0.91 }];
+    },
+    referenceMedia: async (source) => { assert.equal(source, alternate.path); return alternate; },
+  }));
+  assert.equal(result.pause, undefined);
+  assert.equal(result.apply, false);
+  if (surface === 'montage') {
+    const [unchanged, replaced] = result.project.timeline.tracks[0].clips;
+    assert.deepEqual(unchanged, clip('A', 0));
+    assert.equal(replaced.media_id, alternate.id);
+    assert.deepEqual(replaced.start, clip('B', 1).start);
+    assert.deepEqual(replaced.duration, clip('B', 1).duration);
+    assert.deepEqual(result.project.media, [...inputProject.media, alternate]);
+  } else {
+    assert.deepEqual(result.plan.cuts[0], inputPlan.cuts[0]);
+    assert.equal(result.plan.cuts[1].source, alternate.path);
+  }
 });
 
 test('Studio looks up a slot in seconds and uses a scoped semantic result for a staged preview, application, undo and transfer', async () => {
@@ -466,7 +678,7 @@ test('Studio looks up a slot in seconds and uses a scoped semantic result for a 
     if (step === 5) { assert.equal(reply(messages).error, 'lockedCut'); return call('replace_plan', args); }
     return call('verify', { apply: true });
   } });
-  const brief = 'Remplace le deuxième plan par une scène calme.';
+  const brief = 'Remplace le deuxième plan par une scène calme. Ne mélange pas les dossiers.';
   const draft = await runLocalEditingAgent(brief, ctx);
   assert.equal(draft.apply, false);
   assert.deepEqual(draft.plan.cuts, [originalPlan.cuts[0], { ...unlocked, source: newMedia.path, sourceInUs: 2_000_000 }]);
@@ -564,7 +776,7 @@ test('a visual alternative can be compared on the native slot and verified witho
         return call('review_sequence', { clip: 'clip-B', candidate });
       }
       if (step === 3) {
-        assert.deepEqual(reply(messages).cuts.map(({ slot, replacement }) => [slot, replacement]), [
+        assert.deepEqual(reply(messages).cuts.map(({ slot, preview_candidate }) => [slot, preview_candidate]), [
           ['clip-A', undefined], ['clip-B', true],
         ]);
         assert.ok(reply(messages).cuts[1].timestamps_us.every((at) => at > 0 && at < 1_000_000));
@@ -711,7 +923,7 @@ test('a model tool call cannot grant itself publication rights', async () => {
   const ctx = context([
     call('timeline'), call('swap_clips', { first: 'clip-A', second: 'clip-B' }), call('verify', { apply: true }),
   ], { surface: 'montage', allowApply: undefined });
-  const result = await runLocalEditingAgent('Examine ce montage.', ctx);
+  const result = await runLocalEditingAgent('Prépare des retouches pour ce montage.', ctx);
   assert.ok(result.project);
   assert.equal(result.apply, false);
   assert.equal(project.timeline.tracks[0].clips[0].media_id, 'A');
@@ -826,7 +1038,7 @@ test('structured candidate review compares actual neighbors and invalidates cach
     (m) => {
       const { observation, cuts } = reply(m);
       assert.equal(observation.transitions[0].relation, 'reaction');
-      assert.equal(cuts[1].replacement, true);
+      assert.equal(cuts[1].preview_candidate, true);
       return call('replace_plan', { frame: 30, candidate: cuts[1].candidate });
     }, call('review_sequence'),
     (m) => { assert.equal(reply(m).cached, true); return call('verify', { apply: true }); },

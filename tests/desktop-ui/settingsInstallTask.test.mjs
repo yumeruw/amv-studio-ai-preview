@@ -40,3 +40,20 @@ test('the operation outcome remains visible when reopening settings', () => {
   assert.equal(getSettingsInstallResult(), null);
   finishSettingsInstallTask('job-4');
 });
+
+test('download rate uses transferred bytes and resets after a restart or stage change', () => {
+  assert.equal(startSettingsInstallTask('download', 'install_media'), true);
+  const download = (completed, time) => updateSettingsInstallProgress('download', { stage: 'download', completed, total: 2400 }, time);
+  download(800, 0);
+  download(900, 250);
+  assert.equal(getSettingsInstallTask().bytesPerSecond, undefined);
+  download(1200, 1000);
+  assert.equal(getSettingsInstallTask().bytesPerSecond, 400);
+  download(0, 1500);
+  assert.equal(getSettingsInstallTask().bytesPerSecond, undefined);
+  download(200, 2500);
+  assert.equal(getSettingsInstallTask().bytesPerSecond, 200);
+  updateSettingsInstallProgress('download', { stage: 'verify', completed: 0, total: null }, 2600);
+  assert.equal(getSettingsInstallTask().bytesPerSecond, undefined);
+  finishSettingsInstallTask('download');
+});

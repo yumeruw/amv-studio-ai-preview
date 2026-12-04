@@ -1,3 +1,4 @@
+import type { SemanticProgress } from './projectApi';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { useEffect, useState } from 'react';
 import type { AgentMessage } from './localEditingAgent';
@@ -105,8 +106,8 @@ export async function composeSequenceImages(rows: string[][]): Promise<string> {
   });
   return canvas.toDataURL('image/jpeg', 0.8);
 }
-export const installAgentPack = (id: string, device: AgentDevice, onProgress: (progress: { completed: number; total: number }) => void) => {
-  const progress = new Channel<{ completed: number; total: number }>();
+export const installAgentPack = (id: string, device: AgentDevice, onProgress: (progress: SemanticProgress) => void, verifyRuntime = false) => {
+  const progress = new Channel<SemanticProgress>();
   progress.onmessage = onProgress;
-  return invoke<void>('install_agent_pack', { id, device, progress });
+  return invoke<void>('install_agent_pack', { id, device, progress, verifyRuntime });
 };

@@ -2,9 +2,9 @@
 
 ## Windows desktop installation
 
-**Français.** Sur Windows x64, ouvrez le `-setup.exe` ou le `.msi`. Si WebView2 manque, l’installateur lance le programme Microsoft Evergreen en ligne. Sur l’accueil, cliquez sur **Installer FFmpeg** si les outils multimédias ne sont pas disponibles. L’application reconnaît les installations compatibles et peut télécharger une copie privée de FFmpeg et FFprobe.
+**Français.** Sur Windows x64, ouvrez le `-setup.exe` ou le `.msi`. Si WebView2 manque, l’installateur lance le programme Microsoft Evergreen en ligne. Au premier lancement, l’assistant vérifie FFmpeg et FFprobe et peut préparer une copie privée si nécessaire.
 
-**English.** On Windows x64, open the `-setup.exe` or `.msi`. If WebView2 is missing, the installer runs Microsoft’s online Evergreen bootstrapper. On the welcome screen, select **Install FFmpeg** if the media tools are missing. The app detects compatible installations and can download a private copy of FFmpeg and FFprobe.
+**English.** On Windows x64, open the `-setup.exe` or `.msi`. If WebView2 is missing, the installer runs Microsoft’s online Evergreen bootstrapper. On first launch, setup checks FFmpeg and FFprobe and can prepare a private copy if needed.
 
 [Microsoft WebView2](https://developer.microsoft.com/microsoft-edge/webview2/#download) · [FFmpeg downloads for Windows](https://ffmpeg.org/download.html#build-windows)
 
@@ -15,9 +15,9 @@ Les commandes utilisent les noms vérifiés de l’alpha publique. Choisissez `e
 These commands use the verified public alpha filenames. Choose `exe` or `msi`. For another release, update the tag and filenames to match its download assets.
 
 ```powershell
-$release = 'https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.1.0-alpha.1'
+$release = 'https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.0-alpha.1'
 $format = 'exe'
-$asset = if ($format -eq 'msi') { 'amv-studio-ai_0.1.0_x64_en-US.msi' } else { 'amv-studio-ai_0.1.0_x64-setup.exe' }
+$asset = if ($format -eq 'msi') { 'amv-studio-ai_0.2.0_x64_en-US.msi' } else { 'amv-studio-ai_0.2.0_x64-setup.exe' }
 $installer = Join-Path (Get-Location) $asset
 Invoke-WebRequest "$release/$asset" -OutFile $installer
 Invoke-WebRequest "$release/SHA256SUMS.txt" -OutFile 'SHA256SUMS.txt'
@@ -31,9 +31,9 @@ if ($format -eq 'msi') {
 }
 ```
 
-Pour installer manuellement les outils multimédias, utilisez WinGet. Ouvrez ensuite une nouvelle session Windows si le lanceur ne voit pas encore le PATH mis à jour. Vous pouvez aussi extraire une version compatible et ajouter son dossier `bin` à votre PATH utilisateur.
+Sur l’alpha publique actuelle ou pour une installation manuelle des outils multimédias, utilisez WinGet. Ouvrez ensuite une nouvelle session Windows si le lanceur ne voit pas encore le PATH mis à jour. Vous pouvez aussi extraire une version compatible et ajouter son dossier `bin` à votre PATH utilisateur.
 
-For manual media setup, use WinGet. Sign out and back in if the launcher still uses the old PATH. You can also extract a compatible build and add its `bin` folder to your user PATH.
+For the current public alpha or manual media setup, use WinGet. Sign out and back in if the launcher still uses the old PATH. You can also extract a compatible build and add its `bin` folder to your user PATH.
 
 ```powershell
 winget install --id Gyan.FFmpeg.Essentials --exact --source winget
@@ -49,15 +49,15 @@ winget install --id Microsoft.EdgeWebView2Runtime --exact --source winget
 
 ### Terminal Linux · Linux terminal
 
-Choisissez le format puis vérifiez l’archive avant de l’ouvrir. Les deux formats ciblent Ubuntu 24.04 x64. Sur Kali, la validation reste à compléter.
+Choisissez le format puis vérifiez l’archive avant de l’ouvrir. Les deux formats ciblent Ubuntu 24.04 x64. Le DEB a aussi été installé manuellement par un utilisateur sur Kali pour l’alpha publique.
 
-Choose a format and verify the download before opening it. Both formats target Ubuntu 24.04 x64. Testing on Kali is still incomplete.
+Choose a format and verify the download before opening it. Both formats target Ubuntu 24.04 x64. A user also installed the public alpha DEB manually on Kali.
 
 ```bash
 set -e
-release=https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.1.0-alpha.1
+release=https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.0-alpha.1
 format=deb # Or AppImage / ou AppImage
-asset=amv-studio-ai_0.1.0_amd64.$format
+asset=amv-studio-ai_0.2.0_amd64.$format
 curl -fLO "$release/$asset"
 curl -fLo SHA256SUMS.txt "$release/SHA256SUMS.txt"
 tr -d '\r' < SHA256SUMS.txt | awk -v file="$asset" '$2 == file || $2 == "*" file { print; found=1 } END { if (!found) exit 1 }' > AMV-SHA256SUM.txt
@@ -79,13 +79,13 @@ On a minimal system, install `curl` and `ca-certificates` through APT first. To 
 
 ## Premier démarrage · First launch
 
-**Français.** L’accueil vérifie FFmpeg et FFprobe. Le même contrôle est accessible dans **Paramètres → Général → Outils multimédias**. **Ouvrir le montage** ouvre un brouillon en mémoire. Les boutons **Montage**, **Dérushage** et **Studio IA** utilisent le même projet. Vous pouvez importer vos médias immédiatement et enregistrer le projet quand vous le souhaitez. L’export, les proxys de Montage et l’agent local nécessitent un fichier projet enregistré.
+**Français.** Choisissez **Montage essentiel** pour vérifier FFmpeg et FFprobe, **Configuration recommandée** pour ajouter Librosa et OpenCV (Search+), ou **Configuration personnalisée** pour choisir chaque outil. SigLIP 2, WD Tagger, CUDA et l’agent conversationnel sont facultatifs. L’application réutilise les installations compatibles et prépare Python, uv et les bibliothèques nécessaires dans ses dossiers locaux. Après une interruption, rouvrez l’assistant ou **Paramètres → Configuration** pour reprendre. Modifier la sélection ne désinstalle aucun pack.
 
-Dans **Studio IA**, choisissez une musique. Si Librosa est indisponible sur un nouveau projet, le Studio affiche l’analyse intégrée et propose **Installer Librosa** ou **Réparer Librosa**. Le contrôle est aussi disponible dans **Paramètres → Musique**. Une installation interrompue peut être relancée. Le premier calcul Librosa peut prendre plus de temps que les suivants.
+Depuis l’accueil, **Ouvrir le montage** ouvre un brouillon. **Montage**, **Dérushage** et **Studio IA** partagent le même projet. Enregistrez-le pour utiliser l’export, les proxys de Montage ou l’agent local. Le Studio utilise Librosa pour une nouvelle analyse musicale s’il est prêt, selon votre préférence dans **Paramètres → Analyse musicale**. L’analyse intégrée (Rust) reste disponible.
 
-**English.** The welcome screen checks FFmpeg and FFprobe. The same check is available in **Settings → General → Media tools**. **Open the editor** opens an in-memory draft. **Montage**, **Shot review**, and **AI Studio** share the same project. Import media immediately and save when you’re ready. Export, editor proxies, and the local agent require a saved project file.
+**English.** Choose **Essential editing** to check FFmpeg and FFprobe, **Recommended setup** to add Librosa and OpenCV (Search+), or **Custom setup** to pick individual tools. SigLIP 2, WD Tagger, CUDA, and the conversational agent are optional. The app reuses compatible installations and sets up Python, uv, and the required libraries in its own folders. After an interruption, reopen the setup screen or go to **Settings → Setup** to resume. Changing your selection keeps installed packs in place.
 
-Choose a song in **AI Studio**. If Librosa is unavailable for a new project, Studio displays built-in analysis and offers **Install Librosa** or **Repair Librosa**. These controls are also available in **Settings → Music**. Retry an interrupted installation from the same screen. The first Librosa analysis can take longer than subsequent runs.
+On the home screen, **Open the editor** opens a draft. **Montage**, **Shot review**, and **AI Studio** share the same project. Save it before using export, editor proxies, or the local agent. Studio uses Librosa for new music analysis when it is ready, according to your preference in **Settings → Music analysis**. Built-in analysis (Rust) is also available.
 
 ## Inventaire des dépendances · Dependency inventory
 
@@ -168,4 +168,4 @@ bash scripts/build-linux-appimage.sh "${deb[0]}" \
 - **Échec d’un téléchargement / Download failed.** Vérifiez l’espace disque, la connexion et les certificats. Relancez l’installation dans Paramètres. Les détails techniques du résultat aident à identifier la cause.
 - **Signaler un bug / Report a bug.** Joignez la version, le format d’installateur, le système, les étapes et les détails techniques utiles. Retirez les chemins personnels et les données de projet avant l’envoi. [Signalement / Issue tracker](https://github.com/yumeruw/amv-studio-ai-preview/issues)
 
-Sources de distribution / Distribution sources: [alpha publique](https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.1.0-alpha.1) · [Gyan FFmpeg 9.1 et empreintes](https://github.com/GyanD/codexffmpeg/releases/expanded_assets/9.1) · [code source FFmpeg correspondant](https://github.com/FFmpeg/FFmpeg/tree/74e4393595) · [conditions des composants](../THIRD_PARTY_NOTICES.md).
+Sources de distribution / Distribution sources: [alpha publique](https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.2.0-alpha.1) · [Gyan FFmpeg 9.1 et empreintes](https://github.com/GyanD/codexffmpeg/releases/expanded_assets/9.1) · [code source FFmpeg correspondant](https://github.com/FFmpeg/FFmpeg/tree/74e4393595) · [conditions des composants](../THIRD_PARTY_NOTICES.md).

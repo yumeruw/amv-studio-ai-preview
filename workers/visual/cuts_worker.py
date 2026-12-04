@@ -26,18 +26,19 @@ def frames(source, backend, input_options, surface_format, color):
     # Use the same resize after CPU decode and NVDEC. The upstream scale_cuda
     # resize changed cut decisions on Sintel, so keep a common image input.
     # With passthrough, each decoded frame keeps its original timestamp.
-    scale = f"scale={W}:{H}:flags=area"
+    resize = f"scale={W}:{H}:flags=area"
     if backend == "nvdec":
         decode = ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
-        scale = f"hwdownload,format={surface_format},{scale}"
+        source_filter = f"hwdownload,format={surface_format},"
     else:
         decode = []
-        if surface_format:
-            scale = f"format={surface_format},{scale}"
+        source_filter = f"format={surface_format}," if surface_format else ""
     if color:
-        scale += ",split=2[g][c];[g]format=gray,format=rgb24[gray];[c]format=rgb24[rgb];[gray][rgb]vstack=inputs=2"
+        # A shared scaler can negotiate gray before the split and erase chroma for both branches.
+        graph = (f"split=2[g][c];[g]{resize},format=gray,format=rgb24[gray];"
+                 f"[c]{resize},format=rgb24[rgb];[gray][rgb]vstack=inputs=2")
     else:
-        scale += ",format=gray"
+        graph = f"{resize},format=gray"
     frame_bytes = W * H * (6 if color else 1)
     timestamps = Path(f"timestamps-{uuid4().hex}.txt")
     timestamps.touch(exist_ok=False)
@@ -46,7 +47,7 @@ def frames(source, backend, input_options, surface_format, color):
         "-nostdin", "-v", "error", "-xerror", "-copyts", "-threads", "2",
         *input_options, *decode, "-i", source,
         "-map", "0:V:0", "-an", "-sn", "-dn", "-filter_threads", "1",
-        "-vf", f"{scale},settb=AVTB,metadata=add:key=amv.frame:value=1,"
+        "-vf", f"{source_filter}{graph},settb=AVTB,metadata=add:key=amv.frame:value=1,"
                f"metadata=print:key=amv.frame:file={timestamps.name}:direct=1",
         "-fps_mode", "passthrough", "-pix_fmt", "rgb24" if color else "gray", "-c:v", "rawvideo",
         "-threads", "1", "-f", "rawvideo", "pipe:1",
@@ -57,7 +58,12 @@ def frames(source, backend, input_options, surface_format, color):
         timestamps.unlink(missing_ok=True)
 
 
+class DecoderStartupError(RuntimeError):
+    pass
+
+
 def decode_frames(command, timestamps, frame_bytes, color, backend):
+    received_frame = False
     with timestamps.open(encoding="ascii") as pts_file, subprocess.Popen(
         command, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL,
         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
@@ -69,6 +75,7 @@ def decode_frames(command, timestamps, frame_bytes, color, backend):
                 if len(raw) != frame_bytes or not header.startswith("frame:") or metadata.strip() != "amv.frame=1":
                     raise ValueError("Image incomplète ou timestamp vidéo manquant.")
                 pts = int(header.split("pts:", 1)[1].split()[0])
+                received_frame = True
                 image = np.frombuffer(raw, dtype=np.uint8)
                 if color:
                     stacked = image.reshape(2 * H, W, 3)
@@ -76,7 +83,8 @@ def decode_frames(command, timestamps, frame_bytes, color, backend):
                 else:
                     yield pts, image.reshape(H, W), None
             if decoder.wait():
-                raise RuntimeError(f"Le décodage FFmpeg ({backend}) a échoué.")
+                error = RuntimeError if received_frame else DecoderStartupError
+                raise error(f"Le décodage FFmpeg ({backend}) a échoué.")
             if pts_file.read(1):
                 raise ValueError("Timestamp sans image vidéo.")
         finally:
@@ -85,17 +93,17 @@ def decode_frames(command, timestamps, frame_bytes, color, backend):
 
 
 def load_network(backend):
-    started = time.monotonic()
+    started = time.perf_counter()
     import torch
     from safetensors.torch import load_file
     from amv_tools_cutnet import _build
     from torch_device import select_device
 
-    imports = time.monotonic() - started
-    started = time.monotonic()
+    imports = time.perf_counter() - started
+    started = time.perf_counter()
     device = select_device("cuda" if backend == "nvdec" else "cpu")
-    init = time.monotonic() - started
-    started = time.monotonic()
+    init = time.perf_counter() - started
+    started = time.perf_counter()
     if device.type == "cuda":
         torch.backends.cudnn.allow_tf32 = False
     torch.set_num_threads(min(4, os.cpu_count() or 1))
@@ -105,7 +113,7 @@ def load_network(backend):
     if PROFILE:
         if device.type == "cuda":
             torch.cuda.synchronize(device)
-        print(f"AMV_PROFILE TransNetV2 · imports {imports:.3f} s · périphérique {init:.3f} s · chargement {time.monotonic() - started:.3f} s",
+        print(f"AMV_PROFILE TransNetV2 · imports {imports:.3f} s · périphérique {init:.3f} s · chargement {time.perf_counter() - started:.3f} s",
               file=sys.stderr, flush=True)
     return model, device.type
 
@@ -138,6 +146,7 @@ def scan(source, backend, input_options, origin, end, threshold, visual, surface
         for (scene_start, scene_end, metrics, _), colors in zip(queued, values):
             metrics["palette"] = colors
             metrics["palette_device"] = device
+            metrics["palette_preserves_color"] = True
             emit("scene", scene_start, scene_end, metrics)
         queued.clear()
 
@@ -172,10 +181,15 @@ def scan(source, backend, input_options, origin, end, threshold, visual, surface
                 if first_color is None:
                     first_color = color
 
-    last_report = time.monotonic()
+    last_report = time.perf_counter()
+    decode_duration = cuts_duration = search_duration = 0.0
+    before_decode = last_report
     with_frames = frames(source, backend, input_options, surface_format, detector.wants_color)
     try:
         for index, (pts, gray, color) in enumerate(with_frames):
+            if PROFILE:
+                tick = time.perf_counter()
+                decode_duration += tick - before_decode
             pts -= origin
             if (last is not None and pts < last) or pts >= end:
                 raise ValueError("Horodatage vidéo incohérent avec la durée du flux.")
@@ -188,21 +202,56 @@ def scan(source, backend, input_options, origin, end, threshold, visual, surface
             if visual and pts >= 0 and (last_sample is None or pts - last_sample >= 159999):
                 sample, last_sample = gray, pts
             pending.append((index, pts, sample, color if with_palette and sample is not None else None))
+            if PROFILE:
+                before_cuts = time.perf_counter()
+                search_duration += before_cuts - tick
             boundaries.update(detector.push(gray, color))
+            if PROFILE:
+                before_search = time.perf_counter()
+                cuts_duration += before_search - before_cuts
             finalize_frames(index - detector.lookahead)
-            now = time.monotonic()
+            now = time.perf_counter()
+            if PROFILE:
+                search_duration += now - before_search
             if now - last_report >= 0.25:
                 emit("progress", max(0, pts))
                 last_report = now
+            if PROFILE:
+                before_decode = time.perf_counter()
     finally:
         with_frames.close()
     if first is None:
         raise ValueError("Aucune image vidéo analysée.")
+    if PROFILE:
+        before_cuts = time.perf_counter()
+        decode_duration += before_cuts - before_decode
     boundaries.update(detector.finish())
+    if PROFILE:
+        before_search = time.perf_counter()
+        cuts_duration += before_search - before_cuts
     finalize_frames(index)
     emit_scene(end)
     emit_pending_palettes()
+    if PROFILE:
+        search_duration += time.perf_counter() - before_search
+        print(f"AMV_PROFILE Dérushage {backend} · lancement, décodage et transfert {decode_duration:.3f} s "
+              f"· détecteur {cuts_duration:.3f} s · attribution et Search+ {search_duration:.3f} s",
+              file=sys.stderr, flush=True)
     emit("timing", first, last)
+
+
+def scan_with_decode_fallback(request, network, send):
+    source, backend, options, origin, end, threshold, visual, surface = request
+    if backend == "nvdec" and surface:
+        try:
+            scan(*request, network=network, emit=send)
+            return
+        except DecoderStartupError as error:
+            print(error, file=sys.stderr, flush=True)
+    if backend == "nvdec":
+        send("fallback", 0)
+    scan(source, "cpu", options, origin, end, threshold, visual, surface,
+         network=network, emit=send)
 
 
 def main():
@@ -221,7 +270,7 @@ def main():
                 output.write(line.encode("utf-8"))
                 output.flush()
 
-            scan(*request, network=network, emit=send)
+            scan_with_decode_fallback(request, network, send)
             if PROFILE and network is not None and network[1] == "cuda":
                 import torch
                 report_cuda_memory("TransNetV2 + Search+", torch, next(network[0].parameters()).device)

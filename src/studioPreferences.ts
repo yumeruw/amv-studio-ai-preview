@@ -12,3 +12,7 @@ export function readStudioMusicEngine(): StudioMusicEngine {
 export function saveStudioMusicEngine(engine: StudioMusicEngine) {
   localStorage.setItem(MUSIC_ENGINE_KEY, engine);
 }
+
+export function defaultMusicEngine(preferred: StudioMusicEngine, librosaReady: boolean | undefined): StudioMusicEngine {
+  return preferred === 'rust' || librosaReady === false ? 'rust' : 'librosa';
+}

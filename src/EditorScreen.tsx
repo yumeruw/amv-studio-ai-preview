@@ -16,6 +16,7 @@ import SettingsScreen from './SettingsScreen';
 import { MediaDependencyControls, type MediaDependencyState } from './DependencySetup';
 import { playableMediaUrl } from './playableMedia';
 import AnalysisWorkspace, { AnalysisTaskIndicator, type AnalysisMode, type ShotRange } from './AnalysisWorkspace';
+import { queueTimelineThumbnailTask } from './timelineThumbnailQueue';
 import { transferStudioMontage, type MontagePlan } from './automaticMontage';
 import { validateTimelineDocument } from './timelineEditorAdapter';
 import amvMascotLogo from './assets/branding/amv-studio-mascot-ui.png';
@@ -257,10 +258,9 @@ const requestMediaThumbnailUrl = (
   const pending = mediaThumbnailRequests.get(key);
   if (pending) return pending;
 
-  const request = (mediaType === 'image'
+  const request = queueTimelineThumbnailTask(() => mediaType === 'image'
     ? getImageThumbnail(path, projectPath ?? undefined)
-    : getVideoThumbnail(path, projectPath ?? undefined)
-  ).then(convertFileSrc);
+    : getVideoThumbnail(path, projectPath ?? undefined), () => -1).then(convertFileSrc);
   mediaThumbnailRequests.set(key, request);
   void request.then(
     () => {
@@ -2749,8 +2749,8 @@ const EditorScreen = ({
   return (
     <>
       <main
-        inert={closeProtectionStatus !== 'ready' || Boolean(analysisMode)}
-        aria-hidden={closeProtectionStatus !== 'ready' || Boolean(analysisMode)}
+        inert={closeProtectionStatus !== 'ready' || Boolean(showApplicationSettings)}
+        aria-hidden={closeProtectionStatus !== 'ready' || Boolean(showApplicationSettings)}
         className={`editor ${
           activeSplitter ? 'editor-resizing' : ''
         }`}
@@ -2873,8 +2873,9 @@ const EditorScreen = ({
         <AnalysisTaskIndicator onNavigate={navigateEditorWorkspace} />
 
         <div className="editor-header-actions">
-          {session && analysisMode === null && <button type="button" aria-expanded={agentOpen} onClick={() =>
-            setAgentOpen(!agentOpen)}>{agentText('title')}</button>}
+          {workspaceSession && <button className="editor-agent-trigger" type="button" aria-expanded={analysisMode !== 'shots' && agentOpen}
+            disabled={!session || analysisMode === 'shots'} title={!session ? ui('saveAsProject') : undefined}
+            onClick={() => setAgentOpen(!agentOpen)}>{agentText('title')}</button>}
           <button
             type="button"
             className="editor-export-trigger"
@@ -2895,7 +2896,9 @@ const EditorScreen = ({
 
       {error && <div className="editor-save-error" role="alert"><OperationErrorContent error={error} fallback={ui('unexpectedError')} /></div>}
       {!analysisMode && <MediaDependencyControls status={mediaDependencies} onlyIfNeeded />}
-      <div className={montageAgentVisible ? 'amv-agent-layout amv-agent-layout-open' : 'amv-agent-layout'}>
+      <div className="editor-workspaces">
+      <div className={montageAgentVisible ? 'amv-agent-layout amv-agent-layout-open' : 'amv-agent-layout'}
+        inert={Boolean(analysisMode)} data-workspace-inactive={Boolean(analysisMode)}>
       <div
         className={`editor-body ${dropHoverTarget === 'workspace' ? 'editor-body-drop-target' : ''}`}
         ref={editorBodyRef}
@@ -3522,6 +3525,31 @@ const EditorScreen = ({
 
       {montageAgentVisible && <div className="amv-agent-dock" ref={setMontageAgentHost} />}
       </div>
+      {workspaceSession && project && <AnalysisWorkspace key={project.id}
+        mode={analysisMode} sessionId={workspaceSession.session_id} projectPath={session?.path} media={media} fps={project.fps}
+        mediaDependencies={mediaDependencies}
+        direction={project.studio_direction} onDirection={(direction) => {
+          const current = analysisContext.current;
+          if (current.project && current.session?.session_id === workspaceSession.session_id) {
+            onProjectChanged({ ...current.project, studio_direction: direction });
+          }
+        }}
+        onSave={handleSave}
+        onNavigate={navigateEditorWorkspace} onInsert={insertAnalyzedShot} onApply={applyAutomaticMontage}
+        project={project} agentOpen={agentOpen} montageAgentHost={montageAgentHost} agentSelectedClip={agentSelectedClip} onAgentOpen={setAgentOpen}
+        onAgentLocate={(clip, time) => {
+          projectTimelineRef.current?.revealClip(clip, time);
+          setPreviewModeSafely('montage');
+          seekMontageTo(time);
+        }}
+        onAgentTimeline={(base, next) => {
+          const current = analysisContext.current;
+          const timeline = projectTimelineRef.current;
+          if (!timeline || !current.project || current.session?.session_id !== workspaceSession.session_id) return false;
+          return publishMontageAgentEdit(base, next, current.project, timeline.commitExternalChange);
+        }}
+        settingsOpen={Boolean(showApplicationSettings)} onOpenCutsSettings={() => setShowApplicationSettings('cuts')} />}
+      </div>
       {showExportDialog && <div className="editor-modal-backdrop" onMouseDown={(event) => {
         if (event.target === event.currentTarget) closeExportDialog();
       }}>
@@ -3869,25 +3897,6 @@ const EditorScreen = ({
         </div>,
         document.body
       )}
-      {workspaceSession && project && <AnalysisWorkspace key={project.id}
-        mode={analysisMode} sessionId={workspaceSession.session_id} projectPath={session?.path} media={media} fps={project.fps}
-        mediaDependencies={mediaDependencies}
-        direction={project.studio_direction} onDirection={(direction) => {
-          const current = analysisContext.current;
-          if (current.project && current.session?.session_id === workspaceSession.session_id) {
-            onProjectChanged({ ...current.project, studio_direction: direction });
-          }
-        }}
-        onSave={handleSave}
-        onNavigate={navigateEditorWorkspace} onInsert={insertAnalyzedShot} onApply={applyAutomaticMontage}
-        project={project} agentOpen={agentOpen} montageAgentHost={montageAgentHost} agentSelectedClip={agentSelectedClip} onAgentOpen={setAgentOpen}
-        onAgentTimeline={(base, next) => {
-          const current = analysisContext.current;
-          const timeline = projectTimelineRef.current;
-          if (!timeline || !current.project || current.session?.session_id !== workspaceSession.session_id) return false;
-          return publishMontageAgentEdit(base, next, current.project, timeline.commitExternalChange);
-        }}
-        settingsOpen={Boolean(showApplicationSettings)} onOpenCutsSettings={() => setShowApplicationSettings('cuts')} />}
       {showApplicationSettings && (
         <SettingsScreen variant="overlay" initialSection={showApplicationSettings === 'cuts' ? 'cuts' : undefined}
           mediaDependencies={mediaDependencies}

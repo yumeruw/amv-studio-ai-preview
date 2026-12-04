@@ -7,12 +7,15 @@ import { createLocalizer } from './localization';
 import { localAgentCommand, type AgentResult, type AgentTurn } from './localEditingAgent';
 import AgentDraftPreview from './AgentDraftPreview';
 import type { DraftChange } from './agentDraft';
+import type { AgentFinding } from './agentShotReference';
+import AgentReply from './AgentReply';
+import { studioTimestamp } from './studioMessages';
 
 const outcomes = { applied: 'applied', draft: 'draftReady', discarded: 'discarded',
   paused: 'paused', cancelled: 'cancelled', failed: 'failed', readOnly: 'readOnly' } as const;
 
 export default function AgentPanel({ host, projectPath, studio, busy, blocked, phase, turns, usage, compacted, canCompact, canReset,
-  error, review, brief, changeBrief, close, stop, start, resume, apply, discard, clearVisible, compact, reset }: {
+  error, review, canLocate, locate, locateChange, brief, changeBrief, close, stop, start, resume, apply, discard, clearVisible, compact, reset }: {
   host: HTMLElement;
   projectPath: string;
   studio: boolean;
@@ -26,6 +29,9 @@ export default function AgentPanel({ host, projectPath, studio, busy, blocked, p
   canReset: boolean;
   error?: string;
   review?: { turn: number; changes: DraftChange[]; directionChanged: boolean; draftReview?: AgentResult['draftReview'] };
+  canLocate: (finding: AgentFinding) => boolean;
+  locate: (finding: AgentFinding) => void;
+  locateChange: (change: DraftChange) => void;
   brief: string;
   changeBrief: (brief: string) => void;
   close: () => void;
@@ -87,7 +93,7 @@ export default function AgentPanel({ host, projectPath, studio, busy, blocked, p
     }}>
       {!turns.length && <p>{t(studio ? 'studioHint' : 'montageHint')}</p>}
       {review?.turn === -1 && <AgentDraftPreview projectPath={projectPath} changes={review.changes}
-        directionChanged={review.directionChanged} draftReview={review.draftReview} />}
+        directionChanged={review.directionChanged} draftReview={review.draftReview} locate={locateChange} />}
       {turns.map((turn, index) => <article key={index} className="amv-agent-turn">
         <p className="amv-agent-request">{turn.request}</p>
         {turn.events.length > 0 && <details>
@@ -96,11 +102,20 @@ export default function AgentPanel({ host, projectPath, studio, busy, blocked, p
             ? t(event.tool) : t('invalidTool')} · {t(event.ok ? 'ok' : 'rejected')}
             {event.reason && known(event.reason) ? ` · ${t(event.reason)}` : ''}</li>)}</ul>
         </details>}
-        {turn.reply && <p className="amv-agent-answer">{turn.reply}</p>}
+        {turn.reply && <AgentReply text={turn.reply} />}
+        {!!turn.findings?.length && <ul className="amv-agent-findings">{turn.findings.map((finding) => {
+          const time = studioTimestamp(finding.start, true) + ' – ' + studioTimestamp(finding.end, true);
+          const available = canLocate(finding);
+          return <li key={finding.slot}>
+            <button type="button" disabled={!available} title={available ? t('locateShot') : t('findingTargetMissing')}
+              aria-label={t('locateShotAt', { time })} onClick={() => locate(finding)}>{time}</button>
+            <span>{finding.reason}</span>
+          </li>;
+        })}</ul>}
         {turn.status && (turn.status !== 'readOnly' || turn.events.length > 0) && <p className="amv-agent-outcome">{t(outcomes[turn.status])}</p>}
         {turn.diagnostic && <small>{t('inferenceDiagnostic', { code: turn.diagnostic })}</small>}
         {review?.turn === index && <AgentDraftPreview projectPath={projectPath} changes={review.changes}
-          directionChanged={review.directionChanged} draftReview={review.draftReview} />}
+          directionChanged={review.directionChanged} draftReview={review.draftReview} locate={locateChange} />}
       </article>)}
       {!selected && !localCommand && <p role="status">{t(failure ? 'failed' : packs ? 'notInstalled' : 'checking')}</p>}
       {busy && phase && <p role="status">{t(phase)} <progress aria-label={t(phase)} /></p>}

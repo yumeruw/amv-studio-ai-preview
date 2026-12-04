@@ -1,0 +1,79 @@
+:root {
+  --control-bg: #241c2d;
+  --control-border: #614d70;
+  --control-hover: #352642;
+  --control-hover-border: #a773c4;
+  --control-selected: #3c254e;
+  --control-muted: #c8bdd1;
+  --control-focus: #dfb9f4;
+  --control-radius: 7px;
+}
+
+/* Preserve native menu, range and keyboard behavior across WebView engines. */
+:where(button, select, textarea, input, summary) { font: inherit; }
+:where(select, textarea, input) { color-scheme: dark; }
+select option { background: var(--app-surface-raised); color: var(--app-text); }
+:where(input:is([type="checkbox"], [type="radio"], [type="range"]), progress) { accent-color: var(--app-accent-bright); }
+:where(button, select, textarea, input, summary, [role="button"]):focus-visible {
+  outline: 2px solid var(--control-focus);
+  outline-offset: 2px;
+}
+
+:is(.welcome-actions, .welcome-secondary, .home-actions, .settings-screen, .setup-panel, .recovery-dialog, .editor-header, .editor-modal-backdrop,
+  .project-setup-backdrop, .editor-project-context-menu, .media-library-toolbar, .preview-controls,
+  .derush-actions, .studio-actions, .studio-inspector, .studio-transport) :where(button, select, summary) {
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+:is(.settings-screen, .setup-panel, .analysis-workspace)
+  :where(button, select):not(:disabled, [aria-disabled="true"]):hover {
+  border-color: var(--control-hover-border);
+}
+
+:where(.settings-screen, .setup-panel, .editor, .home-screen, .welcome-screen, .editor-project-context-menu)
+  button:not(:disabled, [aria-disabled="true"]):active:not(.react-timeline-editor *, .studio-edit-strip *,
+    .analysis-shot-grid *, .derush-scene-grid *, .derush-scene-strip *, .media-library-item, .recent-project-open) {
+  box-shadow: inset 0 2px 3px #0005;
+}
+
+:is(.settings-card, .analysis-workspace, .editor-modal-backdrop) select {
+  min-width: 0;
+  border-radius: var(--control-radius);
+  cursor: pointer;
+}
+
+:is(.editor, .settings-screen) select:not([multiple], [size]) {
+  appearance: none;
+  padding-inline-end: 25px;
+  background-color: var(--control-bg);
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: right 13px center, right 8px center;
+  background-repeat: no-repeat;
+  background-size: 5px 5px;
+}
+
+@media (forced-colors: active) {
+  :is(.editor, .settings-screen) select:not([multiple], [size]) {
+    appearance: auto;
+    background-image: none;
+  }
+}
+
+:where(button)[aria-busy="true"] { cursor: progress; }
+:where(button, select):disabled { cursor: not-allowed; }
+:where(.setup-panel, .settings-card) button:disabled { opacity: .58; }
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.app, .editor, .settings-screen, .editor-project-context-menu) :is(button, input, select, summary),
+  .editor-save-status.saving i {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+.install-transfer {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  font-variant-numeric: tabular-nums;
+}

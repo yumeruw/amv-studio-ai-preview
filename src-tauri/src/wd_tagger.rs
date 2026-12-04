@@ -18,7 +18,7 @@ use crate::{
     analysis_worker::{PROTOCOL, TAGGER},
     export_process::run,
     semantic_model::{self, Model, Progress, Scratch},
-    semantic_search::{MAX_SCENES, extract_frames, extraction_workers},
+    semantic_search::{MAX_SCENES, extract_frames, extraction_batch_size},
     shot_analysis::SemanticLayout,
 };
 
@@ -162,6 +162,13 @@ pub(crate) fn select(root: &Path, variant: Option<Variant>) -> Result<(), String
     })
 }
 
+pub(crate) fn select_if_unset(root: &Path, variant: Variant) -> Result<(), String> {
+    if !preference(root).exists() {
+        select(root, Some(variant))?;
+    }
+    Ok(())
+}
+
 #[derive(Serialize)]
 pub(crate) struct Status {
     supported: bool,
@@ -223,40 +230,43 @@ pub(crate) fn install(
         return Err("wdUnsupported".into());
     }
     let destination = variant.path(root);
-    if status(root)
-        .models
+    let model = variant.model();
+    let env = runtime_path(root);
+    let python = runtime::python(&env);
+    semantic_model::stage(report, "verify");
+    if model
+        .files
         .iter()
-        .any(|entry| entry.variant == variant && entry.installed)
+        .try_for_each(|file| semantic_model::verify(&destination, file, check))
+        .is_ok()
+        && smoke(root, &python, &destination, check).is_ok()
     {
         return Ok(());
     }
+    check()?;
     let staged = Scratch::new(root)?;
-    let model = variant.model();
-    semantic_model::download_model(model, &staged.0, check, report)?;
-    let env = runtime_path(root);
-    let python = runtime::python(&env);
-    if !python.is_file() {
-        let _ = report.send(Progress {
-            stage: "runtime",
-            completed: 0,
-            total: None,
-            device: None,
-        });
+    semantic_model::download_model(root, model, &staged.0, &destination, check, report)?;
+    semantic_model::stage(report, "verify");
+    if smoke(root, &python, &staged.0, check).is_err() {
+        check()?;
+        semantic_model::stage(report, "runtime");
         let stage_env = Scratch::new(root)?;
         let lock = stage_env.0.join("requirements.lock");
         fs::write(&lock, LOCK).map_err(|e| e.to_string())?;
         let installer = Scratch::new(root)?;
         let uv = runtime::command_uv(root, &installer.0, check)?;
         runtime::prepare_environment(&uv, &stage_env.0, &lock, None, check)?;
+        semantic_model::stage(report, "verify");
         smoke(root, &runtime::python(&stage_env.0), &staged.0, check)?;
         check()?;
+        TAGGER.retire();
         runtime::publish_environment(&stage_env, env)?;
-    } else {
-        smoke(root, &python, &staged.0, check)?;
     }
     check()?;
     TAGGER.retire();
-    runtime::publish_environment(&staged, destination)
+    runtime::publish_environment(&staged, destination)?;
+    semantic_model::clear_downloads(root, model);
+    Ok(())
 }
 
 fn worker(
@@ -304,6 +314,7 @@ pub(crate) fn uninstall(root: &Path, variant: Variant) -> Result<(), String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.to_string()),
     };
+    semantic_model::clear_downloads(root, variant.model());
     remove(variant.path(root))?;
     if Variant::ALL.iter().all(|other| !other.path(root).exists()) {
         remove(runtime_path(root))?;
@@ -357,19 +368,30 @@ fn open_index(
 }
 
 pub(crate) fn count(library: &Path, layout: &SemanticLayout, variant: Variant) -> usize {
-    open_index(library, layout, variant).map_or(0, |(header, _)| header.count)
+    read(library, layout, variant).map_or(0, |rows| rows.iter().flatten().count())
 }
 
 pub(crate) fn read(library: &Path, layout: &SemanticLayout, variant: Variant) -> Option<Rows> {
     let (header, mut reader) = open_index(library, layout, variant)?;
-    let rows: Rows = (0..layout.scenes.len())
+    let mut rows: Rows = (0..layout.scenes.len())
         .map(|_| read_row(&mut reader))
         .collect::<Result<_, _>>()
         .ok()?;
-    (rows.iter().flatten().count() == header.count
-        && rows.iter().flatten().all(Content::valid)
-        && reader.fill_buf().ok()?.is_empty())
-    .then_some(rows)
+    if rows.iter().flatten().count() != header.count
+        || !rows.iter().flatten().all(Content::valid)
+        || !reader.fill_buf().ok()?.is_empty()
+    {
+        return None;
+    }
+    for (row, scene) in rows.iter_mut().zip(&layout.scenes) {
+        if row
+            .as_ref()
+            .is_some_and(|row| usize::from(row.samples) != sample_times(scene).len())
+        {
+            *row = None;
+        }
+    }
+    Some(rows)
 }
 
 fn cuda_dirs(root: &Path) -> Vec<PathBuf> {
@@ -387,6 +409,16 @@ fn cuda_dirs(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+fn sample_times(scene: &crate::shot_analysis::SemanticScene) -> Vec<i64> {
+    let duration = scene.end_us - scene.start_us;
+    if duration < 300_000 {
+        return vec![scene.start_us + duration / 2];
+    }
+    [2, 5, 8]
+        .map(|part| scene.start_us + duration * part / 10)
+        .to_vec()
+}
+
 pub(crate) fn analyze(
     root: &Path,
     cache: &Path,
@@ -396,10 +428,12 @@ pub(crate) fn analyze(
     check: &(impl Fn() -> Result<(), String> + Sync),
     progress: &Channel<Progress>,
 ) -> Result<(Rows, bool), String> {
-    if let Some(rows) =
-        read(library, layout, variant).filter(|rows| rows.iter().all(Option::is_some))
-    {
-        return Ok((rows, true));
+    let started = std::time::Instant::now();
+    let mut cached =
+        read(library, layout, variant).unwrap_or_else(|| vec![None; layout.scenes.len()]);
+    crate::analysis_worker::profile("WD Tagger · lecture du cache", started);
+    if cached.iter().all(Option::is_some) {
+        return Ok((cached, true));
     }
     if layout.scenes.len() > MAX_SCENES {
         return Err("wdTooManyShots".into());
@@ -420,15 +454,13 @@ pub(crate) fn analyze(
         &scratch.0,
         check,
         progress,
-        extraction_workers(),
-        |scene| {
-            let duration = scene.end_us - scene.start_us;
-            if duration < 300_000 {
-                return vec![scene.start_us + duration / 2];
+        extraction_batch_size(),
+        |index, scene| {
+            if cached[index].is_none() {
+                sample_times(scene)
+            } else {
+                Vec::new()
             }
-            [2, 5, 8]
-                .map(|part| scene.start_us + duration * part / 10)
-                .to_vec()
         },
     )?;
     if names.is_empty() {
@@ -458,7 +490,7 @@ pub(crate) fn analyze(
             for file in &model.files {
                 semantic_model::verify(&model_dir, file, check)?;
             }
-            let (mut command, work) = worker(root, &python, &model_dir, "--serve")?;
+            let (mut command, work) = worker(cache, &python, &model_dir, "--serve")?;
             if cfg!(unix) && !dirs.is_empty() {
                 command.env(
                     "LD_LIBRARY_PATH",
@@ -503,7 +535,12 @@ pub(crate) fn analyze(
             Ok(rows)
         },
     )?;
-    Ok((rows, false))
+    for (previous, row) in cached.iter_mut().zip(rows) {
+        if row.is_some() {
+            *previous = row;
+        }
+    }
+    Ok((cached, false))
 }
 
 pub(crate) fn publish(
@@ -512,6 +549,7 @@ pub(crate) fn publish(
     variant: Variant,
     rows: &Rows,
 ) -> Result<(), String> {
+    let started = std::time::Instant::now();
     let mut bytes = serde_json::to_vec(&Header {
         revision: CACHE_REVISION,
         model: variant.model().revision.clone(),
@@ -539,7 +577,9 @@ pub(crate) fn publish(
     if total > MAX_LIBRARY {
         return Err("wdCacheFull".into());
     }
-    atomic_write(library, &path, |file| file.write_all(&bytes))
+    let result = atomic_write(library, &path, |file| file.write_all(&bytes));
+    crate::analysis_worker::profile("WD Tagger · écriture du cache", started);
+    result
 }
 
 fn atomic_write(
@@ -600,6 +640,15 @@ mod tests {
         let rows = read(&directory.0, &layout, Variant::Vit).unwrap();
         assert!(rows[0].as_ref().unwrap().supports("guts walking"));
         assert!(!rows[0].as_ref().unwrap().supports("another character"));
+        let partial = vec![Some(Content {
+            samples: 1,
+            artifact: None,
+            fingerprints: vec!["0000000000000001".into()],
+            tags: vec![],
+        })];
+        publish(&directory.0, &layout, Variant::Eva02, &partial).unwrap();
+        assert_eq!(count(&directory.0, &layout, Variant::Eva02), 0);
+        assert!(read(&directory.0, &layout, Variant::Eva02).unwrap()[0].is_none());
         layout.signature = "changed-cuts".into();
         assert!(read(&directory.0, &layout, Variant::Vit).is_none());
         remove(&directory.0, &layout.source).unwrap();

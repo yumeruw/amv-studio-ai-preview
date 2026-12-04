@@ -8,11 +8,13 @@ import { open } from '@tauri-apps/plugin-dialog';
 import {
   allowAudioPreview, allowVideoPreview, analyzeMusic, analyzeVideoShots,
   cancelMusicAnalysis, cancelVideoShots, checkBeatThisInstallation, createMediaReferences, errorMessage, removeIndexedSources,
-  findRecoveredWaveCopy, getAvailableVideoThumbnails, listIndexedSources, pickShotFolder, recoverWaveCopy,
+  findRecoveredWaveCopy, listIndexedSources, pickShotFolder, recoverWaveCopy, streamVideoThumbnails,
   cancelSemanticJob, runSemanticJob, semanticModelStatus, visualToolsStatus, wdTaggerStatus,
 } from './projectApi';
 import type { IndexedVideoSource, MediaReference, MusicAnalysis, ProjectDocument, SemanticMatch, SemanticProgress, ShotAnalysis, ShotProgress, VisualToolsStatus, WdVariant } from './projectApi';
 import AgentPanel from './AgentPanel';
+import { currentAgentFinding, type AgentFinding } from './agentShotReference';
+import type { DraftChange } from './agentDraft';
 import { describeAgentDraft } from './agentDraft';
 import { agentMessages } from './agentMessages';
 import { isAgentBaseCurrent, type AgentBase, type AgentSurface } from './agentWorkspace';
@@ -30,7 +32,7 @@ import { editStudioPlan, numberStudioSections, readStudioDirection, sameStudioCu
   type CutContent, type StudioDirection, type StudioPlanEdit, type StudioTarget } from './studioDirection';
 import { studioMessages } from './studioMessages';
 import SemanticSearch from './SemanticSearch';
-import { readStudioMusicEngine } from './studioPreferences';
+import { defaultMusicEngine, readStudioMusicEngine } from './studioPreferences';
 import { forgetRemovedAnalysisSources, readDerushState, readStudioProjectState, recordStudioHistory, stepStudioHistory, writeDerushState, writeStudioProjectState } from './studioProjectState';
 import { indexedAgentSources, toggleStudioSources } from './studioSourceSelection';
 import { normalizeMediaPath } from './mediaImport';
@@ -86,7 +88,7 @@ function semanticStage(ui: InterfaceText, progress?: SemanticProgress | null, ta
   if (tags && progress?.stage !== 'frames') return progress?.device
     ? ui('wdProgress', { value: progress.device === 'cuda' ? 'CUDA' : 'CPU' }) : ui('wdAnalysis');
   if (!progress) return ui('prepareContentAnalysis');
-  if (progress.stage === 'frames') return ui('extractingFrames');
+  if (progress.stage === 'frames') return ui(tags ? 'extractingWdFrames' : 'extractingSiglipFrames');
   return progress.device ? ui('semanticProgress', { value: progress.device === 'cuda' ? 'CUDA' : 'CPU' }) : ui('semanticAnalysis');
 }
 
@@ -195,7 +197,7 @@ function useAnalysisJob(cancel: (id: string) => Promise<boolean>) {
 }
 
 export default function AnalysisWorkspace({ mode, sessionId, projectPath, mediaDependencies, media, fps, direction, onDirection, onSave, onNavigate, onInsert, onApply, onOpenCutsSettings, settingsOpen,
-  project, agentOpen, montageAgentHost, agentSelectedClip, onAgentOpen, onAgentTimeline }: {
+  project, agentOpen, montageAgentHost, agentSelectedClip, onAgentOpen, onAgentTimeline, onAgentLocate }: {
   mode: AnalysisMode | null;
   sessionId: string;
   projectPath?: string;
@@ -216,6 +218,7 @@ export default function AnalysisWorkspace({ mode, sessionId, projectPath, mediaD
   agentSelectedClip?: string;
   onAgentOpen: (open: boolean) => void;
   onAgentTimeline: (base: ProjectDocument, next: ProjectDocument) => boolean;
+  onAgentLocate: (clip: string, seconds: number) => void;
 }) {
   const ui = useInterfaceText();
   const [shots, setShots] = useState<IndexedShot[]>([]);
@@ -273,18 +276,10 @@ export default function AnalysisWorkspace({ mode, sessionId, projectPath, mediaD
     setShots((current) => current.map((entry) => shotSourceKey(entry.source) === key
       ? { ...entry, semantic_count: count } : entry));
   };
-  return <section className="analysis-workspace" hidden={!mode} role="region" aria-labelledby="analysis-title"
+  return <section className="analysis-workspace" hidden={!mode} role="region" aria-label={ui(mode === 'shots' ? 'shotWorkspace' : 'studioWorkspace')}
     onKeyDown={(event) => {
-      if (event.key === 'Escape') { event.preventDefault(); onNavigate(null); }
+      if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); onNavigate(null); }
     }}>
-    <header>
-      <h2 id="analysis-title">{mode === 'shots' ? ui('shotWorkspace') : ui('studioWorkspace')}</h2>
-      <nav className="analysis-workspace-nav" aria-label={ui('workspaces')}>
-        <button type="button" aria-pressed="false" onClick={() => onNavigate(null)}>{ui('montage')}</button>
-        <button type="button" aria-pressed={mode === 'shots'} onClick={() => onNavigate('shots')}>{ui('shotWorkspace')}</button>
-        <button type="button" aria-pressed={mode === 'automatic'} onClick={() => onNavigate('automatic')}>{ui('studioWorkspace')}</button>
-      </nav>
-    </header>
     <div className={studioAgentVisible ? 'amv-agent-layout amv-agent-layout-open' : 'amv-agent-layout'}>
     <div className={`analysis-workspace-content${mode === 'shots' ? ' analysis-workspace-content-shots'
       : mode === 'automatic' ? ' analysis-workspace-content-studio' : ''}`}>
@@ -307,7 +302,8 @@ export default function AnalysisWorkspace({ mode, sessionId, projectPath, mediaD
         <AutomaticWorkspace enabled={mode === 'automatic'} shots={shots} fps={fps} media={media} sessionId={sessionId}
           projectPath={projectPath} library={library} lastRemoved={lastRemoved} settingsOpen={settingsOpen} onApply={onApply} onAnalyzed={onIndexed}
           projectDirection={direction} onDirection={onDirection} onSave={onSave} project={project}
-          agentOpen={agentOpen && mode !== 'shots'} agentSelectedClip={agentSelectedClip} onAgentOpen={onAgentOpen} onAgentTimeline={onAgentTimeline}
+          agentOpen={agentOpen && mode !== 'shots'} agentSelectedClip={agentSelectedClip} onAgentOpen={onAgentOpen}
+          onAgentTimeline={onAgentTimeline} onAgentLocate={onAgentLocate}
           agentHost={mode === 'automatic' ? studioAgentHost : montageAgentHost}
           onSemanticCount={onSemanticCount} />
       </StudioErrorBoundary>
@@ -377,9 +373,9 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
     catch { return []; }
   });
   const [thumbs, setThumbs] = useState<Array<string | null>>([]);
-  const [progress, setProgress] = useState<{ index: number; data?: ShotProgress; semantic?: SemanticProgress | null; tags?: boolean; restoring?: boolean; eta?: number; device?: string }>();
+  const [progress, setProgress] = useState<{ index: number; data?: ShotProgress; semantic?: SemanticProgress | null; tags?: boolean; restoring?: boolean; eta?: number; device?: string; pass?: { position: number; total: number } }>();
   const [started, setStarted] = useState(0);
-  const [batchReading, setBatchReading] = useState<{ completed: number; eta?: number }>();
+  const [batchReading, setBatchReading] = useState<{ completed: number; failed: number; eta?: number }>();
   const [errors, setErrors] = useState<{ source?: string; message: string; fallback: string }[]>([]);
   const [notice, setNotice] = useState('');
   const [choosing, setChoosing] = useState(false);
@@ -514,16 +510,25 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
     }
   };
 
+  useEffect(() => { setThumbs([]); }, [source, visible]);
+
   useEffect(() => {
     if (!enabled || job.busy || !source || !visible.length) return;
-    let stale = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     const timer = window.setTimeout(() => {
-      void queueTimelineThumbnailTask(() => stale ? Promise.resolve([])
-        : getAvailableVideoThumbnails(source, visible.map((item) => (item.start_us + (item.end_us - item.start_us) / 2) / 1e6)))
-        .then((images) => { if (!stale) setThumbs(images); })
-        .catch(() => { if (!stale) setThumbs(visible.map(() => null)); });
+      void queueTimelineThumbnailTask(() => streamVideoThumbnails(source,
+        visible.map((item) => (item.start_us + (item.end_us - item.start_us) / 2) / 1e6),
+        undefined, (index, path) => setThumbs((images) => {
+          if (signal.aborted) return images;
+          const next = [...images];
+          next[index] = path;
+          return next;
+        }), signal), () => 1, signal)
+        .then((images) => { if (!signal.aborted) setThumbs(images); })
+        .catch(() => { if (!signal.aborted) setThumbs((images) => visible.map((_, index) => images[index] ?? null)); });
     }, 120);
-    return () => { stale = true; window.clearTimeout(timer); };
+    return () => { controller.abort(); window.clearTimeout(timer); };
   }, [enabled, job.busy, source, visible]);
 
   const choose = async (folder: boolean) => {
@@ -546,7 +551,33 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
     setBatchReading(undefined);
     const failures: string[] = [];
     const estimateBatch = estimateBatchTime();
+    type ContentTarget = { path: string; authorized: string; index: number; count: number };
+    const wdTargets: ContentTarget[] = [];
+    const semanticTargets: ContentTarget[] = [];
+    const failedSources = new Set<string>();
     let completed = 0;
+    let succeeded = 0;
+    let previewSource = source;
+    const reportBatch = (eta?: number) => {
+      if (!libraryOnly) setBatchReading({ completed: succeeded, failed: failedSources.size, eta });
+    };
+    const settle = (path: string, eta?: number) => {
+      completed++;
+      if (!failedSources.has(path)) succeeded++;
+      reportBatch(eta);
+    };
+    const record = (path: string, message: string, fallback: string) => {
+      failedSources.add(path);
+      failures.push(`${nameOf(path)} — ${message || fallback}`);
+      setErrors((current) => [...current, { source: nameOf(path), message, fallback }]);
+      reportBatch();
+    };
+    const recordFailure = (path: string, cause: unknown, fallback: string) => {
+      const code = errorMessage(cause, '');
+      const message = code === 'wdTooManyShots' || code === 'wdNoFrames' || code === 'wdSourceChanged'
+        || code === 'wdCacheFull' || code === 'wdModelMissing' ? ui(code) : code;
+      record(path, message, fallback);
+    };
     try {
       if (combined && indexContent) await requireSemanticModel(ui);
       let wdVariant: WdVariant | undefined;
@@ -560,7 +591,6 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
       for (const [index, path] of sources.entries()) {
         if (task.cancelled) break;
         const videoStarted = performance.now();
-        const failuresBeforeVideo = failures.length;
         const newCuts = !combined || (detectCuts && cutTargets.has(path));
         const previous = !newCuts || libraryOnly ? libraryByKey.get(shotSourceKey(path)) : undefined;
         const pathThreshold = previous?.threshold ?? sensitivity;
@@ -569,7 +599,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
         setProgress({ index, restoring: libraryOnly });
         if (!libraryOnly) setAnalysisTask('shots', { kind: 'shots', label: ui('indexingSource', { name: nameOf(path) }), completed, total: sources.length,
           ratio: combined ? undefined : batchProgress(index, undefined, sources.length), cancel: job.stop });
-        let completedCurrent = false;
+        let contentQueued = false;
         try {
           const authorized = await allowVideoPreview(path, projectPath);
           if (task.cancelled) break;
@@ -582,8 +612,9 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
               const countingCuts = !data.visual && data.analyzed_us < data.end_us;
               const eta = estimate(data.visual ? 'visual' : 'cuts', data.analyzed_us, data.end_us, performance.now());
               setProgress({ index, data, eta, restoring: libraryOnly,
-                device: countingCuts ? (detector.endsWith('_nvdec') ? (detector.includes('hybrid') ? ui('cudaAndNvdec') : 'NVDEC') : 'CPU') : undefined });
-              if (!libraryOnly) setAnalysisTask('shots', { kind: 'shots', label: `${data.visual ? ui('motionAnalysis') : ui('indexing')} · ${nameOf(path)}`,
+                device: data.cpu_fallback ? ui('cpuDecodeFallback') : countingCuts
+                  ? (detector.endsWith('_nvdec') ? (detector.includes('hybrid') ? ui('cudaAndNvdec') : 'NVDEC') : 'CPU') : undefined });
+              if (!libraryOnly) setAnalysisTask('shots', { kind: 'shots', label: `${ui(data.metadata ? 'readingVideoMetadata' : data.visual ? 'motionAnalysis' : 'shotDetection')} · ${nameOf(path)}`,
                 completed, total: sources.length, cancel: job.stop,
                 ratio: combined || data.visual ? undefined : batchProgress(index, data.end_us > 0 ? data.analyzed_us / data.end_us : undefined, sources.length) });
             }, detector, pathThreshold, libraryOnly, force,
@@ -593,81 +624,83 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
             if (task.cancelled) break;
             setThumbs([]);
             setSource(next.source);
+            previewSource = next.source;
             const restoredIndex = startUs !== undefined ? Math.max(0, next.scenes.findIndex((scene) => scene.start_us === startUs))
               : restoreSavedScene && path === saved?.selectedSource
                 ? Math.min(saved.selectedScene, next.scenes.length - 1) : 0;
             setPage(Math.floor(restoredIndex / PAGE_SIZE));
             setSelected(restoredIndex);
             if (combined && enrichVisual && !next.visual_ready) {
-              const warning = next.visual_warning;
-              const failure = `${nameOf(path)} — ${warning ?? ui('visualMetricsUnavailable')}`;
-              failures.push(failure);
-              setErrors((current) => [...current, { source: nameOf(path), message: warning ?? '', fallback: ui('visualMetricsUnavailable') }]);
+              record(path, next.visual_warning ?? '', ui('visualMetricsUnavailable'));
             }
           }
           const count = next?.scenes.length ?? previous?.count ?? 0;
+          const target = { path, authorized, index, count };
           if (wdVariant && (next ? next.scenes.filter(({ content }) => content).length : previous?.wd_count ?? 0) < count) {
-            const report = (data?: SemanticProgress) => {
-              if (task.cancelled || task.finished) return;
-              const eta = data ? estimate(data.stage, data.completed, data.total, performance.now()) : undefined;
-              setProgress({ index, semantic: data ?? null, tags: true, eta });
-              setAnalysisTask('shots', { kind: 'shots', label: `${semanticStage(ui, data, true)} · ${nameOf(path)}`,
-                completed, total: sources.length, cancel: job.stop });
-            };
-            report();
-            const output = await indexVideoContent(ui, authorized, sessionId, task, report, wdVariant);
-            if (task.cancelled) break;
-            task.requestId = crypto.randomUUID();
-            task.cancel = cancelVideoShots;
-            const enriched = await analyzeVideoShots(authorized, sessionId, task.requestId, () => {}, detector, pathThreshold, true);
-            onAnalyzed({ ...enriched, threshold: pathThreshold, originalPath: path });
-            if (output.count < count && !task.cancelled) {
-              const failure = ui('wdIncomplete', { value1: nameOf(path), value2: output.count, value3: count });
-              failures.push(failure);
-              setErrors((current) => [...current, { message: failure, fallback: failure }]);
-            }
+            wdTargets.push(target);
+            contentQueued = true;
           }
           if (combined && indexContent && (next?.semantic_count ?? previous?.semantic_count ?? 0) < count) {
-            const report = (data?: SemanticProgress) => {
-              if (task.cancelled || task.finished) return;
-              const eta = data ? estimate(data.stage, data.completed, data.total, performance.now()) : undefined;
-              setProgress({ index, semantic: data ?? null, eta });
-              setAnalysisTask('shots', { kind: 'shots', label: `${semanticStage(ui, data)} · ${nameOf(path)}`,
-                completed, total: sources.length, cancel: job.stop });
-            };
-            report();
-            const output = await indexVideoContent(ui, authorized, sessionId, task, report);
-            onSemanticCount(authorized, output.count);
-            if (output.count < count && !task.cancelled) {
-              const failure = ui('usableSemanticShots', { value1: nameOf(path), value2: output.count, value3: count });
-              failures.push(failure);
-              setErrors((current) => [...current, { message: failure, fallback: failure }]);
-            }
+            semanticTargets.push(target);
+            contentQueued = true;
           }
-          completedCurrent = true;
         } catch (cause) {
-          if (!task.cancelled) {
-            const code = errorMessage(cause, '');
-            const message = code === 'wdTooManyShots' || code === 'wdNoFrames' || code === 'wdSourceChanged'
-              || code === 'wdCacheFull' || code === 'wdModelMissing' ? ui(code) : code;
-            const failure = `${nameOf(path)} — ${message || ui('analysisFailed')}`;
-            failures.push(failure);
-            setErrors((current) => [...current, { source: nameOf(path), message, fallback: ui('analysisFailed') }]);
-            completedCurrent = true;
-          }
+          if (!task.cancelled) recordFailure(path, cause, ui('analysisFailed'));
         } finally { task.requestId = undefined; }
-        if (completedCurrent) completed++;
-        if (!libraryOnly && !task.cancelled) setBatchReading({
-          completed,
-          eta: estimateBatch(
-            failures.length === failuresBeforeVideo ? performance.now() - videoStarted : NaN,
-            sources.length - completed,
-          ),
-        });
-        if (!libraryOnly && !task.cancelled && index + 1 < sources.length) {
-          setAnalysisTask('shots', { kind: 'shots', label: ui('indexingSources'), completed, total: sources.length,
-            ratio: combined ? undefined : batchProgress(completed, undefined, sources.length), cancel: job.stop });
+        if (!task.cancelled && !contentQueued) {
+          const eta = !wdVariant && !(combined && indexContent) ? estimateBatch(
+            failedSources.has(path) ? NaN : performance.now() - videoStarted, sources.length - index - 1,
+          ) : undefined;
+          settle(path, eta);
         }
+      }
+
+      // Run each model in a pass so workers can be reused within the existing VRAM policy.
+      const needsSemantic = new Set(semanticTargets.map(({ path }) => path));
+      for (const [targets, variant] of [[wdTargets, wdVariant], [semanticTargets, undefined]] as const) {
+        const tags = variant !== undefined;
+        for (const [position, { path, authorized, index, count }] of targets.entries()) {
+          if (task.cancelled) break;
+          const estimate = estimateStageTime();
+          const report = (data?: SemanticProgress) => {
+            if (task.cancelled || task.finished) return;
+            const eta = data ? estimate(data.stage, data.completed, data.total, performance.now()) : undefined;
+            setProgress({ index, semantic: data ?? null, tags, eta, pass: { position: position + 1, total: targets.length } });
+            setAnalysisTask('shots', { kind: 'shots', label: `${semanticStage(ui, data, tags)} · ${nameOf(path)}`,
+              completed, total: sources.length, ratio: batchProgress(completed, undefined, sources.length), cancel: job.stop });
+          };
+          report();
+          try {
+            const output = await indexVideoContent(ui, authorized, sessionId, task, report, variant);
+            if (task.cancelled) break;
+            if (!tags) onSemanticCount(authorized, output.count);
+            if (output.count < count) {
+              const message = ui(tags ? 'wdIncomplete' : 'usableSemanticShots',
+                { value1: nameOf(path), value2: output.count, value3: count });
+              failedSources.add(path);
+              failures.push(message);
+              setErrors((current) => [...current, { message, fallback: message }]);
+              reportBatch();
+            }
+          } catch (cause) {
+            if (!task.cancelled) recordFailure(path, cause, ui('analysisFailed'));
+          }
+          if (!task.cancelled && (!tags || !needsSemantic.has(path))) settle(path);
+        }
+      }
+
+      const preview = wdTargets.find(({ authorized }) => shotSourceKey(authorized) === shotSourceKey(previewSource));
+      if (preview && !task.cancelled) {
+        const entry = libraryByKey.get(shotSourceKey(preview.path));
+        const reindexed = detectCuts && cutTargets.has(preview.path);
+        const previewThreshold = reindexed ? sensitivity : entry?.threshold ?? sensitivity;
+        const previewEngine = reindexed ? engine : entry?.engine ?? engine;
+        setProgress({ index: preview.index, restoring: true });
+        task.requestId = crypto.randomUUID();
+        task.cancel = cancelVideoShots;
+        const restored = await analyzeVideoShots(preview.authorized, sessionId, task.requestId, () => {},
+          previewEngine, previewThreshold, true);
+        if (!task.cancelled) onAnalyzed({ ...restored, threshold: previewThreshold, originalPath: preview.path });
       }
     } catch (cause) {
       if (!task.cancelled) {
@@ -676,17 +709,19 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
         setErrors((current) => [...current, { message: failure, fallback: ui('indexingFailed') }]);
       }
     } finally {
+      task.requestId = undefined;
       task.finished = true;
       setNotice(task.cancelled ? ui('operationInterrupted') : libraryOnly ? ''
         : failures.length ? ui('analysisFinishedWithErrors') : ui('analysisFinished'));
       if (!libraryOnly && sources.length) {
+        if (task.cancelled || wdTargets.length) onRefreshLibrary();
         if (task.cancelled) {
-          onRefreshLibrary();
           publishAnalysisNotice({ state: 'cancelled', message: ui('analysisCancelledSummary', { value1: completed, value2: sources.length }) }, 4500);
         }
         else if (failures.length) publishAnalysisNotice({
           state: 'error',
-          message: ui('analysisPartialSummary', { value: failures.length }),
+          message: failedSources.size ? ui('analysisBatchOutcome', { done: succeeded, failed: failedSources.size })
+            : ui('analysisPartialSummary', { value: failures.length }),
           details: failures.join('\n'),
         });
         else publishAnalysisNotice({ state: 'completed', message: ui('analysisCompleteSummary', { value: completed }) }, 5000);
@@ -879,7 +914,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
     </details>}
     {job.busy && <div role="status" aria-busy="true">
       {job.cancelling ? ui('cancelling') : progress?.restoring ? ui('restoringIndex', { value: nameOf(batch[progress.index] ?? '') })
-        : progress ? ui('videoProgress', { value1: progress.semantic !== undefined ? semanticStage(ui, progress.semantic, progress.tags) : progress.data?.visual ? ui('motionAnalysis') : ui('shotDetection'), value2: progress.index + 1, value3: batch.length, value4: nameOf(batch[progress.index] ?? '') }) : ui('prepareAnalysis')}
+        : progress ? ui('videoProgress', { value1: progress.semantic !== undefined ? semanticStage(ui, progress.semantic, progress.tags) : ui(progress.data?.metadata ? 'readingVideoMetadata' : progress.data?.visual ? 'motionAnalysis' : 'shotDetection'), value2: progress.pass?.position ?? progress.index + 1, value3: progress.pass?.total ?? batch.length, value4: nameOf(batch[progress.index] ?? '') }) : ui('prepareAnalysis')}
       {!progress?.restoring && <div className="analysis-controls">
         {progress?.semantic?.total ? <>
           <progress value={progress.semantic.completed} max={progress.semantic.total} aria-label={ui('stageProgress')} />
@@ -888,7 +923,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
           ? <progress value={progress.data.analyzed_us} max={progress.data.end_us} aria-label={ui('detectionProgress')} />
           : <progress aria-label={ui('analysisInProgress')} />}
         <AnalysisElapsed started={started} />
-        {!!batch.length && <small>{batchReading?.completed ?? 0}/{batch.length}{' '}{ui('videosProcessed')}</small>}
+        {!!batch.length && <small>{ui('analysisBatchOutcome', { done: batchReading?.completed ?? 0, failed: batchReading?.failed ?? 0 })}</small>}
         {!job.cancelling && progress?.device && <small>{progress.device}</small>}
         {!job.cancelling && (progress?.eta !== undefined
           ? <small>{ui('stageTimeRemaining')}{' '}{duration(progress.eta)}</small>
@@ -970,7 +1005,7 @@ function useAgentConversation() {
 }
 
 function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath, projectDirection, onDirection, onSave, onApply, onAnalyzed, onSemanticCount, library, lastRemoved, settingsOpen,
-  project, agentOpen, agentHost, agentSelectedClip, onAgentOpen, onAgentTimeline }: {
+  project, agentOpen, agentHost, agentSelectedClip, onAgentOpen, onAgentTimeline, onAgentLocate }: {
   enabled: boolean;
   shots: IndexedShot[]; fps: number; media: MediaReference[];
   sessionId: string; projectPath?: string;
@@ -989,6 +1024,7 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
   agentSelectedClip?: string;
   onAgentOpen: (open: boolean) => void;
   onAgentTimeline: (base: ProjectDocument, next: ProjectDocument) => boolean;
+  onAgentLocate: (clip: string, seconds: number) => void;
 }) {
   const { t: ui, duration, seconds } = useInterfaceLocalizer();
   const { locale } = useLocale();
@@ -1016,16 +1052,15 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
     story: validatedDirection?.story, replacementRates: validatedDirection?.replacementRates,
   };
   const { density, global: intent } = direction;
-  const [engine, setEngine] = useState(saved?.engine ?? readStudioMusicEngine);
+  const [selectedEngine, setEngine] = useState(saved?.engineAutomatic === true ? undefined : saved?.engine);
+  const [analyzedWith, setAnalyzedWith] = useState(saved?.plan ? saved.engine : undefined);
   const librosa = useLibrosa(enabled && !settingsOpen);
+  const checkingLibrosa = !librosa.value && librosa.error === undefined;
+  const engine = selectedEngine ?? analyzedWith ?? defaultMusicEngine(readStudioMusicEngine(),
+    librosa.error !== undefined ? false : librosa.value?.ready);
   const [beatThisAvailable, setBeatThisAvailable] = useState<boolean>();
   const musicEngineReady = engine === 'rust' || (engine === 'beat_this' ? beatThisAvailable === true : librosa.value?.ready === true);
   const [musicError, setMusicError] = useState(false);
-  useEffect(() => {
-    if (!saved && engine === 'librosa' && (librosa.error !== undefined || librosa.value?.ready === false)) {
-      setEngine('rust');
-    }
-  }, [saved, engine, librosa.error, librosa.value?.ready]);
   const [analysis, setAnalysis] = useState<{ source: string; result: MusicAnalysis }>();
   const analysisAttempt = useRef<{ song: string; engine: typeof engine }>(undefined);
   const [plan, setPlan] = useState<MontagePlan | undefined>(() => saved?.sources.length === paths.length
@@ -1040,7 +1075,7 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
   const currentAgentBases = useRef(agentBases);
   currentAgentBases.current = agentBases;
   const [inspector, setInspector] = useState<'videos' | 'direction' | 'shot'>('videos');
-  const [seekRequest, setSeekRequest] = useState<{ frame: number }>();
+  const [seekRequest, setSeekRequest] = useState<{ frame: number; preview?: boolean }>();
   const inspectorBody = useRef<HTMLDivElement>(null);
   const [swapFrom, setSwapFrom] = useState<number>();
   const [alternatives, setAlternatives] = useState<CutContent[]>([]);
@@ -1115,9 +1150,9 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
       ? undefined : current);
   }, [lastRemoved]);
   useEffect(() => { if (projectPath) writeStudioProjectState(projectPath, {
-    song, sources: paths, density, engine, intent, plan,
+    song, sources: paths, density, engine, engineAutomatic: selectedEngine === undefined, intent, plan,
     planInputs: plan ? { song, sources: paths, density, engine, fps, intent } : undefined,
-  }); }, [projectPath, song, paths, density, engine, intent, plan, fps]);
+  }); }, [projectPath, song, paths, density, engine, selectedEngine, intent, plan, fps]);
   useEffect(() => {
     const kind = agentWork?.surface ?? 'studio';
     setAnalysisTask('studio', progress ? { kind, label: ui(kind === 'montage' ? 'montageProgress' : 'studioProgress', { value: progress.label }), ratio: progress.ratio,
@@ -1169,6 +1204,7 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
   };
   const selectSong = (next: string) => {
     analysisAttempt.current = undefined;
+    setAnalyzedWith(undefined);
     setSong(next);
     setAnalysis(undefined);
     setPlan(undefined);
@@ -1226,6 +1262,7 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
         return;
       }
       if (action === 'analyze') {
+        setAnalyzedWith(engine);
         setMusicError(false);
         analysisAttempt.current = { song, engine };
         setAnalysis(undefined);
@@ -1263,8 +1300,7 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
       const wide = target?.kind === 'cut' && (action === 'alternatives' || action === 'regenerate' || action === 'swap');
       const selectedCut = target?.kind === 'cut' ? plan?.cuts.find((cut) => cut.startFrame === target.start) : undefined;
       const effectiveDirection = directionOverride ?? direction;
-      const agentLibrary = action === 'agent' && (!enabled || paths.length) ? indexedAgentSources(agentSelection, media, library)
-        : wide ? indexedAgentSources(paths, media, library) : [];
+      const agentLibrary = action === 'agent' || wide ? indexedAgentSources(agentSelection, media, library, surface) : [];
       const readyPaths = agentLibrary.map(({ source }) => source);
       const indexedByPath = new Map(readyPaths.map((path) => [normalizeMediaPath(path), path]));
       const agentPaths = [...new Set([...readyPaths, ...(enabled ? [...paths, ...(plan?.cuts.map(({ source }) => source) ?? [])]
@@ -1363,7 +1399,10 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
       };
       const loadAgentSource = async (source: string) => {
         const key = normalizeMediaPath(source);
-        const path = indexedByPath.get(key);
+        const selected = indexedByPath.get(key);
+        const original = !selected && enabled && plan?.cuts.some((cut) => normalizeMediaPath(cut.source) === key)
+          ? studioLibraryByKey.get(shotSourceKey(source)) : undefined;
+        const path = selected ?? (original?.status === 'ready' ? original.source : undefined);
         if (path && !index.sources.some((entry) => normalizeMediaPath(entry.source) === key)) await collectAgentSources([path]);
       };
       let studioSources: Promise<void> | undefined;
@@ -1528,7 +1567,18 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
             selectedClip: enabled ? undefined : agentSelectedClip,
             selectedSources: enabled ? paths.length : readyPaths.length, authorizedSources: readyPaths,
             sourceSelection: enabled ? paths : readyPaths, sourceCatalog: agentLibrary,
-            loadSource: loadAgentSource, loadSources: async (offset, searchPaths = readyPaths) => {
+            loadSource: loadAgentSource,
+            loadDraftSources: enabled && plan ? async () => {
+              const originals = new Map<string, string>();
+              for (const { source } of plan.cuts) {
+                const key = normalizeMediaPath(source);
+                const original = studioLibraryByKey.get(shotSourceKey(source));
+                const path = indexedByPath.get(key) ?? (original?.status === 'ready' ? original.source : undefined);
+                if (path) originals.set(key, path);
+              }
+              await collectAgentSources([...originals.values()]);
+            } : undefined,
+            loadSources: async (offset, searchPaths = readyPaths) => {
               const batch = searchPaths.slice(offset, offset + 12);
               await collectAgentSources(batch);
               const keys = new Set(batch.map(normalizeMediaPath));
@@ -1626,9 +1676,18 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
               start: agentSeconds(result.replacement.start), duration: agentSeconds(result.replacement.duration), media: result.replacement.media,
             }) : appliedChanges ? agentCount('draftCountOne', 'draftCountOther', appliedChanges)
               : status === 'applied' && confirmsDraft ? agentText('draftConfirmed') : result.message || undefined;
-          const note = result.replacement && !result.checkedContent ? agentText('draftTimingOnly') : undefined;
-          updateAgentTurn(turn, (entry) => ({ ...entry, reply: note ? [reply, note].filter(Boolean).join(' ') : reply,
-            facts: result.facts, status }));
+          const coverage = result.auditCoverage;
+          const notes = [result.replacement && !result.checkedContent ? agentText('draftTimingOnly') : undefined,
+            coverage ? agentText('auditCoverage', {
+              total: coverage.total, indexed: coverage.indexed, tagged: coverage.tagged, measured: coverage.measured,
+            }) : undefined,
+            coverage && !coverage.music ? agentText('auditMusicMissing') : undefined,
+            coverage && !result.findings?.length && !reply ? agentText('auditNoFinding') : undefined,
+            result.remainingFindings?.length ? agentText('draftRemaining', {
+              windows: result.remainingFindings.map(agentSeconds).join(', '),
+            }) : undefined];
+          updateAgentTurn(turn, (entry) => ({ ...entry, reply: [reply, ...notes].filter(Boolean).join('\n\n') || undefined,
+            facts: result.facts, status, findings: result.findings }));
         } finally {
           signal.removeEventListener('abort', stopModel);
           if (modelStart) {
@@ -1674,6 +1733,7 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
       job.requestId = undefined;
       active.current = null;
       setProgress(undefined);
+      if (action === 'analyze' && !plan && (signal.aborted || failureMessage)) setAnalyzedWith(undefined);
       if (action === 'agent') {
         setAgentWork(undefined);
         if (signal.aborted) {
@@ -1698,7 +1758,7 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
   const locked = Boolean(progress) || choosing;
   const selectEngine = (next: typeof engine) => {
     analysisAttempt.current = undefined;
-    setEngine(next); setAnalysis(undefined); setPlan(undefined); setError(''); setMusicError(false);
+    setEngine(next); setAnalyzedWith(undefined); setAnalysis(undefined); setPlan(undefined); setError(''); setMusicError(false);
   };
   const studioProgress = agentWork ? undefined : progress;
   const applyAgentReview = () => {
@@ -1711,8 +1771,8 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
     setAgentReview(undefined);
     setAgentError(applied ? undefined : 'stale');
   };
-  const selectItem = (next?: StudioTarget) => {
-    if (swapFrom !== undefined && next?.kind === 'cut') {
+  const selectItem = (next?: StudioTarget, options?: { preview?: boolean; frame?: number }) => {
+    if (!options && swapFrom !== undefined && next?.kind === 'cut') {
       if (locked) return;
       setSwapFrom(undefined);
       if (next.start !== swapFrom) void run('swap', { kind: 'cut', start: swapFrom }, next.start);
@@ -1721,13 +1781,25 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
     setSwapFrom(undefined);
     setSelection(next);
     setInspector(next?.kind === 'cut' ? 'shot' : 'direction');
-    const frame = next?.kind === 'section' ? sections.find(({ id }) => id === next.id)?.start : next?.start;
-    if (frame !== undefined) setSeekRequest({ frame });
+    const frame = options?.frame ?? (next?.kind === 'section' ? sections.find(({ id }) => id === next.id)?.start : next?.start);
+    if (frame !== undefined) setSeekRequest({ frame, preview: options?.preview });
     if (inspectorBody.current) {
       inspectorBody.current.scrollTop = 0;
       if (next) inspectorBody.current.previousElementSibling?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
     clearChoices();
+  };
+  const canLocateFinding = (finding: AgentFinding) => !locked && finding.surface === surface
+    && currentAgentFinding(finding, project, plan);
+  const locateFinding = (finding: AgentFinding) => {
+    if (!canLocateFinding(finding)) return;
+    if (finding.surface === 'studio') selectItem({ kind: 'cut', start: finding.slot }, { preview: true });
+    else onAgentLocate(finding.slot, finding.start);
+  };
+  const locateChange = (change: DraftChange) => {
+    if (locked || !agentReview || !isCurrentAgentBase(agentReview.base) || !change.before) return;
+    if (enabled) selectItem({ kind: 'cut', start: Number(change.slot) }, { preview: true });
+    else onAgentLocate(change.slot, change.before.start);
   };
   const editCut = (edit: StudioPlanEdit) => {
     if (!plan || locked) return;
@@ -1753,25 +1825,27 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
         </select>
         <button onClick={() => void choose('audio')}>{ui('chooseFile')}</button>
         {song && <span className="studio-filename">{recoveredLabel || nameOf(song)}</span>}
-        <select aria-label={t('engine')} value={engine}
+        <select aria-label={t('engine')} aria-busy={checkingLibrosa} value={engine}
           onChange={(event) => {
             const value = event.currentTarget.value;
             const next = value === 'beat_this' && beatThisAvailable ? 'beat_this' : value === 'rust' ? 'rust' : 'librosa';
             selectEngine(next);
           }}>
           <option value="librosa" disabled={!librosa.value?.ready && engine !== 'librosa'}>
-            {t(librosa.value?.ready ? 'librosa' : 'librosaUnavailable')}
+            {t(librosa.value?.ready ? 'librosa' : checkingLibrosa ? 'librosaChecking' : 'librosaUnavailable')}
           </option>
           <option value="rust">{t('builtIn')}</option>
           {(beatThisAvailable || engine === 'beat_this') && <option value="beat_this" disabled={!beatThisAvailable}>Beat This!</option>}
         </select>
       </div>
       {engine === 'beat_this' && !musicEngineReady && <p role="status">{t(beatThisAvailable === undefined ? 'verifyBeatThis' : 'beatThisUnavailable')}</p>}
-      {enabled && !librosa.value?.ready && <LibrosaControls status={librosa} />}
-      {engine !== 'rust' && !musicEngineReady && <button type="button" onClick={() => selectEngine('rust')}>{t('useBuiltIn')}</button>}
+      {enabled && !checkingLibrosa && !librosa.value?.ready && <LibrosaControls status={librosa} />}
+      {engine !== 'rust' && !musicEngineReady && !(engine === 'librosa' && checkingLibrosa) &&
+        <button type="button" onClick={() => selectEngine('rust')}>{t('useBuiltIn')}</button>}
     </fieldset>
     {analysis && <StudioMusicTimeline key={analysis.source} enabled={enabled} source={analysis.source} projectPath={projectPath} sessionId={sessionId}
-      analysis={analysis.result} plan={plan} fps={fps} sections={sections} selection={selection} seekRequest={seekRequest} onSelect={selectItem}
+      analysis={analysis.result} plan={plan} fps={fps} sections={sections} selection={selection} seekRequest={seekRequest}
+      onSelect={(target, frame) => selectItem(target, frame === undefined ? undefined : { frame })}
       auditioning={Boolean(audition)} />}
     {!analysis && !progress && song && musicEngineReady && <button disabled={locked}
       onClick={() => void run('analyze')}>{ui('rerunAnalysis')}</button>}
@@ -1866,8 +1940,6 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
     </aside>
     </div>
     <div className="analysis-controls studio-actions">
-      <button type="button" disabled={!projectPath} title={!projectPath ? ui('saveAsProject') : undefined}
-        aria-expanded={agentOpen} onClick={() => onAgentOpen(!agentOpen)}>{agentText('title')}</button>
       <button className="studio-primary" title={!analysis ? t('analyzeFirst') : !paths.length ? t('selectVideo')
         : plan?.cuts.every((cut) => cut.locked) ? studioText('allLocked') : undefined}
         disabled={locked || !analysis || !paths.length || plan?.cuts.every((cut) => cut.locked)} onClick={() => void run('generate')}>{t('generate')}</button>
@@ -1885,6 +1957,7 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
       canCompact={agentTurns.length - agentChat.current.contextFrom > 1} error={agentError} review={agentReview && isCurrentAgentBase(agentReview.base)
         ? { turn: Math.max(-1, agentReview.turn - agentVisibleFrom), changes: describeAgentDraft(agentReview.base, agentReview.result),
           directionChanged: Boolean(agentReview.result.direction), draftReview: agentReview.result.draftReview } : undefined}
+      canLocate={canLocateFinding} locate={locateFinding} locateChange={locateChange}
       brief={agentBrief} changeBrief={setAgentBrief}
       close={() => onAgentOpen(false)} stop={stop} start={(brief, device, allowApply, visualAvailable, sharedCuda) =>
         void run('agent', undefined, undefined, { brief, device, allowApply, visualAvailable, sharedCuda })}

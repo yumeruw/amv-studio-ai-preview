@@ -101,14 +101,15 @@
   box-sizing: border-box;
 }
 
-.editor button {
-  font-family: inherit;
-  transition:
-    background 140ms ease,
-    border-color 140ms ease,
-    color 140ms ease,
-    opacity 140ms ease;
+.editor-workspaces {
+  flex: 1 1 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  min-height: 0;
 }
+.editor-workspaces > .amv-agent-layout { grid-area: 1 / 1; }
+.editor-workspaces > [data-workspace-inactive="true"] { visibility: hidden; }
+.editor-header { z-index: 3; }
 
 .editor :is(button, select, [role="button"]):focus-visible {
   outline: 1px solid #d7b5eb;
@@ -448,6 +449,21 @@
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; clip-path: inset(50%); }
 
 .editor-header-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; }
+.editor-agent-trigger {
+  min-height: 32px;
+  padding-inline: 8px;
+  color: var(--control-muted);
+  background: var(--control-bg);
+  border: 1px solid var(--control-border);
+  border-radius: var(--control-radius);
+  font-size: 11px;
+}
+.editor-agent-trigger:is(:hover, [aria-expanded="true"]):not(:disabled) {
+  color: var(--app-text);
+  border-color: var(--control-hover-border);
+  background: var(--control-selected);
+}
+.editor-agent-trigger:disabled { opacity: .6; }
 .editor-shortcuts-trigger {
   width: 36px;
   height: 32px;
@@ -1483,8 +1499,9 @@
   .editor-menu-bar { gap: 0; }
   .editor-menu-trigger { min-width: 0; min-height: 30px; padding-inline: 4px; font-size: 9px; }
   .editor-workspace-nav { gap: 0; padding: 2px; }
-  .editor-workspace-nav button { min-height: 27px; padding-inline: 5px; font-size: 8px; }
+  .editor-workspace-nav button { min-height: 27px; padding-inline: 6px; font-size: 11px; }
   .editor-header-actions { gap: 3px; }
+  .editor-agent-trigger { min-height: 28px; }
   .editor-home-trigger { min-width: 32px; width: 32px; padding: 0; }
   .editor-home-trigger span { display: none; }
   .editor-shortcuts-trigger,
@@ -2158,6 +2175,11 @@
   border-color: #c579e9;
   background: linear-gradient(145deg, #67317e, #40234f);
   color: #fff;
+}
+
+.editor-workspace-nav button[aria-pressed="true"]:hover:not(:disabled) {
+  border-color: var(--control-focus);
+  background: linear-gradient(145deg, #71388a, #472653);
 }
 
 @media (max-width: 1000px) {

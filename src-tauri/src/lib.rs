@@ -4,8 +4,9 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -22,6 +23,7 @@ mod linux_media;
 mod local_agent;
 mod media_dependencies;
 mod music_analysis;
+mod pack_download;
 mod semantic_model;
 mod semantic_search;
 mod shot_analysis;
@@ -1107,6 +1109,15 @@ fn windows_api_path(path: &Path) -> Vec<u16> {
 
 #[cfg(windows)]
 fn publish_thumbnail_temp_file(temp_path: &Path, final_path: &Path) -> io::Result<()> {
+    replace_thumbnail_temp_file(temp_path, final_path, true)
+}
+
+#[cfg(windows)]
+fn replace_thumbnail_temp_file(
+    temp_path: &Path,
+    final_path: &Path,
+    durable: bool,
+) -> io::Result<()> {
     const MOVEFILE_REPLACE_EXISTING: u32 = 0x0000_0001;
     const MOVEFILE_WRITE_THROUGH: u32 = 0x0000_0008;
 
@@ -1121,7 +1132,7 @@ fn publish_thumbnail_temp_file(temp_path: &Path, final_path: &Path) -> io::Resul
         MoveFileExW(
             temp_wide.as_ptr(),
             final_wide.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            MOVEFILE_REPLACE_EXISTING | if durable { MOVEFILE_WRITE_THROUGH } else { 0 },
         )
     };
     if result != 0 {
@@ -2419,15 +2430,17 @@ fn save_project_recovery(
 }
 
 #[tauri::command]
-fn list_project_recoveries(
-    app: tauri::AppHandle,
-    sessions: State<'_, ProjectSessions>,
-) -> Result<RecoveryListResponse, String> {
-    let _save_guard = sessions
-        .save_lock
-        .lock()
-        .map_err(|_| "Project save lock is unavailable".to_string())?;
-    Ok(list_recovery_snapshots_in_dir(&recovery_dir(&app)?))
+async fn list_project_recoveries(app: tauri::AppHandle) -> Result<RecoveryListResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let sessions = app.state::<ProjectSessions>();
+        let _save_guard = sessions
+            .save_lock
+            .lock()
+            .map_err(|_| "Project save lock is unavailable".to_string())?;
+        Ok(list_recovery_snapshots_in_dir(&recovery_dir(&app)?))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -2607,11 +2620,19 @@ fn save_legacy_project(
 }
 
 #[tauri::command]
-fn list_projects(
-    app: tauri::AppHandle,
-    sessions: State<'_, ProjectSessions>,
+async fn list_projects(app: tauri::AppHandle) -> Result<Vec<ProjectSummary>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        list_projects_blocking(&app, &app.state::<ProjectSessions>())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn list_projects_blocking(
+    app: &tauri::AppHandle,
+    sessions: &ProjectSessions,
 ) -> Result<Vec<ProjectSummary>, String> {
-    let recent_paths = match recent_projects_file(&app).and_then(|index_path| {
+    let recent_paths = match recent_projects_file(app).and_then(|index_path| {
         let _guard = sessions
             .recent_projects_lock
             .lock()
@@ -2662,7 +2683,7 @@ fn list_projects(
         projects.push(project_summary(document, &canonical_path));
     }
 
-    match projects_dir(&app).and_then(|dir| list_projects_in_dir(&dir)) {
+    match projects_dir(app).and_then(|dir| list_projects_in_dir(&dir)) {
         Ok(legacy_projects) => {
             for project in legacy_projects {
                 if project_keys.insert(normalized_path_key(Path::new(&project.path))) {
@@ -2976,11 +2997,18 @@ fn av_probe_command(path: &Path) -> Result<Command, String> {
 }
 
 fn probe_av_streams(path: &Path) -> Result<FfprobeOutput, String> {
+    probe_av_streams_controlled(path, &|| Ok(()))
+}
+
+fn probe_av_streams_controlled(
+    path: &Path,
+    check: &impl Fn() -> Result<(), String>,
+) -> Result<FfprobeOutput, String> {
     let (output, truncated) = export_process::run(
         &mut av_probe_command(path)?,
         "FFprobe",
         Some(export_process::PROBE_TIMEOUT),
-        || Ok(()),
+        check,
         |stdout| export_process::drain_bounded(stdout, 1024 * 1024),
     )
     .map_err(|error| {
@@ -3301,6 +3329,94 @@ const IMAGE_THUMBNAIL_CACHE_VERSION: &str = "image-thumbnail-v1";
 const VIDEO_THUMBNAIL_CACHE_VERSION: &str = "video-thumbnail-v2";
 const VIDEO_THUMBNAIL_CACHE_LIMIT_BYTES: u64 = 128 * 1024 * 1024;
 const VIDEO_THUMBNAIL_BATCH_LIMIT: usize = 8;
+const VIDEO_THUMBNAIL_GROUP_LIMIT: usize = 4;
+const VIDEO_THUMBNAIL_TRIM_INTERVAL: usize = 64;
+
+static VIDEO_THUMBNAIL_WRITES: AtomicUsize = AtomicUsize::new(0);
+static VIDEO_THUMBNAIL_TRIM: Mutex<()> = Mutex::new(());
+struct VideoThumbnailPool {
+    active: Mutex<Vec<Vec<PathBuf>>>,
+    changed: Condvar,
+    process_limit: usize,
+    can_group: bool,
+}
+
+static VIDEO_THUMBNAIL_WORK: LazyLock<VideoThumbnailPool> = LazyLock::new(|| {
+    let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+    VideoThumbnailPool {
+        active: Mutex::default(),
+        changed: Condvar::new(),
+        process_limit: if cpus <= 4 { 1 } else { 2 },
+        can_group: cpus >= 8,
+    }
+});
+type MediaVersion = (u64, u128);
+#[derive(Clone, Copy)]
+struct VideoThumbnailSource {
+    version: MediaVersion,
+    cover_seek: f64,
+    can_group: bool,
+}
+
+static VIDEO_THUMBNAIL_SOURCES: LazyLock<Mutex<HashMap<PathBuf, VideoThumbnailSource>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+struct VideoThumbnailSlot<'a>(&'a [PathBuf]);
+
+impl<'a> VideoThumbnailSlot<'a> {
+    fn acquire(
+        paths: &'a [PathBuf],
+        check: &impl Fn() -> Result<(), String>,
+    ) -> Result<Self, String> {
+        let pool = &*VIDEO_THUMBNAIL_WORK;
+        let mut active = pool.active.lock().map_err(|error| error.to_string())?;
+        while active.len() >= pool.process_limit
+            || active.iter().flatten().any(|path| paths.contains(path))
+        {
+            check()?;
+            (active, _) = pool
+                .changed
+                .wait_timeout(active, Duration::from_millis(25))
+                .map_err(|error| error.to_string())?;
+        }
+        check()?;
+        active.push(paths.to_vec());
+        Ok(Self(paths))
+    }
+}
+
+impl Drop for VideoThumbnailSlot<'_> {
+    fn drop(&mut self) {
+        let pool = &*VIDEO_THUMBNAIL_WORK;
+        if let Ok(mut active) = pool.active.lock() {
+            active.retain(|paths| paths != self.0);
+            pool.changed.notify_all();
+        }
+    }
+}
+
+#[derive(Default)]
+struct VideoThumbnailJobs(Mutex<HashMap<String, (String, Arc<AtomicBool>)>>);
+
+impl VideoThumbnailJobs {
+    fn cancel_owner(&self, owner: &str) {
+        if let Ok(jobs) = self.0.lock() {
+            for (_, flag) in jobs.values().filter(|(label, _)| label == owner) {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+struct VideoThumbnailJob(tauri::AppHandle, String);
+
+impl Drop for VideoThumbnailJob {
+    fn drop(&mut self) {
+        if let Ok(mut jobs) = self.0.state::<VideoThumbnailJobs>().0.lock() {
+            jobs.remove(&self.1);
+        }
+    }
+}
 const AUDIO_WAVEFORM_CACHE_VERSION: &str = "audio-waveform-v1";
 const AUDIO_WAVEFORM_HEIGHT: u32 = 96;
 const AUDIO_WAVEFORM_PIXELS_PER_SECOND: f64 = 160.0;
@@ -3641,7 +3757,12 @@ fn is_valid_cached_thumbnail(path: &Path) -> bool {
         return false;
     };
     let mut header = [0_u8; 26];
-    if file.read_exact(&mut header).is_err() || &header[..2] != b"BM" {
+    if file.read_exact(&mut header).is_err()
+        || &header[..2] != b"BM"
+        || u64::from(u32::from_le_bytes(
+            header[2..6].try_into().unwrap_or_default(),
+        )) != metadata.len()
+    {
         return false;
     }
     let width = i32::from_le_bytes(header[18..22].try_into().unwrap_or_default()).unsigned_abs();
@@ -3853,10 +3974,10 @@ fn create_image_thumbnail_cache(path: &Path, cache_dir: &Path) -> Result<PathBuf
     Ok(cache_path)
 }
 
-fn extract_video_frame_to_bmp(
+fn extract_video_frames_to_bmp(
     path: &Path,
-    output_path: &Path,
-    seek_seconds: f64,
+    frames: &[(f64, PathBuf)],
+    check: &impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
     let mut command = media_command("ffmpeg")?;
     command.args([
@@ -3864,127 +3985,280 @@ fn extract_video_frame_to_bmp(
         "-loglevel",
         "error",
         "-y",
-        "-ss",
-        &format!("{seek_seconds:.3}"),
+        "-filter_threads",
+        "1",
     ]);
-    command
-        .args(export_process::LOCAL_MEDIA_INPUT)
-        .arg("-i")
-        .arg(path)
-        .args([
-            "-frames:v",
-            "1",
-            "-vf",
-            "scale=128:128:force_original_aspect_ratio=decrease",
-            "-an",
-            "-sn",
-            "-dn",
-            "-f",
-            "image2",
-            "-vcodec",
-            "bmp",
-        ]);
+    for (time, _) in frames {
+        command
+            .args(["-threads", "2", "-ss", &format!("{time:.3}")])
+            .args(export_process::LOCAL_MEDIA_INPUT)
+            .arg("-i")
+            .arg(path);
+    }
+    for (index, (_, output)) in frames.iter().enumerate() {
+        if frames.len() > 1 {
+            command.args(["-map", &format!("{index}:v:0")]);
+        }
+        command
+            .args([
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale=128:128:force_original_aspect_ratio=decrease",
+                "-an",
+                "-sn",
+                "-dn",
+                "-f",
+                "image2",
+                "-threads",
+                "1",
+                "-vcodec",
+                "bmp",
+            ])
+            .arg(output);
+    }
 
     export_process::run(
-        command.arg(output_path),
+        &mut command,
         "FFmpeg",
         Some(export_process::PROBE_TIMEOUT),
-        || Ok(()),
+        check,
         |stdout| export_process::drain_bounded(stdout, 0).map(|_| ()),
-    )?;
-    if !is_valid_cached_thumbnail(output_path) {
-        return Err(format!(
-            "FFmpeg n’a pas pu créer une miniature pour « {} ».",
-            path.display()
-        ));
-    }
-    Ok(())
+    )
 }
 
+#[cfg(test)]
 fn create_video_thumbnail_cache_at(
     path: &Path,
     cache_dir: &Path,
     seek_seconds: f64,
 ) -> Result<PathBuf, String> {
-    if !seek_seconds.is_finite() || seek_seconds < 0.0 {
-        return Err("L’instant de miniature vidéo doit être un temps positif valide.".into());
-    }
+    let version = video_thumbnail_source_version(path)?;
+    let result = read_video_thumbnail(path, cache_dir, version, seek_seconds, &|| Ok(()));
+    maybe_trim_video_thumbnails(cache_dir);
+    result
+}
+
+fn video_thumbnail_source_version(path: &Path) -> Result<MediaVersion, String> {
     let metadata = fs::metadata(path)
         .map_err(|error| format!("Impossible de lire les informations de la vidéo : {error}"))?;
-    let modified_nanos = metadata
+    let modified = metadata
         .modified()
         .ok()
         .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |duration| duration.as_nanos());
+    Ok((metadata.len(), modified))
+}
+
+fn read_video_thumbnail(
+    path: &Path,
+    cache_dir: &Path,
+    version: MediaVersion,
+    seek_seconds: f64,
+    check: &impl Fn() -> Result<(), String>,
+) -> Result<PathBuf, String> {
+    check()?;
+    if !seek_seconds.is_finite() || seek_seconds < 0.0 {
+        return Err("L’instant de miniature vidéo doit être un temps positif valide.".into());
+    }
     let cache_path = cache_dir.join(video_thumbnail_cache_key_at(
         path,
-        metadata.len(),
-        modified_nanos,
+        version.0,
+        version.1,
         seek_seconds,
     ));
     if is_valid_cached_thumbnail(&cache_path) {
         return Ok(cache_path);
     }
+    let _slot = VideoThumbnailSlot::acquire(std::slice::from_ref(&cache_path), check)?;
+    if is_valid_cached_thumbnail(&cache_path) {
+        return Ok(cache_path.clone());
+    }
 
     fs::create_dir_all(cache_dir)
         .map_err(|error| format!("Impossible de créer le cache des miniatures : {error}"))?;
-    let temp_path = cache_dir.join(format!(
+    let temp_path = video_thumbnail_temp_path(&cache_path);
+    let frames = [(seek_seconds, temp_path)];
+    let extraction = extract_video_frames_to_bmp(path, &frames, check).and_then(|_| {
+        if video_thumbnail_source_version(path)? != version {
+            return Err("La vidéo a changé pendant la création de la miniature.".into());
+        }
+        if !is_valid_cached_thumbnail(&frames[0].1) {
+            return Err(format!(
+                "FFmpeg n’a pas pu créer une miniature pour « {} ».",
+                path.display()
+            ));
+        }
+        publish_video_thumbnail(&frames[0].1, &cache_path)
+    });
+    if extraction.is_err() {
+        let _ = fs::remove_file(&frames[0].1);
+    }
+    extraction?;
+    Ok(cache_path.clone())
+}
+
+fn video_thumbnail_temp_path(cache_path: &Path) -> PathBuf {
+    cache_path.with_file_name(format!(
         ".{}.{}.tmp.bmp",
         cache_path
             .file_stem()
             .and_then(|name| name.to_str())
             .unwrap_or("video-thumbnail"),
         Uuid::new_v4()
-    ));
-
-    let extraction = extract_video_frame_to_bmp(path, &temp_path, seek_seconds);
-    if let Err(error) = extraction {
-        let _ = fs::remove_file(&temp_path);
-        return Err(error);
-    }
-    if let Err(error) = publish_thumbnail_temp_file(&temp_path, &cache_path) {
-        if is_valid_cached_thumbnail(&cache_path) {
-            let _ = fs::remove_file(&temp_path);
-            return Ok(cache_path);
-        }
-        let _ = fs::remove_file(&temp_path);
-        return Err(format!("Impossible de publier la miniature : {error}"));
-    }
-    Ok(cache_path)
+    ))
 }
 
-fn create_video_thumbnail_cache(path: &Path, cache_dir: &Path) -> Result<PathBuf, String> {
-    let (_, probed_metadata) = probe_av_media(path)?;
-    let seek_seconds = probed_metadata
+fn publish_video_thumbnail(temp_path: &Path, cache_path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    let published = replace_thumbnail_temp_file(temp_path, cache_path, false);
+    #[cfg(not(windows))]
+    let published = publish_thumbnail_temp_file(temp_path, cache_path);
+    if let Err(error) = published {
+        if is_valid_cached_thumbnail(cache_path) {
+            let _ = fs::remove_file(temp_path);
+            return Ok(());
+        }
+        return Err(format!("Impossible de publier la miniature : {error}"));
+    }
+    VIDEO_THUMBNAIL_WRITES.fetch_add(1, Ordering::Relaxed);
+    Ok(())
+}
+
+fn probe_video_thumbnail_source(
+    source: &Path,
+    version: MediaVersion,
+    check: &impl Fn() -> Result<(), String>,
+) -> Result<VideoThumbnailSource, String> {
+    if let Some(cached) = VIDEO_THUMBNAIL_SOURCES
+        .lock()
+        .ok()
+        .and_then(|probes| probes.get(source).copied())
+        .filter(|entry| entry.version == version)
+    {
+        return Ok(cached);
+    }
+    let probe = probe_av_streams_controlled(source, check)?;
+    let mut streams = probe
+        .streams
+        .iter()
+        .filter(|stream| stream.codec_type.as_deref() == Some("video"));
+    let can_group = streams.next().is_some_and(|stream| {
+        stream.disposition.attached_pic == 0
+            && matches!(stream.codec_name.as_deref(), Some("h264" | "hevc"))
+            && stream
+                .width
+                .zip(stream.height)
+                .is_some_and(|(width, height)| u64::from(width) * u64::from(height) <= 1920 * 1080)
+    }) && streams.next().is_none();
+    let (_, metadata) = media_metadata(&probe)?;
+    let cover_seek = metadata
         .as_ref()
         .and_then(|metadata| metadata.get("duration_seconds"))
         .and_then(Value::as_f64)
         .filter(|duration| duration.is_finite() && *duration > 0.0)
-        .map(|duration| (duration * 0.1).min(5.0))
-        .unwrap_or(0.0);
-    create_video_thumbnail_cache_at(path, cache_dir, seek_seconds)
+        .map_or(0.0, |duration| (duration * 0.1).min(5.0));
+    let entry = VideoThumbnailSource {
+        version,
+        cover_seek,
+        can_group,
+    };
+    if let Ok(mut probes) = VIDEO_THUMBNAIL_SOURCES.lock() {
+        if probes.len() >= 128 {
+            probes.clear();
+        }
+        probes.insert(source.to_owned(), entry);
+    }
+    Ok(entry)
 }
 
-fn trim_video_thumbnail_cache(cache_dir: &Path) -> Result<(), String> {
-    let Ok(entries) = fs::read_dir(cache_dir) else {
+fn prefill_video_thumbnail_group(
+    source: &Path,
+    cache_dir: &Path,
+    version: MediaVersion,
+    missing: &[(f64, PathBuf)],
+    check: &impl Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    if !VIDEO_THUMBNAIL_WORK.can_group
+        || !intelligence_settings::agent_memory_budget(false)
+            .is_some_and(|bytes| bytes >= 2 * 1024_u64.pow(3))
+    {
         return Ok(());
+    }
+    let cache_paths: Vec<_> = missing.iter().map(|(_, path)| path.clone()).collect();
+    let _slot = VideoThumbnailSlot::acquire(&cache_paths, check)?;
+    let mut unique = HashSet::new();
+    let targets: Vec<_> = missing
+        .iter()
+        .filter(|(_, path)| unique.insert(path) && !is_valid_cached_thumbnail(path))
+        .collect();
+    if targets.len() < 2 || !probe_video_thumbnail_source(source, version, check)?.can_group {
+        return Ok(());
+    }
+    fs::create_dir_all(cache_dir).map_err(|error| error.to_string())?;
+    let frames: Vec<_> = targets
+        .iter()
+        .map(|(time, path)| (*time, video_thumbnail_temp_path(path)))
+        .collect();
+    let result = extract_video_frames_to_bmp(source, &frames, check);
+    if result.is_ok() && video_thumbnail_source_version(source).ok() == Some(version) {
+        for ((_, path), (_, temporary)) in targets.into_iter().zip(&frames) {
+            if is_valid_cached_thumbnail(temporary) {
+                // A failed publication will be retried by the ordinary per-frame path.
+                let _ = publish_video_thumbnail(temporary, path);
+            }
+        }
+    }
+    for (_, temporary) in frames {
+        let _ = fs::remove_file(temporary);
+    }
+    check()
+}
+
+fn create_video_thumbnail_cache(path: &Path, cache_dir: &Path) -> Result<PathBuf, String> {
+    let version = video_thumbnail_source_version(path)?;
+    let media = probe_video_thumbnail_source(path, version, &|| Ok(()))?;
+    let result = read_video_thumbnail(path, cache_dir, version, media.cover_seek, &|| Ok(()));
+    maybe_trim_video_thumbnails(cache_dir);
+    result
+}
+
+fn maybe_trim_video_thumbnails(cache_dir: &Path) {
+    if VIDEO_THUMBNAIL_WRITES.load(Ordering::Relaxed) < VIDEO_THUMBNAIL_TRIM_INTERVAL {
+        return;
+    }
+    let Ok(_guard) = VIDEO_THUMBNAIL_TRIM.try_lock() else {
+        return;
+    };
+    if VIDEO_THUMBNAIL_WRITES.load(Ordering::Relaxed) < VIDEO_THUMBNAIL_TRIM_INTERVAL {
+        return;
+    }
+    VIDEO_THUMBNAIL_WRITES.swap(0, Ordering::Relaxed);
+    trim_video_thumbnail_cache(cache_dir);
+}
+
+fn trim_video_thumbnail_cache(cache_dir: &Path) {
+    let Ok(entries) = fs::read_dir(cache_dir) else {
+        return;
     };
     let mut files = entries
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let path = entry.path();
             let name = path.file_name()?.to_str()?;
-            if !name.starts_with(VIDEO_THUMBNAIL_CACHE_VERSION) || !is_valid_cached_thumbnail(&path)
-            {
+            if !name.starts_with(VIDEO_THUMBNAIL_CACHE_VERSION) || !name.ends_with(".bmp") {
                 return None;
             }
             let metadata = entry.metadata().ok()?;
+            if !metadata.is_file() {
+                return None;
+            }
             Some((path, metadata.len(), metadata.modified().ok()))
         })
         .collect::<Vec<_>>();
     let mut total = files.iter().map(|(_, size, _)| *size).sum::<u64>();
     if total <= VIDEO_THUMBNAIL_CACHE_LIMIT_BYTES {
-        return Ok(());
+        return;
     }
     files.sort_by_key(|(_, _, modified)| *modified);
     for (path, size, _) in files {
@@ -3995,7 +4269,6 @@ fn trim_video_thumbnail_cache(cache_dir: &Path) -> Result<(), String> {
             total = total.saturating_sub(size);
         }
     }
-    Ok(())
 }
 
 #[tauri::command]
@@ -4056,31 +4329,110 @@ async fn get_video_thumbnail(
     Ok(thumbnail_path.to_string_lossy().into_owned())
 }
 
+#[cfg(test)]
 fn create_video_thumbnail_batch(
     source: &Path,
     cache_dir: &Path,
     times_seconds: Vec<f64>,
     allow_partial: bool,
 ) -> Result<Vec<Option<PathBuf>>, String> {
-    times_seconds
-        .into_iter()
-        .map(
-            |time| match create_video_thumbnail_cache_at(source, cache_dir, time) {
-                Ok(path) => Ok(Some(path)),
-                Err(_) if allow_partial => Ok(None),
-                Err(error) => Err(error),
-            },
-        )
-        .collect()
+    read_video_thumbnail_batch(
+        source,
+        cache_dir,
+        times_seconds,
+        allow_partial,
+        &|| Ok(()),
+        |_, _| Ok(()),
+    )
+}
+
+fn read_video_thumbnail_batch(
+    source: &Path,
+    cache_dir: &Path,
+    times_seconds: Vec<f64>,
+    allow_partial: bool,
+    check: &impl Fn() -> Result<(), String>,
+    mut ready: impl FnMut(usize, Option<&Path>) -> Result<(), String>,
+) -> Result<Vec<Option<PathBuf>>, String> {
+    let version = video_thumbnail_source_version(source)?;
+    let paths = (|| {
+        let mut paths = vec![None; times_seconds.len()];
+        for (chunk, times) in times_seconds
+            .chunks(VIDEO_THUMBNAIL_GROUP_LIMIT)
+            .enumerate()
+        {
+            check()?;
+            let mut missing = Vec::new();
+            let mut positions = Vec::new();
+            for (offset, &time) in times.iter().enumerate() {
+                let index = chunk * VIDEO_THUMBNAIL_GROUP_LIMIT + offset;
+                let path = cache_dir.join(video_thumbnail_cache_key_at(
+                    source, version.0, version.1, time,
+                ));
+                if is_valid_cached_thumbnail(&path) {
+                    check()?;
+                    ready(index, Some(&path))?;
+                    paths[index] = Some(path);
+                } else {
+                    missing.push((time, path));
+                    positions.push(index);
+                }
+            }
+            if missing.len() > 1 {
+                // Optimistic: an unsupported source or a failed group still uses precise single seeks.
+                let _ = prefill_video_thumbnail_group(source, cache_dir, version, &missing, check);
+            }
+            for ((time, _), index) in missing.into_iter().zip(positions) {
+                check()?;
+                let path = match read_video_thumbnail(source, cache_dir, version, time, check) {
+                    Ok(path) => Some(path),
+                    Err(_) if allow_partial => None,
+                    Err(error) => return Err(error),
+                };
+                check()?;
+                ready(index, path.as_deref())?;
+                paths[index] = path;
+            }
+        }
+        Ok(paths)
+    })();
+    maybe_trim_video_thumbnails(cache_dir);
+    paths
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum VideoThumbnailEvent {
+    Started,
+    Frame { index: usize, path: Option<String> },
+}
+
+#[tauri::command]
+fn cancel_video_thumbnails(
+    webview: tauri::Webview,
+    jobs: State<'_, VideoThumbnailJobs>,
+    request_id: String,
+) {
+    if let Ok(jobs) = jobs.0.lock() {
+        if let Some((_, flag)) = jobs
+            .get(&request_id)
+            .filter(|(owner, _)| owner == webview.label())
+        {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 #[tauri::command]
 async fn get_video_thumbnails(
     app: tauri::AppHandle,
+    webview: tauri::Webview,
     path: String,
     times_seconds: Vec<f64>,
     project_path: Option<String>,
     allow_partial: Option<bool>,
+    request_id: Option<String>,
+    on_thumbnail: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<Vec<Option<String>>, String> {
     if times_seconds.is_empty() || times_seconds.len() > VIDEO_THUMBNAIL_BATCH_LIMIT {
         return Err(format!(
@@ -4094,26 +4446,69 @@ async fn get_video_thumbnails(
         return Err("Un instant demandé pour la miniature vidéo est invalide.".into());
     }
     let cache_dir = test_paths::dir(&app, "cache")?.join("media-thumbnails");
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let job = if let Some(id) = request_id {
+        Uuid::parse_str(&id).map_err(|error| error.to_string())?;
+        let state = app.state::<VideoThumbnailJobs>();
+        let mut jobs = state.0.lock().map_err(|error| error.to_string())?;
+        if jobs.contains_key(&id) || jobs.len() >= 16 {
+            return Err("La file de miniatures est occupée.".into());
+        }
+        jobs.insert(id.clone(), (webview.label().to_owned(), cancelled.clone()));
+        Some(VideoThumbnailJob(app.clone(), id))
+    } else {
+        None
+    };
+    let on_thumbnail = on_thumbnail.map(|channel| channel.channel_on(webview));
+    let progressive = on_thumbnail.is_some();
+    let owner = app.clone();
     let thumbnail_paths = tauri::async_runtime::spawn_blocking(move || {
+        let _job = job;
+        let check = || {
+            if cancelled.load(Ordering::Relaxed) {
+                Err("cancelled".into())
+            } else {
+                Ok(())
+            }
+        };
+        if let Some(channel) = &on_thumbnail {
+            channel
+                .send(VideoThumbnailEvent::Started)
+                .map_err(|error| error.to_string())?;
+        }
+        check()?;
         let source = canonical_video_thumbnail_source(
             Path::new(&path),
             project_path.as_deref().map(Path::new),
         )?;
-        let paths = create_video_thumbnail_batch(
+        read_video_thumbnail_batch(
             &source,
             &cache_dir,
             times_seconds,
             allow_partial.unwrap_or(false),
-        )?;
-        trim_video_thumbnail_cache(&cache_dir)?;
-        Ok::<_, String>(paths)
+            &check,
+            |index, path| {
+                if let Some(channel) = &on_thumbnail {
+                    if let Some(path) = path {
+                        allow_video_thumbnail(&owner, path)?;
+                    }
+                    channel
+                        .send(VideoThumbnailEvent::Frame {
+                            index,
+                            path: path.map(|path| path.to_string_lossy().into_owned()),
+                        })
+                        .map_err(|error| error.to_string())?;
+                }
+                Ok(())
+            },
+        )
     })
     .await
     .map_err(|error| format!("La création des miniatures a échoué : {error}"))??;
-    for path in thumbnail_paths.iter().flatten() {
-        app.asset_protocol_scope()
-            .allow_file(path)
-            .map_err(|error| format!("Impossible d’autoriser l’accès à une miniature : {error}"))?;
+    if !progressive {
+        for path in thumbnail_paths.iter().flatten() {
+            allow_video_thumbnail(&app, path)?;
+        }
     }
     Ok(thumbnail_paths
         .iter()
@@ -4122,6 +4517,12 @@ async fn get_video_thumbnails(
                 .map(|path| path.to_string_lossy().into_owned())
         })
         .collect())
+}
+
+fn allow_video_thumbnail(app: &tauri::AppHandle, path: &Path) -> Result<(), String> {
+    app.asset_protocol_scope()
+        .allow_file(path)
+        .map_err(|error| format!("Impossible d’autoriser l’accès à une miniature : {error}"))
 }
 
 #[tauri::command]
@@ -4181,6 +4582,7 @@ pub fn run() {
         .manage(ProjectSessions::default())
         .manage(ExportJobs::default())
         .manage(ProxyJobs::default())
+        .manage(VideoThumbnailJobs::default())
         .manage(MusicJobs::default())
         .manage(ShotJobs::default())
         .manage(semantic_search::SemanticJobs::default())
@@ -4190,6 +4592,9 @@ pub fn run() {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 window.state::<ExportJobs>().cancel_owner(window.label());
                 window.state::<ProxyJobs>().cancel_owner(window.label());
+                window
+                    .state::<VideoThumbnailJobs>()
+                    .cancel_owner(window.label());
             }
         })
         .on_page_load(|webview, payload| {
@@ -4200,6 +4605,9 @@ pub fn run() {
                 webview
                     .state::<ProxyJobs>()
                     .cancel_owner(webview.window().label());
+                webview
+                    .state::<VideoThumbnailJobs>()
+                    .cancel_owner(webview.label());
             }
         })
         .plugin(tauri_plugin_dialog::init())
@@ -4243,6 +4651,7 @@ pub fn run() {
             get_image_thumbnail,
             get_video_thumbnail,
             get_video_thumbnails,
+            cancel_video_thumbnails,
             get_audio_waveform,
             analyze_music,
             cancel_music_analysis,
@@ -4256,6 +4665,7 @@ pub fn run() {
             semantic_search::semantic_model_status,
             wd_tagger::wd_tagger_status,
             visual_analysis::visual_tools_status,
+            visual_analysis::visual_setup_status,
             semantic_search::run_semantic_job,
             semantic_search::cancel_semantic_job,
             local_agent::agent_status,
@@ -5287,6 +5697,138 @@ mod tests {
             image_thumbnail_cache_key(path, 100, 1_000),
             "video thumbnails share the cache directory but have distinct cache keys"
         );
+    }
+
+    #[test]
+    #[ignore = "benchmark with explicit local video sources and a disposable cache"]
+    fn benchmark_video_thumbnails() {
+        use std::{sync::mpsc, time::Instant};
+
+        let sources =
+            std::env::split_paths(&std::env::var_os("AMV_THUMBNAIL_TEST_VIDEOS").unwrap())
+                .map(|path| canonical_video_thumbnail_source(&path, None).unwrap())
+                .collect::<Vec<_>>();
+        assert!(!sources.is_empty());
+        let scratch = crate::semantic_model::Scratch::new(&std::env::temp_dir()).unwrap();
+        let durations = sources
+            .iter()
+            .map(|source| {
+                probe_av_media(source).unwrap().1.unwrap()["duration_seconds"]
+                    .as_f64()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let counts = std::env::var("AMV_THUMBNAIL_TEST_COUNTS")
+            .unwrap_or_else(|_| "160,500,1000,3000".into());
+        let repetitions = std::env::var("AMV_THUMBNAIL_TEST_REPETITIONS")
+            .map_or(2, |value| value.parse::<usize>().unwrap());
+        for count in counts
+            .split(',')
+            .map(|value| value.parse::<usize>().unwrap())
+        {
+            for repetition in 1..=repetitions {
+                let cache = scratch.0.join(format!("{count}-{repetition}"));
+                let jobs = sources
+                    .iter()
+                    .zip(&durations)
+                    .enumerate()
+                    .flat_map(|(source_index, (source, duration))| {
+                        let samples = (source_index..count)
+                            .step_by(sources.len())
+                            .map(|index| 0.1 + (*duration - 0.2) * index as f64 / count as f64)
+                            .collect::<Vec<_>>();
+                        samples
+                            .chunks(4)
+                            .map(|times| (source.clone(), times.to_vec()))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>();
+                for pass in ["empty", "warm"] {
+                    let start = Instant::now();
+                    let (send, receive) = mpsc::channel();
+                    std::thread::scope(|scope| {
+                        for worker in 0..2 {
+                            let send = send.clone();
+                            let cache = &cache;
+                            let jobs = &jobs;
+                            scope.spawn(move || {
+                                for (source, times) in jobs.iter().skip(worker).step_by(2) {
+                                    read_video_thumbnail_batch(
+                                        source,
+                                        cache,
+                                        times.clone(),
+                                        false,
+                                        &|| Ok(()),
+                                        |_, path| {
+                                            assert!(path.is_some());
+                                            send.send(1).unwrap();
+                                            Ok(())
+                                        },
+                                    )
+                                    .unwrap();
+                                }
+                            });
+                        }
+                        drop(send);
+                        let mut completed = 0;
+                        let mut first = None;
+                        for images in receive {
+                            first.get_or_insert_with(|| start.elapsed().as_secs_f64());
+                            completed += images;
+                        }
+                        assert_eq!(completed, count);
+                        println!(
+                            "{count} repetition={repetition} {pass} first={:.3}s total={:.3}s",
+                            first.unwrap(),
+                            start.elapsed().as_secs_f64()
+                        );
+                    });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn grouped_thumbnail_decodes_match_separate_precise_seeks() {
+        if !ffmpeg_available() {
+            return;
+        }
+        let dir = temp_dir();
+        let source = dir.join("video.mp4");
+        let output = media_command("ffmpeg")
+            .unwrap()
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=320x180:d=2",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let group = [
+            (0.131, dir.join("group0.bmp")),
+            (1.123, dir.join("group1.bmp")),
+        ];
+        extract_video_frames_to_bmp(&source, &group, &|| Ok(())).unwrap();
+        assert_ne!(
+            fs::read(&group[0].1).unwrap(),
+            fs::read(&group[1].1).unwrap()
+        );
+        for (index, (time, path)) in group.iter().enumerate() {
+            let single = dir.join(format!("single{index}.bmp"));
+            extract_video_frames_to_bmp(&source, &[(*time, single.clone())], &|| Ok(())).unwrap();
+            assert!(is_valid_cached_thumbnail(path));
+            assert_eq!(fs::read(path).unwrap(), fs::read(single).unwrap());
+        }
+        cleanup(&dir);
     }
 
     #[test]

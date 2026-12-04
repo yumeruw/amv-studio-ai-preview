@@ -7,12 +7,19 @@ use serde::Serialize;
 use std::{path::Path, time::Duration};
 use tauri::ipc::Channel;
 
+#[cfg(windows)]
+const ARCHIVE_BYTES: u64 = 119_467_219;
+#[cfg(windows)]
+const INSTALLED_BYTES: u64 = 220_965_888; // ffmpeg.exe and ffprobe.exe in the pinned archive.
+
 #[derive(Serialize)]
 pub(crate) struct Status {
     platform: &'static str,
     arch: &'static str,
     version: Option<String>,
     can_install: bool,
+    download_bytes: Option<u64>,
+    disk_bytes: Option<u64>,
     details: Option<String>,
 }
 
@@ -61,6 +68,39 @@ fn verify(dir: &Path, check: &impl Fn() -> Result<(), String>) -> Result<String,
     {
         return Err("The FFmpeg build must provide libx264 and scdet.".into());
     }
+    output(
+        "ffmpeg",
+        &[
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=s=16x16",
+            "-frames:v",
+            "1",
+            "-c:v",
+            "libx264",
+            "-f",
+            "null",
+            "-",
+        ],
+    )?;
+    output(
+        "ffprobe",
+        &[
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=s=16x16",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "csv=p=0",
+        ],
+    )?;
     Ok(build)
 }
 
@@ -74,11 +114,20 @@ fn can_install() -> bool {
 }
 
 fn inspect(check: &impl Fn() -> Result<(), String>) -> Result<Status, String> {
+    let can_install = can_install();
     let mut status = Status {
         platform: std::env::consts::OS,
         arch: std::env::consts::ARCH,
         version: None,
-        can_install: can_install(),
+        can_install,
+        #[cfg(windows)]
+        download_bytes: can_install.then_some(ARCHIVE_BYTES),
+        #[cfg(not(windows))]
+        download_bytes: None,
+        #[cfg(windows)]
+        disk_bytes: can_install.then_some(INSTALLED_BYTES),
+        #[cfg(not(windows))]
+        disk_bytes: None,
         details: None,
     };
     for candidate in media_candidates() {
@@ -88,6 +137,8 @@ fn inspect(check: &impl Fn() -> Result<(), String>) -> Result<Status, String> {
                 select_media_pair(Some(candidate));
                 status.version = Some(version);
                 status.details = None;
+                status.download_bytes = Some(0);
+                status.disk_bytes = None;
                 return Ok(status);
             }
             Err(error) => status.details = Some(error),
@@ -176,69 +227,25 @@ fn install_windows(
     check: &impl Fn() -> Result<(), String>,
     report: impl Fn(&'static str, u64, Option<u64>),
 ) -> Result<(), String> {
-    use crate::{ai_torch_runtime, semantic_model::Scratch};
-    use sha2::{Digest, Sha256};
-    use std::{fs, io::Read};
+    use crate::{ai_torch_runtime, pack_download, semantic_model::Scratch};
 
     const ARCHIVE: &str = "ffmpeg-9.1-essentials_build.zip";
-    const BYTES: u64 = 119_467_219;
     const SHA256: &str = "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd";
     let download = Scratch::new(root)?;
     let staged = Scratch::new(root)?;
     let archive = download.0.join(ARCHIVE);
-    let mut curl = background_command(system_tool("curl.exe"));
-    curl.args([
-        "-q",
-        "--fail",
-        "--silent",
-        "--show-error",
-        "--location",
-        "--proto",
-        "=https",
-        "--proto-redir",
-        "=https",
-        "--max-filesize",
-    ])
-    .arg(BYTES.to_string())
-    .arg("--output")
-    .arg(&archive)
-    .arg(format!(
-        "https://github.com/GyanD/codexffmpeg/releases/download/9.1/{ARCHIVE}"
-    ));
-    let mut reported = None;
-    run(
-        &mut curl,
-        "FFmpeg",
-        Some(Duration::from_secs(900)),
-        || {
-            check()?;
-            let size = fs::metadata(&archive).map_or(0, |metadata| metadata.len());
-            if reported != Some(size) {
-                report("download", size, Some(BYTES));
-                reported = Some(size);
-            }
-            Ok(())
-        },
-        ai_torch_runtime::discard_stdout,
+    let cache = root.join("pack-downloads");
+    pack_download::fetch(
+        &cache,
+        system_tool("curl.exe"),
+        &format!("https://github.com/GyanD/codexffmpeg/releases/download/9.1/{ARCHIVE}"),
+        &archive,
+        (ARCHIVE_BYTES, SHA256),
+        Duration::from_secs(900),
+        check,
+        |stage, bytes| report(stage, bytes, (stage == "download").then_some(ARCHIVE_BYTES)),
     )?;
-    report("verify", 0, None);
-    let mut input = fs::File::open(&archive)
-        .map_err(|e| e.to_string())?
-        .take(BYTES + 1);
-    let mut hash = Sha256::new();
-    let mut buffer = [0; 64 * 1024];
-    loop {
-        check()?;
-        let bytes = input.read(&mut buffer).map_err(|e| e.to_string())?;
-        if bytes == 0 {
-            break;
-        }
-        hash.update(&buffer[..bytes]);
-    }
-    if input.limit() != 1 || format!("{:x}", hash.finalize()) != SHA256 {
-        return Err("FFmpeg archive SHA-256 mismatch.".into());
-    }
-    report("runtime", 0, None);
+    report("extract", 0, None);
     let mut tar = background_command(system_tool("tar.exe"));
     tar.env_remove("TAR_OPTIONS")
         .current_dir(&staged.0)
@@ -257,9 +264,12 @@ fn install_windows(
         check,
         ai_torch_runtime::discard_stdout,
     )?;
+    report("verify", 0, None);
     verify(&staged.0, check)?;
     check()?;
-    ai_torch_runtime::publish_environment(&staged, root.join("media-tools"))
+    ai_torch_runtime::publish_environment(&staged, root.join("media-tools"))?;
+    pack_download::forget(&cache, SHA256);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -283,6 +293,25 @@ mod tests {
         let root = crate::semantic_model::Scratch::new(&std::env::temp_dir()).unwrap();
         let cancelled = install_windows(&root.0, &|| Err("cancelled".into()), |_, _, _| {});
         assert_eq!(cancelled.unwrap_err(), "cancelled");
+        assert!(!root.0.join("media-tools").exists());
+        let transferred = std::cell::Cell::new(0);
+        let interrupted = install_windows(
+            &root.0,
+            &|| {
+                if transferred.get() > 0 {
+                    Err("cancelled".into())
+                } else {
+                    Ok(())
+                }
+            },
+            |stage, bytes, _| {
+                if stage == "download" {
+                    transferred.set(bytes);
+                }
+            },
+        );
+        assert_eq!(interrupted.unwrap_err(), "cancelled");
+        assert!(transferred.get() > 0);
         assert!(!root.0.join("media-tools").exists());
         install_windows(&root.0, &|| Ok(()), |_, _, _| {}).unwrap();
         let build = verify(&root.0.join("media-tools"), &|| Ok(())).unwrap();

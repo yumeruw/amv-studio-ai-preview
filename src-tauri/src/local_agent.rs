@@ -405,8 +405,9 @@ pub(crate) async fn agent_status(app: tauri::AppHandle) -> Result<Vec<PackStatus
 
 #[derive(Serialize)]
 pub(crate) struct InstallProgress {
+    stage: &'static str,
     completed: u64,
-    total: u64,
+    total: Option<u64>,
 }
 
 #[tauri::command]
@@ -415,13 +416,20 @@ pub(crate) async fn install_agent_pack(
     id: String,
     device: String,
     progress: Channel<InstallProgress>,
+    verify_runtime: Option<bool>,
 ) -> Result<(), String> {
     let root = root(&app)?;
     let list = assets(&device)?;
     let cancel = app.state::<AgentState>().begin(&id, None)?;
     app.state::<AgentState>().release_idle();
+    let report = progress.clone();
+    let task_cancel = Arc::clone(&cancel);
+    let task_root = root.clone();
     let task = tauri::async_runtime::spawn_blocking(move || {
+        let root = task_root;
+        let cancel = task_cancel;
         let scratch = Scratch::new(&root)?;
+        let cache = root.join("pack-downloads");
         let total = list.iter().map(|asset| asset.1).sum();
         let mut completed = 0;
         let mut publish = Vec::new();
@@ -444,61 +452,111 @@ pub(crate) async fn install_agent_pack(
                     asset.0
                 )
             };
-            let mut last = Instant::now();
-            let mut download = background_command("curl");
-            download
-                .args([
-                    "-q",
-                    "--fail",
-                    "--silent",
-                    "--show-error",
-                    "--location",
-                    "--proto",
-                    "=https",
-                    "--proto-redir",
-                    "=https",
-                    "--max-filesize",
-                ])
-                .arg(asset.1.to_string())
-                .arg("--output")
-                .arg(&staged)
-                .arg(url);
-            run(
-                &mut download,
-                "Agent model download",
-                Some(Duration::from_secs(3600)),
-                || {
-                    check(&cancel)?;
-                    if last.elapsed() > Duration::from_millis(300) {
-                        last = Instant::now();
-                        let bytes = fs::metadata(&staged).map_or(0, |m| m.len().min(asset.1));
-                        let _ = progress.send(InstallProgress {
-                            completed: completed + bytes,
-                            total,
-                        });
-                    }
-                    Ok(())
+            crate::pack_download::fetch(
+                &cache,
+                "curl",
+                &url,
+                &staged,
+                (asset.1, asset.2),
+                Duration::from_secs(3600),
+                &|| check(&cancel),
+                |stage, bytes| {
+                    let _ = report.send(InstallProgress {
+                        stage,
+                        completed: if stage == "download" {
+                            completed + bytes
+                        } else {
+                            0
+                        },
+                        total: (stage == "download").then_some(total),
+                    });
                 },
-                |stdout| drain_bounded(stdout, 1024),
             )?;
-            verify(&staged, asset, &cancel)?;
             completed += asset.1;
-            publish.push((staged, target));
+            publish.push((staged, target, asset.2));
         }
         check(&cancel)?;
         // Publish only verified files. Previously verified assets are shared by both variants.
-        for (staged, target) in publish {
-            if target.exists() {
-                fs::remove_file(&target).map_err(|e| e.to_string())?;
-            }
-            fs::rename(staged, target).map_err(|e| e.to_string())?;
+        for (staged, target, digest) in publish {
+            crate::publish_temp_file(&staged, &target).map_err(|error| error.to_string())?;
+            crate::pack_download::forget(&cache, digest);
         }
-        let _ = progress.send(InstallProgress { completed, total });
-        Ok(())
+        let _ = report.send(InstallProgress {
+            stage: "download",
+            completed,
+            total: Some(total),
+        });
+        Ok::<_, String>(())
     })
     .await;
+    let result = async {
+        task.map_err(|error| error.to_string())??;
+        if verify_runtime == Some(true) {
+            let _ = progress.send(InstallProgress {
+                stage: "verify",
+                completed: 0,
+                total: None,
+            });
+            let _gpu = if device == "cuda" {
+                Some(crate::ai_torch_runtime::reserve()?)
+            } else {
+                None
+            };
+            let resources = AgentResources {
+                mode: Residency::Economy,
+                idle_seconds: 15,
+                context_tokens: Some(MIN_CONTEXT),
+            };
+            let start_id = id.clone();
+            let start_cancel = Arc::clone(&cancel);
+            let mut server = tauri::async_runtime::spawn_blocking(move || {
+                start(
+                    &root,
+                    start_id,
+                    &device,
+                    resources,
+                    MIN_CONTEXT,
+                    &start_cancel,
+                )
+            })
+            .await
+            .map_err(|error| error.to_string())??;
+            ready_context(&mut server, &cancel).await?;
+            let response = client()?
+                .post(format!(
+                    "http://127.0.0.1:{}/v1/chat/completions",
+                    server.port
+                ))
+                .bearer_auth(&server.key)
+                .timeout(Duration::from_secs(30))
+                .json(&json!({
+                    "model": "amv-local-agent", "stream": false, "max_tokens": 1,
+                    "chat_template_kwargs": {"enable_thinking": false},
+                    "messages": [{"role": "user", "content": "Reply with OK."}]
+                }))
+                .send()
+                .await
+                .map_err(|_| "runtimeFailed")?
+                .error_for_status()
+                .map_err(|_| "runtimeFailed")?
+                .json::<Value>()
+                .await
+                .map_err(|_| "invalidReply")?;
+            check(&cancel)?;
+            if response
+                .pointer("/usage/completion_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or_default()
+                == 0
+            {
+                return Err("invalidReply".into());
+            }
+        }
+        Ok(())
+    }
+    .await;
     app.state::<AgentState>().finish(&id);
-    task.map_err(|e| e.to_string())?
+    result
 }
 
 #[tauri::command]
@@ -517,6 +575,7 @@ pub(crate) async fn remove_agent_pack(app: tauri::AppHandle) -> Result<(), Strin
                 .into_iter()
                 .chain(WIN_CUDA.iter().copied())
             {
+                crate::pack_download::forget(&root.join("pack-downloads"), asset.2);
                 let path = root.join(asset.0);
                 if path.exists() {
                     fs::remove_file(path).map_err(|e| e.to_string())?;

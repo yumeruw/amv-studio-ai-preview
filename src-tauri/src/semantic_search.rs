@@ -1,8 +1,7 @@
-use crate::external_process::media_command;
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    io::{BufRead, BufReader, BufWriter, Read, Write},
+    io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
@@ -83,6 +82,8 @@ pub(crate) enum Operation {
     ImportTransnet,
     InstallWd {
         variant: wd_tagger::Variant,
+        #[serde(default)]
+        activate_if_unset: bool,
     },
     UninstallWd {
         variant: wd_tagger::Variant,
@@ -209,19 +210,17 @@ fn count_indexed_scenes(library: &Path, layout: &SemanticLayout) -> Option<usize
     }
     let mut buffer = [0_u8; DIMENSIONS * 4];
     let mut scenes = 0;
-    for _ in &layout.scenes {
+    for scene in &layout.scenes {
         let mut count = [0];
         reader.read_exact(&mut count).ok()?;
         if count[0] > 3 {
             return None;
         }
-        let mut has_vectors = false;
         for _ in 0..count[0] {
             reader.read_exact(&mut buffer).ok()?;
             model::decode_vector(&buffer).ok()?;
-            has_vectors = true;
         }
-        scenes += usize::from(has_vectors);
+        scenes += usize::from(count[0] as usize == sample_times(scene).len());
     }
     let mut trailing = [0];
     (reader.read(&mut trailing).ok()? == 0).then_some(scenes)
@@ -351,8 +350,14 @@ pub(crate) async fn run_semantic_job(
                 }
                 Ok(Output::Dependencies)
             }
-            Operation::InstallWd { variant } => {
+            Operation::InstallWd {
+                variant,
+                activate_if_unset,
+            } => {
                 wd_tagger::install(&root, variant, &check, &on_progress)?;
+                if activate_if_unset {
+                    wd_tagger::select_if_unset(&root, variant)?;
+                }
                 Ok(Output::Wd {
                     status: wd_tagger::status(&root),
                 })
@@ -613,7 +618,7 @@ fn read_index(library: &Path, layout: &SemanticLayout) -> Option<Embeddings> {
     }
     let mut buffer = [0_u8; DIMENSIONS * 4];
     let mut embeddings = Vec::with_capacity(layout.scenes.len());
-    for _ in &layout.scenes {
+    for scene in &layout.scenes {
         let mut count = [0];
         reader.read_exact(&mut count).ok()?;
         if count[0] > 3 {
@@ -623,6 +628,9 @@ fn read_index(library: &Path, layout: &SemanticLayout) -> Option<Embeddings> {
         for _ in 0..count[0] {
             reader.read_exact(&mut buffer).ok()?;
             vectors.push(model::decode_vector(&buffer).ok()?);
+        }
+        if vectors.len() != sample_times(scene).len() {
+            vectors.clear();
         }
         embeddings.push(vectors);
     }
@@ -634,6 +642,7 @@ pub(crate) fn publish(
     layout: &SemanticLayout,
     embeddings: &Embeddings,
 ) -> Result<(), String> {
+    let started = std::time::Instant::now();
     let destination = cache_path(library, layout);
     let scratch = Scratch::new(library)?;
     let path = scratch.0.join("verified");
@@ -670,7 +679,10 @@ pub(crate) fn publish(
         let destination = fs::canonicalize(library)?.join(destination.file_name().unwrap());
         crate::publish_thumbnail_temp_file(&staged, &destination)
     };
-    write().map_err(|error| format!("Impossible d’enregistrer l’index sémantique : {error}"))
+    let result =
+        write().map_err(|error| format!("Impossible d’enregistrer l’index sémantique : {error}"));
+    crate::analysis_worker::profile("SigLIP 2 · écriture du cache", started);
+    result
 }
 
 fn sample_times(scene: &SemanticScene) -> Vec<i64> {
@@ -686,82 +698,129 @@ fn sample_times(scene: &SemanticScene) -> Vec<i64> {
         .to_vec()
 }
 
-const FRAMES_IN_FLIGHT: usize = 2;
+const MAX_EXTRACTION_BATCH: usize = 3;
 
-pub(crate) fn extraction_workers() -> usize {
-    if std::thread::available_parallelism().is_ok_and(|count| count.get() >= 8) {
-        FRAMES_IN_FLIGHT
+pub(crate) fn extraction_batch_size() -> usize {
+    if std::thread::available_parallelism().is_ok_and(|count| count.get() >= 8)
+        && crate::intelligence_settings::available_ram()
+            .is_some_and(|bytes| bytes >= 2 * 1024_u64.pow(3))
+    {
+        MAX_EXTRACTION_BATCH
     } else {
         1
     }
 }
 
-fn extract_frame(
-    source: &Path,
+// JPEG readers interpret YCbCr using the full-range BT.601 matrix.
+const JPEG_SCALE: &str = "scale=w='min(512,iw)':h='min(512,ih)':force_original_aspect_ratio=decrease:out_range=full:out_color_matrix=bt601";
+
+struct FrameRequest {
+    start_us: i64,
     time: i64,
     end_us: i64,
-    path: &Path,
+    name: String,
+}
+
+fn extract_batch(
+    program: &Path,
+    source: &Path,
+    scratch: &Path,
+    requests: &[&FrameRequest],
     check: &impl Fn() -> Result<(), String>,
-) -> Result<Option<u64>, String> {
-    let mut ffmpeg = media_command("ffmpeg")?;
-    ffmpeg
-        .args(["-nostdin", "-v", "error", "-xerror", "-threads", "2"])
-        .args(shot_analysis::INPUT_OPTIONS)
-        .arg("-ss")
-        .arg(format!("{:.6}", time as f64 / 1e6))
-        .arg("-i")
-        .arg(source)
-        .args([
-            "-map",
-            "0:V:0",
-            "-an",
-            "-sn",
-            "-dn",
-            "-filter_threads",
-            "1",
-            "-t",
-        ])
-        .arg(format!("{:.6}", (end_us - time) as f64 / 1e6))
-        .args([
-            "-vf",
-            "scale=w='min(512,iw)':h='min(512,ih)':force_original_aspect_ratio=decrease",
-            "-frames:v",
-            "1",
-            "-c:v",
-            "mjpeg",
-            "-q:v",
-            "3",
-            "-threads:v",
-            "1",
-            "-f",
-            "image2",
-            "-update",
-            "1",
-            "-n",
-        ])
-        .arg(path);
+) -> Result<(), String> {
+    let mut ffmpeg = crate::external_process::background_command(program);
+    ffmpeg.args(["-nostdin", "-v", "error", "-xerror", "-filter_threads", "1"]);
+    for request in requests {
+        ffmpeg
+            .args(["-hwaccel", "none", "-threads", "2"])
+            .args(shot_analysis::INPUT_OPTIONS)
+            .arg("-ss")
+            .arg(format!("{:.6}", request.time as f64 / 1e6))
+            .arg("-i")
+            .arg(source);
+    }
+    for (input, request) in requests.iter().enumerate() {
+        ffmpeg
+            .arg("-map")
+            .arg(format!("{input}:V:0"))
+            .args(["-an", "-sn", "-dn", "-t"])
+            .arg(format!(
+                "{:.6}",
+                (request.end_us - request.time) as f64 / 1e6
+            ))
+            .args([
+                "-vf",
+                JPEG_SCALE,
+                "-frames:v",
+                "1",
+                "-c:v",
+                "mjpeg",
+                "-pix_fmt",
+                "yuvj444p",
+                "-color_range",
+                "pc",
+                "-q:v",
+                "3",
+                "-threads:v",
+                "1",
+                "-f",
+                "image2",
+                "-update",
+                "1",
+                "-n",
+            ])
+            .arg(scratch.join(&request.name));
+    }
     run(
         &mut ffmpeg,
         "FFmpeg (image sémantique)",
         Some(Duration::from_secs(20)),
         check,
         |pipe| drain_bounded(pipe, 0).map(|_| ()),
-    )?;
-    Ok(fs::metadata(path).ok().map(|metadata| metadata.len()))
+    )
+}
+
+fn jpeg_size(path: &Path) -> Option<u64> {
+    let mut file = fs::File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    let mut marker = [0; 2];
+    file.read_exact(&mut marker).ok()?;
+    if size < 4 || marker != [0xff, 0xd8] {
+        return None;
+    }
+    file.seek(SeekFrom::End(-2)).ok()?;
+    file.read_exact(&mut marker).ok()?;
+    (marker == [0xff, 0xd9]).then_some(size)
 }
 
 pub(crate) fn extract_frames(
     layout: &SemanticLayout,
     scratch: &Path,
-    check: &(impl Fn() -> Result<(), String> + Sync),
+    check: &impl Fn() -> Result<(), String>,
     progress: &Channel<Progress>,
-    workers: usize,
-    samples: impl Fn(&SemanticScene) -> Vec<i64> + Sync,
+    batch_size: usize,
+    samples: impl Fn(usize, &SemanticScene) -> Vec<i64>,
 ) -> Result<(Vec<usize>, Vec<String>), String> {
+    let ffmpeg = crate::external_process::media_program("ffmpeg")?;
     let total = layout.scenes.len() as u64;
-    let mut sizes = Vec::with_capacity(layout.scenes.len());
-    let mut images = Vec::new();
-    let mut sample_bytes = 0_u64;
+    let mut frames = vec![Vec::new(); layout.scenes.len()];
+    let mut expected = Vec::with_capacity(layout.scenes.len());
+    let mut pending = Vec::new();
+    for (index, scene) in layout.scenes.iter().enumerate() {
+        let times = samples(index, scene);
+        expected.push(times.len());
+        pending.extend(times.into_iter().enumerate().map(|(sample, time)| {
+            (
+                index,
+                FrameRequest {
+                    start_us: scene.start_us,
+                    time,
+                    end_us: scene.end_us,
+                    name: format!("{index}-{sample}.jpg"),
+                },
+            )
+        }));
+    }
     let report = |completed| {
         let _ = progress.send(Progress {
             stage: "frames",
@@ -771,48 +830,102 @@ pub(crate) fn extract_frames(
         });
     };
     report(0);
-    for group in layout.scenes.chunks(workers) {
+    let mut first_error = None;
+    let mut sample_bytes = 0_u64;
+    let mut processes = 0;
+    let mut retries = 0;
+    let started = std::time::Instant::now();
+    for group in pending.chunks(batch_size.max(1)) {
         check()?;
-        let first_index = sizes.len();
-        let extract = |(offset, scene): (usize, &SemanticScene)| -> Result<_, String> {
-            let mut frames = Vec::new();
-            for (sample, time) in samples(scene).into_iter().enumerate() {
-                let name = format!("{}-{sample}.jpg", first_index + offset);
-                let path = scratch.join(&name);
-                if let Some(bytes) =
-                    extract_frame(&layout.source, time, scene.end_us, &path, check)?
-                {
-                    frames.push((name, bytes));
+        let requests: Vec<_> = group.iter().map(|(_, request)| request).collect();
+        processes += 1;
+        let result = extract_batch(&ffmpeg, &layout.source, scratch, &requests, check);
+        check()?;
+        let retry = result.is_err() && requests.len() > 1;
+        if let Err(error) = result {
+            first_error.get_or_insert(error);
+        }
+        for ((index, _), request) in group.iter().zip(&requests) {
+            let path = scratch.join(&request.name);
+            let mut size = jpeg_size(&path);
+            if size.is_none() && retry {
+                if path.exists() {
+                    fs::remove_file(&path).map_err(|error| error.to_string())?;
                 }
+                processes += 1;
+                retries += 1;
+                let result = extract_batch(&ffmpeg, &layout.source, scratch, &[*request], check);
+                check()?;
+                if let Err(error) = result {
+                    first_error.get_or_insert(error);
+                }
+                size = jpeg_size(&path);
             }
-            Ok(frames)
-        };
-        let frames = if let [first, second] = group {
-            std::thread::scope(|scope| {
-                let pending = scope.spawn(|| extract((1, second)));
-                let first = extract((0, first));
-                let second = pending
-                    .join()
-                    .map_err(|_| "L’extraction des images s’est interrompue.")?;
-                Ok::<_, String>(vec![first?, second?])
-            })?
-        } else {
-            vec![extract((0, &group[0]))?]
-        };
-        for scene_frames in frames {
-            sizes.push(scene_frames.len());
-            for (name, bytes) in scene_frames {
-                sample_bytes = sample_bytes.saturating_add(bytes);
+            // A one-frame shot can still be on screen at its midpoint even
+            // when the next decoded frame falls outside its time bounds.
+            if size.is_none() && expected[*index] == 1 && request.time > request.start_us {
+                if path.exists() {
+                    fs::remove_file(&path).map_err(|error| error.to_string())?;
+                }
+                let fallback = FrameRequest {
+                    start_us: request.start_us,
+                    time: request.start_us,
+                    end_us: request.end_us,
+                    name: request.name.clone(),
+                };
+                processes += 1;
+                retries += 1;
+                let result = extract_batch(&ffmpeg, &layout.source, scratch, &[&fallback], check);
+                check()?;
+                if let Err(error) = result {
+                    first_error.get_or_insert(error);
+                }
+                size = jpeg_size(&path);
+            }
+            if let Some(size) = size {
+                sample_bytes = sample_bytes.saturating_add(size);
                 if sample_bytes > MAX_SAMPLE_BYTES {
                     return Err(
                         "Les images temporaires dépassent la limite de 512 Mio pour cette source."
                             .into(),
                     );
                 }
-                images.push(name);
+                frames[*index].push(request.name.clone());
             }
         }
-        report(sizes.len() as u64);
+        if let Some((index, _)) = group.last() {
+            report(*index as u64);
+        }
+    }
+    report(total);
+    let sizes: Vec<_> = frames
+        .iter()
+        .zip(expected)
+        .map(|(frames, expected)| {
+            if frames.len() == expected {
+                expected
+            } else {
+                0
+            }
+        })
+        .collect();
+    let images: Vec<_> = frames
+        .into_iter()
+        .zip(&sizes)
+        .flat_map(|(frames, size)| frames.into_iter().take(*size))
+        .collect();
+    crate::analysis_worker::profile(
+        &format!(
+            "FFmpeg · {} images retenues sur {} · {processes} processus · {retries} reprises",
+            images.len(),
+            pending.len()
+        ),
+        started,
+    );
+    if images.is_empty()
+        && let Some(error) = first_error
+    {
+        return Err(error);
     }
     Ok((sizes, images))
 }
@@ -825,7 +938,11 @@ pub(crate) fn index(
     check: &(impl Fn() -> Result<(), String> + Sync),
     progress: Channel<Progress>,
 ) -> Result<(Embeddings, bool), String> {
-    if let Some(embeddings) = read_index(library, layout) {
+    let started = std::time::Instant::now();
+    let mut embeddings =
+        read_index(library, layout).unwrap_or_else(|| vec![vec![]; layout.scenes.len()]);
+    crate::analysis_worker::profile("SigLIP 2 · lecture du cache", started);
+    if embeddings.iter().all(|vectors| !vectors.is_empty()) {
         return Ok((embeddings, true));
     }
     if layout.scenes.len() > MAX_SCENES {
@@ -837,16 +954,22 @@ pub(crate) fn index(
         return Err("Installez SigLIP 2 dans Paramètres → Compréhension des images.".into());
     }
     let scratch = Scratch::new(cache)?;
-    let workers = extraction_workers();
-    let started = std::time::Instant::now();
-    let (sizes, images) =
-        extract_frames(layout, &scratch.0, check, &progress, workers, sample_times)?;
-    crate::analysis_worker::profile(
-        &format!("FFmpeg · extraction de {} image(s)", images.len()),
-        started,
-    );
+    let (sizes, images) = extract_frames(
+        layout,
+        &scratch.0,
+        check,
+        &progress,
+        extraction_batch_size(),
+        |index, scene| {
+            if embeddings[index].is_empty() {
+                sample_times(scene)
+            } else {
+                Vec::new()
+            }
+        },
+    )?;
     if images.is_empty() {
-        return Err("Aucune image source exploitable par SigLIP 2.".into());
+        return Err("Aucune image manquante n’a pu être extraite pour SigLIP 2.".into());
     }
     let _ = progress.send(Progress {
         stage: "inference",
@@ -864,13 +987,12 @@ pub(crate) fn index(
         progress,
     )?;
     let mut vectors = result.into_iter();
-    Ok((
-        sizes
-            .into_iter()
-            .map(|size| vectors.by_ref().take(size).collect())
-            .collect(),
-        false,
-    ))
+    for (row, size) in embeddings.iter_mut().zip(sizes) {
+        if size > 0 {
+            *row = vectors.by_ref().take(size).collect();
+        }
+    }
+    Ok((embeddings, false))
 }
 
 fn similarity(query: &[Vec<f32>], images: &[Vec<f32>]) -> Option<f32> {
@@ -1027,7 +1149,94 @@ fn search(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::external_process::media_command;
     use std::time::Instant;
+
+    #[test]
+    #[ignore = "requires FFmpeg with libx264 and ffprobe"]
+    fn full_range_jpeg_keeps_valid_frames_in_a_partial_batch() {
+        let scratch = Scratch::new(&std::env::temp_dir()).unwrap();
+        let source = scratch.0.join("limited.mp4");
+        let output = media_command("ffmpeg")
+            .unwrap()
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=320x180:r=24:d=1",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-color_range",
+                "tv",
+                "-colorspace",
+                "bt709",
+            ])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let layout = SemanticLayout {
+            source,
+            signature: "test".into(),
+            scenes: [0, 500_000, 2_000_000]
+                .into_iter()
+                .map(|start_us| SemanticScene {
+                    start_us,
+                    end_us: start_us + if start_us == 500_000 { 38_000 } else { 300_000 },
+                    intensity: None,
+                    motion: None,
+                })
+                .collect(),
+        };
+        let progress = Channel::new(|_| Ok(()));
+        let mut reference = Vec::new();
+        for batch_size in [1, 3] {
+            let directory = Scratch::new(&scratch.0).unwrap();
+            let (sizes, images) = extract_frames(
+                &layout,
+                &directory.0,
+                &|| Ok(()),
+                &progress,
+                batch_size,
+                |index, scene| vec![scene.start_us + if index == 1 { 20_000 } else { 0 }],
+            )
+            .unwrap();
+            assert_eq!(sizes, [1, 1, 0]);
+            let mut hashes = Vec::new();
+            for name in images {
+                let path = directory.0.join(name);
+                let output = media_command("ffprobe")
+                    .unwrap()
+                    .args([
+                        "-v",
+                        "error",
+                        "-show_entries",
+                        "stream=color_range",
+                        "-of",
+                        "csv=p=0",
+                    ])
+                    .arg(&path)
+                    .output()
+                    .unwrap();
+                assert!(output.status.success());
+                assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "pc");
+                hashes.push(Sha256::digest(fs::read(path).unwrap()));
+            }
+            if batch_size == 1 {
+                reference = hashes;
+            } else {
+                assert_eq!(hashes, reference);
+            }
+        }
+    }
 
     #[test]
     #[ignore = "requires FFmpeg and a local authorized video at least 52 seconds long"]
@@ -1048,7 +1257,7 @@ mod tests {
         let progress = Channel::new(|_| Ok(()));
         let directory = std::env::temp_dir();
         let mut reference = None;
-        for workers in [1, FRAMES_IN_FLIGHT, FRAMES_IN_FLIGHT, 1] {
+        for batch_size in [1, MAX_EXTRACTION_BATCH, MAX_EXTRACTION_BATCH, 1] {
             let scratch = Scratch::new(&directory).unwrap();
             let started = Instant::now();
             let (sizes, images) = extract_frames(
@@ -1056,12 +1265,12 @@ mod tests {
                 &scratch.0,
                 &|| Ok(()),
                 &progress,
-                workers,
-                sample_times,
+                batch_size,
+                |_, scene| sample_times(scene),
             )
             .unwrap();
             eprintln!(
-                "{workers} extraction(s) en parallèle : {:?} pour {} images",
+                "{batch_size} image(s) par processus : {:?} pour {} images",
                 started.elapsed(),
                 images.len()
             );
@@ -1135,6 +1344,26 @@ mod tests {
             .set_len(100)
             .unwrap();
         assert!(read_index(&scratch.0, &layout).is_none());
+    }
+
+    #[test]
+    fn incomplete_legacy_siglip_row_is_not_counted_as_a_finished_plan() {
+        let scratch = Scratch::new(&std::env::temp_dir()).unwrap();
+        let layout = SemanticLayout {
+            source: PathBuf::from("partial.mp4"),
+            signature: "partial".into(),
+            scenes: vec![SemanticScene {
+                start_us: 0,
+                end_us: 6_000_000,
+                intensity: None,
+                motion: None,
+            }],
+        };
+        let mut vector = vec![0.; DIMENSIONS];
+        vector[0] = 1.;
+        publish(&scratch.0, &layout, &vec![vec![vector]]).unwrap();
+        assert_eq!(count_indexed_scenes(&scratch.0, &layout), Some(0));
+        assert!(read_index(&scratch.0, &layout).unwrap()[0].is_empty());
     }
 
     #[test]

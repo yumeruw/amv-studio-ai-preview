@@ -7,6 +7,8 @@ export interface SettingsInstallTask {
   id: string;
   kind: SettingsInstallKind;
   progress?: SemanticProgress;
+  bytesPerSecond?: number;
+  rateSampledAt?: number;
   cancelling?: boolean;
 }
 export type SettingsInstallResult = { kind: SettingsInstallKind } & (
@@ -15,6 +17,7 @@ export type SettingsInstallResult = { kind: SettingsInstallKind } & (
 
 let activeTask: SettingsInstallTask | null = null;
 let lastResult: SettingsInstallResult | null = null;
+let downloadSample: { completed: number; time: number } | undefined;
 const listeners = new Set<() => void>();
 
 const notify = () => listeners.forEach((listener) => listener());
@@ -29,14 +32,32 @@ export const subscribeSettingsInstallTask = (listener: () => void) => {
 export const startSettingsInstallTask = (id: string, kind: SettingsInstallKind) => {
   if (activeTask) return false;
   activeTask = { id, kind };
+  downloadSample = undefined;
   lastResult = null;
   notify();
   return true;
 };
 
-export const updateSettingsInstallProgress = (id: string, progress: SemanticProgress) => {
+export const updateSettingsInstallProgress = (id: string, progress: SemanticProgress, time = performance.now()) => {
   if (activeTask?.id !== id) return;
-  activeTask = { ...activeTask, progress };
+  let bytesPerSecond = activeTask.bytesPerSecond;
+  let rateSampledAt = activeTask.rateSampledAt;
+  if (progress.stage !== 'download') {
+    downloadSample = undefined;
+    bytesPerSecond = undefined;
+    rateSampledAt = undefined;
+  } else if (!downloadSample || activeTask.progress?.total !== progress.total || progress.completed < downloadSample.completed) {
+    downloadSample = { completed: progress.completed, time };
+    bytesPerSecond = undefined;
+    rateSampledAt = undefined;
+  } else if (time - downloadSample.time >= 1000 && progress.completed > downloadSample.completed) {
+    const observed = 1000 * (progress.completed - downloadSample.completed) / (time - downloadSample.time);
+    bytesPerSecond = bytesPerSecond === undefined ? observed : 0.65 * bytesPerSecond + 0.35 * observed;
+    rateSampledAt = time;
+    downloadSample = { completed: progress.completed, time };
+  }
+  const { bytesPerSecond: _previousRate, rateSampledAt: _previousTime, ...task } = activeTask;
+  activeTask = bytesPerSecond === undefined ? { ...task, progress } : { ...task, progress, bytesPerSecond, rateSampledAt };
   notify();
 };
 
@@ -49,6 +70,7 @@ export const markSettingsInstallCancelling = (id: string) => {
 export const finishSettingsInstallTask = (id: string, result?: SettingsInstallResult) => {
   if (activeTask?.id !== id) return;
   activeTask = null;
+  downloadSample = undefined;
   lastResult = result ?? null;
   notify();
 };

@@ -206,32 +206,17 @@ pub(crate) fn command_uv(
         Ok(size == bytes && format!("{:x}", hash.finalize()) == digest)
     };
     if !verified(&local)? {
-        let mut curl = background_command("curl");
-        curl.args([
-            "-q",
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--location",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--max-filesize",
-        ])
-        .arg(bytes.to_string())
-        .arg("--output")
-        .arg(&local)
-        .arg(format!(
-            "https://github.com/astral-sh/uv/releases/download/0.13.9/{archive}"
-        ));
-        run(
-            &mut curl,
-            "Téléchargement de l’installateur Python",
-            Some(Duration::from_secs(300)),
+        crate::pack_download::fetch(
+            &root.join("pack-downloads"),
+            "curl",
+            &format!("https://github.com/astral-sh/uv/releases/download/0.13.9/{archive}"),
+            &scratch.join("uv-payload"),
+            (bytes, digest),
+            Duration::from_secs(300),
             check,
-            discard_stdout,
+            |_, _| {},
         )?;
+        fs::copy(scratch.join("uv-payload"), &local).map_err(|error| error.to_string())?;
         if !verified(&local)? {
             return Err(
                 "L’archive de l’installateur Python ne correspond pas à son empreinte SHA-256."
@@ -240,7 +225,11 @@ pub(crate) fn command_uv(
         }
         let temporary = scratch.join("verified-uv-archive");
         fs::copy(&local, &temporary).map_err(|e| e.to_string())?;
+        if cached.exists() {
+            fs::remove_file(&cached).map_err(|error| error.to_string())?;
+        }
         fs::rename(temporary, cached).map_err(|e| e.to_string())?;
+        crate::pack_download::forget(&root.join("pack-downloads"), digest);
     }
     let mut tar = background_command("tar");
     tar.env_remove("TAR_OPTIONS")

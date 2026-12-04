@@ -1,7 +1,23 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { toggleStudioSources } from '../../node_modules/.cache/amv-ui-tests/studioSourceSelection.js';
+import { indexedAgentSources, toggleStudioSources } from '../../node_modules/.cache/amv-ui-tests/studioSourceSelection.js';
+
+test('Studio searches selected files while Montage includes ready indexes in project folders', () => {
+  const selected = 'C:/library/selected/entry.mp4';
+  const sibling = 'C:/library/selected/other.mp4';
+  const imported = 'C:/library/imported/entry.mp4';
+  const importedSibling = 'C:/library/imported/other.mp4';
+  const unrelated = 'C:/library/unrelated/entry.mp4';
+  const stale = 'C:/library/selected/stale.mp4';
+  const library = [selected, sibling, imported, importedSibling, unrelated, stale]
+    .map((source) => ({ source, status: source === stale ? 'stale' : 'ready' }));
+  const media = [{ path: imported, media_type: 'video', missing: false }];
+
+  assert.deepEqual(indexedAgentSources([selected], media, library, 'studio').map(({ source }) => source), [selected]);
+  assert.deepEqual(indexedAgentSources([selected], media, library, 'montage').map(({ source }) => source),
+    [selected, sibling, imported, importedSibling]);
+});
 
 test('group selection handles a large library, stays unique, and can be reversed', () => {
   const sources = Array.from({ length: 990 }, (_, index) => `C:/library/Episode ${index + 1}.mp4`);

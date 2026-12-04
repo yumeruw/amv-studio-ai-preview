@@ -1,3 +1,4 @@
+import HelpTip from './HelpTip';
 import { useId, useMemo, useState } from 'react';
 import SourceExcerpt from './SourceExcerpt';
 import StudioTransport from './StudioTransport';
@@ -50,7 +51,7 @@ export default function StudioDirectionPanel({ direction, selection, sections, p
   const changeLocal = (change: Partial<SectionIntent>) => {
     if (section) onDirection({ ...direction, sections: { ...direction.sections, [section.id]: { ...local, ...change } } });
   };
-  const renderPace = (value: number, onChange: (value: number) => void) => <label>{t('pace')}
+  const renderPace = (value: number, onChange: (value: number) => void) => <label className="studio-metric-field">{t('pace')}
     <output>{percent(value / 100)}</output>
     <input type="range" min={0} max={100} value={value} onChange={(event) => onChange(event.currentTarget.valueAsNumber)} />
   </label>;
@@ -84,11 +85,14 @@ export default function StudioDirectionPanel({ direction, selection, sections, p
   };
   const target = cut ? { kind: 'cut', start: cut.startFrame } as const : undefined;
   return <fieldset className="studio-direction-panel" disabled={disabled} aria-label={t(panel === 'shot' ? 'shotTab' : 'direction')}>
-    {panel === 'shot' && !cut && <p>{t('noShotSelected')}</p>}
+    {panel === 'shot' && !cut && <p className="studio-inspector-empty">{t('noShotSelected')}</p>}
     {(section || cut) && <header className="studio-direction-heading">
       {section ? <div className="studio-section-identity" style={{ borderInlineStartColor: studioSectionColor(section.kind) }}>
         <strong>{name(section)}</strong><small>{timing(section)}</small>
-      </div> : cut && <strong>{t('cut', { time: stamp(cut.startFrame), duration: time(cut.frames) })}</strong>}
+      </div> : cut && <div className="studio-section-identity">
+        <strong>{t('cutRange', { start: stamp(cut.startFrame), end: stamp(cut.startFrame + cut.frames), duration: time(cut.frames) })}</strong>
+        <small>{t('cutSource', { name: cut.source.split(/[\\/]/).pop() ?? cut.source, time: studioTimestamp(cut.sourceInUs / 1e6, true) })}</small>
+      </div>}
       <button type="button" onClick={() => onSelect()}>{t('global')}</button>
     </header>}
     {section ? <>
@@ -108,7 +112,7 @@ export default function StudioDirectionPanel({ direction, selection, sections, p
         {renderPace(local.pace ?? 50, (pace) => changeLocal({ pace }))}
         <label className="studio-intensity-follow"><input type="checkbox" checked={local.intensity === undefined}
           onChange={(event) => changeLocal({ intensity: event.currentTarget.checked ? undefined : 50, progression: undefined })} />{t('intensityFlexible')}</label>
-        {local.intensity !== undefined && <label>{t('intensity')}
+        {local.intensity !== undefined && <label className="studio-metric-field">{t('intensity')}
           <output>{percent(local.intensity / 100)}</output>
           <input type="range" min={0} max={100} value={local.intensity}
             onChange={(event) => changeLocal({ intensity: event.currentTarget.valueAsNumber })} />
@@ -161,18 +165,16 @@ export default function StudioDirectionPanel({ direction, selection, sections, p
         {renderExclude(cut, cut.frames, target)}
       </>}
     </> : panel === 'direction' && <>
-      <strong>{t('global')}</strong>
+      <strong>{t('global')} <HelpTip text={t('descriptionHelp')} /></strong>
       <label>{t('description')}<textarea rows={2} maxLength={400} value={direction.global}
         placeholder={t('example')} onChange={(event) => onDirection({ ...direction, global: event.currentTarget.value })} /></label>
-      <small>{t('descriptionHelp')}</small>
+      {renderPace(direction.density, (density) => onDirection({ ...direction, density }))}
       {renderCriteria(direction.globalCriteria ?? {}, (change) =>
         onDirection({ ...direction, globalCriteria: { ...direction.globalCriteria, ...change } }))}
-      {renderPace(direction.density, (density) => onDirection({ ...direction, density }))}
       {renderProgression(direction.globalCriteria?.progression, (progression) =>
         onDirection({ ...direction, globalCriteria: { ...direction.globalCriteria, progression } }))}
-      <label>{t('globalAvoid')}<input maxLength={400} value={direction.globalAvoid ?? ''} placeholder={t('avoidExample')}
+      <label>{t('globalAvoid')}<input maxLength={400} value={direction.globalAvoid ?? ''} placeholder={t('avoidExample')} title={t('avoidHelp')}
         onChange={(event) => onDirection({ ...direction, globalAvoid: event.currentTarget.value })} /></label>
-      <small>{t('avoidHelp')}</small>
       <details className="studio-criteria">
         <summary>{t('replacementRates')}</summary>
         <div>
@@ -235,16 +237,16 @@ export default function StudioDirectionPanel({ direction, selection, sections, p
           </div>}
         </div>
       </details>
-      <small>{t('exclusionsHelp')}</small>
-      {excluded.length > 0 && <details className="studio-criteria">
-        <summary>{t('exclusions')} · {excluded.length}</summary>
-        <ul className="studio-alternatives">{excluded.map((range, index) => <li key={`${range.source}:${range.start_us}`}>
+      <details className="studio-criteria">
+        <summary>{t('exclusions')}{excluded.length > 0 && ` · ${excluded.length}`}</summary>
+        <div><small>{t('exclusionsHelp')}</small></div>
+        {excluded.length > 0 && <ul className="studio-alternatives">{excluded.map((range, index) => <li key={`${range.source}:${range.start_us}`}>
           <span title={range.source}>{range.source.split(/[\\/]/).pop()} · {studioTimestamp(range.start_us / 1e6, true)}</span>
           <button type="button" onClick={() => onDirection({ ...direction, excluded: excluded.filter((_, position) => position !== index) })}>
             {t('restoreScene')}
           </button>
-        </li>)}</ul>
-      </details>}
+        </li>)}</ul>}
+      </details>
     </>}
     {panel === 'direction' && sections.some(({ id }) => direction.sections[id]?.mode === 'custom') &&
       <div className="studio-direction-summary" role="group" aria-label={t('customSections')}>

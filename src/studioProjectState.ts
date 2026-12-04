@@ -18,6 +18,7 @@ export type StudioProjectState = {
   sources: string[];
   density: number;
   engine: StudioMusicEngine | 'beat_this';
+  engineAutomatic?: boolean;
   intent?: string;
   plan?: MontagePlan;
   planInputs?: { song: string; sources: string[]; density: number; engine: string; fps: number; intent?: string };
@@ -128,7 +129,7 @@ export function writeStudioProjectState(projectPath: string, value: StudioProjec
   catch {
     try {
       localStorage.setItem(storageKey, JSON.stringify({
-        song: value.song, sources: value.sources, density: value.density, engine: value.engine, intent: value.intent,
+        song: value.song, sources: value.sources, density: value.density, engine: value.engine, engineAutomatic: value.engineAutomatic, intent: value.intent,
       } satisfies StudioProjectState));
     } catch { /* The current project is still usable when browser storage is full or disabled. */ }
   }

@@ -47,6 +47,10 @@ pub(crate) struct ShotProgress {
     analyzed_us: i64,
     end_us: i64,
     visual: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    metadata: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    cpu_fallback: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -200,6 +204,10 @@ fn read_index(
     if header.visual_revision != Some(visual_analysis::REVISION) {
         for scene in &mut scenes {
             scene.visual = None;
+        }
+    } else if header.engine.hybrid() {
+        for metrics in scenes.iter_mut().filter_map(|scene| scene.visual.as_mut()) {
+            metrics.discard_unverified_grayscale_palette();
         }
     }
     (scenes.len() == header.count).then_some((header, scenes))
@@ -574,8 +582,10 @@ pub(crate) async fn analyze_video_shots(
             Some(dir.join("shot-analysis").join(format!("{:x}.json", hash.finalize())))
         }).flatten();
         let library = library_dir(&app)?;
+        let cache_started = Instant::now();
         let stored = (!force).then(|| read_index(&index_path(&library, &path), &path, before, threshold)).flatten()
             .filter(|(header, _)| library_only || existing_cuts || header.engine == requested_engine);
+        crate::analysis_worker::profile("Dérushage · lecture du cache des plans", cache_started);
         if (library_only || existing_cuts) && stored.is_none() {
             return Err(
                 "L’index de cette vidéo a changé ou est illisible. Réindexe la source.".into(),
@@ -610,7 +620,8 @@ pub(crate) async fn analyze_video_shots(
             if stamp().map_err(|e| e.to_string())? != before {
                 return Err("La vidéo a changé pendant l’analyse.".into());
             }
-            write_index(
+            let started = Instant::now();
+            let result = write_index(
                 &library,
                 &IndexHeader {
                     source: path.clone(),
@@ -622,7 +633,9 @@ pub(crate) async fn analyze_video_shots(
                     visual_revision,
                 },
                 scenes,
-            )
+            );
+            crate::analysis_worker::profile("Dérushage · écriture du cache des plans", started);
+            result
         };
         let mut visual_warning = None;
         let mut enriched = false;
@@ -636,7 +649,7 @@ pub(crate) async fn analyze_video_shots(
             let root = crate::test_paths::dir(&app, "local-data")?;
             let cache = crate::test_paths::dir(&app, "cache")?;
             let metrics = visual_analysis::analyze(&path, &root, &cache, &bounds, INPUT_OPTIONS, &check, || {
-                let _ = on_progress.send(ShotProgress { analyzed_us: 0, end_us: 0, visual: true });
+                let _ = on_progress.send(ShotProgress { analyzed_us: 0, end_us: 0, visual: true, metadata: false, cpu_fallback: false });
             });
             check()?;
             match metrics {
@@ -670,6 +683,8 @@ pub(crate) async fn analyze_video_shots(
                 analyzed_us: last.end_us,
                 end_us: last.end_us,
                 visual: false,
+                metadata: false,
+                cpu_fallback: false,
             });
         }
         let root = crate::test_paths::dir(&app, "local-data")?;
@@ -864,7 +879,7 @@ fn probe_timing(
         end_us,
         expected_last,
         pixel_format: match stream["pix_fmt"].as_str() {
-            Some("yuv420p" | "nv12") => Some("nv12"),
+            Some("yuv420p" | "yuvj420p" | "nv12") => Some("nv12"),
             Some("yuv420p10le" | "p010le") => Some("p010le"),
             _ => None,
         },
@@ -915,6 +930,7 @@ enum CutEvent {
     Progress(ProgressTag, i64),
     Scene(SceneTag, i64, i64, Option<VisualMetrics>),
     Timing(TimingTag, i64, i64),
+    Fallback(FallbackTag, u8),
 }
 
 #[derive(Deserialize)]
@@ -931,6 +947,12 @@ enum SceneTag {
 #[serde(rename_all = "snake_case")]
 enum TimingTag {
     Timing,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FallbackTag {
+    Fallback,
 }
 
 fn scan_amv_tools(
@@ -956,12 +978,16 @@ fn scan_amv_tools(
     if engine.hybrid() {
         crate::analysis_worker::TAGGER.retire();
     }
+    progress(ShotProgress {
+        analyzed_us: 0,
+        end_us: 0,
+        visual: false,
+        metadata: true,
+        cpu_fallback: false,
+    });
     let started = Instant::now();
     let timing = probe_timing(source, check)?;
     crate::analysis_worker::profile("FFprobe · durée et timestamps", started);
-    if engine.nvdec() && timing.pixel_format.is_none() {
-        return Err("Le profil NVDEC accepte les sources 4:2:0 de 8 ou 10 bits. Choisissez le profil CPU pour ce média.".into());
-    }
     let visual = enrich && timing.end_us <= visual_analysis::MAX_DURATION_US;
     let backend = if engine.nvdec() { "nvdec" } else { "cpu" };
     let ffmpeg = media_program("ffmpeg")?;
@@ -1076,6 +1102,7 @@ fn read_amv_tools_cuts(
 ) -> io::Result<Vec<SceneRange>> {
     let mut scenes: Vec<SceneRange> = Vec::new();
     let mut last_progress = 0;
+    let mut cpu_fallback = false;
     let mut finished = false;
     let mut line = String::new();
     loop {
@@ -1089,12 +1116,26 @@ fn read_amv_tools_cuts(
             ));
         }
         match serde_json::from_str::<CutEvent>(&line)? {
+            CutEvent::Fallback(_, 0)
+                if !cpu_fallback && scenes.is_empty() && last_progress == 0 =>
+            {
+                cpu_fallback = true;
+                progress(ShotProgress {
+                    analyzed_us: 0,
+                    end_us: timing.end_us,
+                    visual: false,
+                    metadata: false,
+                    cpu_fallback,
+                });
+            }
             CutEvent::Progress(_, at) if (last_progress..timing.end_us).contains(&at) => {
                 last_progress = at;
                 progress(ShotProgress {
                     analyzed_us: at,
                     end_us: timing.end_us,
                     visual: false,
+                    metadata: false,
+                    cpu_fallback,
                 });
             }
             CutEvent::Scene(_, start, end, visual)
@@ -1251,6 +1292,8 @@ fn read_scenes(
                     analyzed_us: time.max(0),
                     end_us,
                     visual: false,
+                    metadata: false,
+                    cpu_fallback: false,
                 });
                 reported = Instant::now();
             }
@@ -1454,6 +1497,59 @@ mod tests {
         std::fs::remove_file(index).unwrap();
         std::fs::remove_file(source).unwrap();
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn hybrid_index_reopen_preserves_cuts_without_using_legacy_grayscale_as_color() {
+        let directory = crate::semantic_model::Scratch::new(&std::env::temp_dir()).unwrap();
+        let source = directory.0.join("source.mp4");
+        std::fs::write(&source, [1]).unwrap();
+        let stamp = SourceStamp::read(&source).unwrap();
+        let header = IndexHeader {
+            source: source.clone(),
+            stamp,
+            revision: INDEX_REVISION,
+            threshold: 24,
+            engine: ShotEngine::AmvToolsHybridNvdec,
+            count: 3,
+            visual_revision: Some(visual_analysis::REVISION),
+        };
+        let scenes: Vec<SceneRange> = [("#aAaAaA", false), ("#101010", true), ("#b01020", false)]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (rgb, preserves_color))| {
+                serde_json::from_value(serde_json::json!({
+                    "start_us": index * 1_000_000,
+                    "end_us": (index + 1) * 1_000_000,
+                    "visual": {
+                        "intensity": 0.4, "brightness": 0.5, "contrast": 0.2,
+                        "palette": [[rgb, 1.0, "gray"]], "palette_device": "cuda",
+                        "palette_preserves_color": preserves_color,
+                    },
+                }))
+                .unwrap()
+            })
+            .collect();
+        let signature = build_layout(source.clone(), stamp, header.threshold, &scenes)
+            .unwrap()
+            .signature;
+        write_index(&directory.0, &header, &scenes).unwrap();
+        let file = index_path(&directory.0, &source);
+        let (stored, reopened) = read_index(&file, &source, stamp, header.threshold).unwrap();
+        let visuals = serde_json::to_value(reopened).unwrap();
+        assert_eq!(stored.visual_revision, header.visual_revision);
+        assert_eq!(
+            semantic_layout(&file, Some(&source)).unwrap().signature,
+            signature
+        );
+        assert_eq!(
+            visuals[0]["visual"]["intensity"],
+            serde_json::json!(0.4_f32)
+        );
+        assert!(visuals[0]["visual"].get("palette").is_none());
+        assert!(visuals[0]["visual"].get("palette_device").is_none());
+        assert_eq!(visuals[1]["visual"]["palette"][0][0], "#101010");
+        assert_eq!(visuals[2]["visual"]["palette"][0][0], "#b01020");
     }
 
     #[test]
@@ -1741,6 +1837,202 @@ mod tests {
         }
         assert_eq!(results[0].0, results[1].0);
         assert_eq!(results[0].1, results[1].1);
+    }
+
+    #[test]
+    #[ignore = "requires installed analysis packs and a folder of authorized videos"]
+    fn benchmark_derush_models() {
+        use crate::{analysis_worker, semantic_model::Scratch, semantic_search, wd_tagger};
+
+        let env_path = |key| PathBuf::from(std::env::var_os(key).unwrap());
+        let root = env_path("AMV_DERUSH_MODELS");
+        let directory = env_path("AMV_DERUSH_MEDIA");
+        let limit: usize = std::env::var("AMV_DERUSH_LIMIT")
+            .unwrap_or_else(|_| "12".into())
+            .parse()
+            .unwrap();
+        let variant = wd_tagger::selected(&root).expect("Select a WD Tagger model");
+        let scratch = Scratch::new(&std::env::temp_dir()).unwrap();
+        let progress = Channel::new(|_| Ok(()));
+        let check = || Ok(());
+        let mut clips: Vec<_> = std::fs::read_dir(directory)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
+            })
+            .collect();
+        clips.sort();
+        assert!(clips.len() >= limit && limit > 0);
+        // Spread the sample through the folder while preserving the same order across both runs.
+        let clips: Vec<_> = (0..limit)
+            .map(|i| &clips[i * clips.len() / limit])
+            .collect();
+        let mut reference = Vec::new();
+        let grouped_only = std::env::var_os("AMV_DERUSH_ONLY_GROUPED").is_some();
+        for grouped in [false, true]
+            .into_iter()
+            .filter(|grouped| *grouped || !grouped_only)
+        {
+            analysis_worker::CUTS.retire();
+            analysis_worker::TAGGER.retire();
+            analysis_worker::SEMANTIC.retire();
+            let library = scratch.0.join(format!("index-{grouped}"));
+            let started = Instant::now();
+            let mut timings = [Duration::ZERO; 3];
+            let mut measure = |stage: usize, layout: &mut SemanticLayout, source: &Path| {
+                let tick = Instant::now();
+                let result = (|| -> Result<Vec<u8>, String> {
+                    let bytes = match stage {
+                        0 => {
+                            let (scenes, visual) = scan_amv_tools(
+                                source,
+                                &root,
+                                &scratch.0,
+                                ShotEngine::AmvToolsHybridNvdec,
+                                24,
+                                true,
+                                &check,
+                                |_| {},
+                            )?;
+                            assert!(visual);
+                            *layout = build_layout(
+                                source.to_path_buf(),
+                                SourceStamp::read(source).unwrap(),
+                                24,
+                                &scenes,
+                            )
+                            .unwrap();
+                            eprintln!(
+                                "benchmark · {} · {} plans",
+                                source.file_name().unwrap().to_string_lossy(),
+                                layout.scenes.len()
+                            );
+                            serde_json::to_vec(&scenes).unwrap()
+                        }
+                        1 => {
+                            let (rows, cached) = wd_tagger::analyze(
+                                &root, &scratch.0, &library, layout, variant, &check, &progress,
+                            )?;
+                            assert!(!cached);
+                            wd_tagger::publish(&library, layout, variant, &rows)?;
+                            if rows.iter().any(Option::is_none) {
+                                return Err("Index WD Tagger incomplet".into());
+                            }
+                            serde_json::to_vec(&rows).unwrap()
+                        }
+                        _ => {
+                            let (rows, cached) = semantic_search::index(
+                                &root,
+                                &scratch.0,
+                                &library,
+                                layout,
+                                &check,
+                                progress.clone(),
+                            )?;
+                            assert!(!cached);
+                            semantic_search::publish(&library, layout, &rows)?;
+                            if rows.iter().any(Vec::is_empty) {
+                                return Err("Index SigLIP 2 incomplet".into());
+                            }
+                            serde_json::to_vec(&rows).unwrap()
+                        }
+                    };
+                    Ok(bytes)
+                })();
+                timings[stage] += tick.elapsed();
+                result
+            };
+            let mut layouts: Vec<_> = clips
+                .iter()
+                .map(|source| SemanticLayout {
+                    source: (*source).clone(),
+                    signature: String::new(),
+                    scenes: Vec::new(),
+                })
+                .collect();
+            let mut output = vec![vec![vec![]; 3]; limit];
+            let order: Vec<_> = if grouped {
+                (0..3)
+                    .flat_map(|stage| (0..limit).map(move |video| (video, stage)))
+                    .collect()
+            } else {
+                (0..limit)
+                    .flat_map(|video| (0..3).map(move |stage| (video, stage)))
+                    .collect()
+            };
+            let mut failed = std::collections::BTreeSet::new();
+            for (video, stage) in order {
+                if stage != 0 && layouts[video].scenes.is_empty() {
+                    continue;
+                }
+                match measure(stage, &mut layouts[video], clips[video]) {
+                    Ok(bytes) => output[video][stage] = bytes,
+                    Err(error) => {
+                        failed.insert(video);
+                        eprintln!(
+                            "benchmark · erreur · {} · étape {stage} · {error}",
+                            clips[video].display()
+                        );
+                    }
+                }
+            }
+            eprintln!(
+                "benchmark · grouped={grouped} · {limit} vidéos · total {:?} · plans et Search+ {:?} · WD {:?} · SigLIP {:?}",
+                started.elapsed(),
+                timings[0],
+                timings[1],
+                timings[2]
+            );
+            assert!(
+                failed.is_empty(),
+                "{} vidéos en erreur sur {limit}",
+                failed.len()
+            );
+            if grouped {
+                for (video, (actual, expected)) in output.iter().zip(&reference).enumerate() {
+                    for (stage, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+                        assert!(
+                            actual == expected,
+                            "Different result for video {video}, stage {stage}"
+                        );
+                    }
+                }
+                let started = Instant::now();
+                for layout in &layouts {
+                    assert!(
+                        wd_tagger::analyze(
+                            &root, &scratch.0, &library, layout, variant, &check, &progress
+                        )
+                        .unwrap()
+                        .1
+                    );
+                    assert!(
+                        semantic_search::index(
+                            &root,
+                            &scratch.0,
+                            &library,
+                            layout,
+                            &check,
+                            progress.clone()
+                        )
+                        .unwrap()
+                        .1
+                    );
+                }
+                eprintln!(
+                    "benchmark · cache WD et SigLIP · {limit} vidéos · {:?}",
+                    started.elapsed()
+                );
+            } else {
+                reference = output;
+            }
+        }
+        analysis_worker::CUTS.retire();
+        analysis_worker::TAGGER.retire();
+        analysis_worker::SEMANTIC.retire();
     }
 
     #[test]

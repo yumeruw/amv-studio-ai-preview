@@ -282,6 +282,33 @@ mod tests {
         let cancelled = super::install(&root.0, &|| Err("cancelled".into()), &|_| {});
         assert_eq!(cancelled.unwrap_err(), "cancelled");
         assert!(!root.0.join("music-python").exists());
+        let received_uv_bytes = || {
+            std::fs::read_dir(root.0.join("pack-downloads"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|entry| {
+                    entry
+                        .path()
+                        .extension()
+                        .is_some_and(|ext| ext == "download")
+                        && entry.metadata().is_ok_and(|metadata| metadata.len() > 0)
+                })
+        };
+        let interrupted = super::install(
+            &root.0,
+            &|| {
+                if received_uv_bytes() {
+                    Err("cancelled".into())
+                } else {
+                    Ok(())
+                }
+            },
+            &|_| {},
+        );
+        assert_eq!(interrupted.unwrap_err(), "cancelled");
+        assert!(received_uv_bytes());
+        assert!(!root.0.join("music-python").exists());
         super::install(&root.0, &|| Ok(()), &|_| {}).unwrap();
         assert!(super::status(&root.0).ready);
 

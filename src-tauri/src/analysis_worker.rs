@@ -92,13 +92,11 @@ impl WorkerSlot {
         let worker = slot.as_mut().expect("worker started");
         let started = Instant::now();
         let output = worker.request(request, timeout, check, parse);
+        profile(self.name, started);
         let _ = fs::remove_file(worker.scratch.0.join("worker-request.json"));
         worker.used = Instant::now();
         match output {
-            Ok(value) => {
-                profile(self.name, started);
-                Ok(value)
-            }
+            Ok(value) => Ok(value),
             Err(error) => {
                 let worker = slot.take().expect("worker failed");
                 let details = worker.stop();

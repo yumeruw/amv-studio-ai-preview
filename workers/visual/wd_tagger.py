@@ -6,7 +6,11 @@ import csv
 import json
 import os
 import sys
+import time
 from pathlib import Path
+
+MODULE_STARTED = time.perf_counter()
+PROFILE = "AMV_ANALYSIS_PROFILE" in os.environ
 
 import cv2
 import numpy as np
@@ -126,14 +130,23 @@ class Tagger:
         self.card_tags = {name: index for index, (name, _) in enumerate(self.labels)
                           if name in {"text_focus", "no_humans", "text_background", "credits"}}
 
-    def predict(self, images):
+    def predict(self, images, timings=None):
+        started = time.perf_counter() if timings is not None else 0
         inputs = np.stack([preprocess(image, self.side) for image in images])
+        if timings is not None:
+            now = time.perf_counter()
+            timings[0] += now - started
+            started = now
         scores = self.session.run(None, {self.input.name: inputs})[0]
+        if timings is not None:
+            timings[1] += time.perf_counter() - started
         if not np.isfinite(scores).all() or np.any((scores < 0) | (scores > 1)):
             raise ValueError("Invalid WD probabilities")
         return scores
 
     def analyze(self, scratch, groups, output):
+        started = time.perf_counter() if PROFILE else 0
+        timings = [0.0, 0.0] if PROFILE else None
         output.write(b"\x01" if self.cuda else b"\x00")
         output.flush()
         # Bound decoded memory and inference batches, including on the larger EVA02 model.
@@ -149,7 +162,7 @@ class Tagger:
             layouts = [content_layout(image) for image in flat]
             batch = 4 if self.cuda else 2
             predictions = iter(row for start in range(0, len(flat), batch)
-                               for row in self.predict(flat[start:start + batch]))
+                               for row in self.predict(flat[start:start + batch], timings))
             cursor = 0
             for images in group_images:
                 count = len(images)
@@ -166,6 +179,11 @@ class Tagger:
                     result["fingerprints"] = [fingerprint(image) for image in images]
                 output.write(json.dumps(result, separators=(",", ":"), ensure_ascii=True).encode("ascii") + b"\n")
                 output.flush()
+        if timings is not None:
+            other = time.perf_counter() - started - sum(timings)
+            print(f"AMV_PROFILE WD Tagger · préparation des tenseurs {timings[0]:.3f} s "
+                  f"· inférence avec transferts {timings[1]:.3f} s · lecture, tags et empreintes {other:.3f} s",
+                  file=sys.stderr, flush=True)
 
     def summarize(self, scores, layouts):
         peaks = scores.max(axis=0)
@@ -203,7 +221,12 @@ def main():
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from analysis_protocol import serve
     model_dir, mode, *cuda_dirs = sys.argv[1:]
+    started = time.perf_counter()
     tagger = Tagger(Path(model_dir), cuda_dirs)
+    if PROFILE:
+        print(f"AMV_PROFILE WD Tagger · imports {started - MODULE_STARTED:.3f} s "
+              f"· chargement {time.perf_counter() - started:.3f} s · {'CUDA' if tagger.cuda else 'CPU'}",
+              file=sys.stderr, flush=True)
     if mode == "--check":
         tagger.predict([Image.new("RGB", (160, 90))])
     else:

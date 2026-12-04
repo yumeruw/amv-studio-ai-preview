@@ -62,7 +62,7 @@ fn windows_memory() -> Option<windows::Win32::System::SystemInformation::MEMORYS
 }
 
 #[cfg(windows)]
-fn available_ram() -> Option<u64> {
+pub(crate) fn available_ram() -> Option<u64> {
     windows_memory().map(|memory| memory.ullAvailPhys)
 }
 
@@ -79,12 +79,12 @@ fn proc_memory(field: &str) -> Option<u64> {
 }
 
 #[cfg(target_os = "linux")]
-fn available_ram() -> Option<u64> {
+pub(crate) fn available_ram() -> Option<u64> {
     proc_memory("MemAvailable:")
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-fn available_ram() -> Option<u64> {
+pub(crate) fn available_ram() -> Option<u64> {
     None
 }
 

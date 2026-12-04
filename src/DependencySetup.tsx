@@ -3,16 +3,14 @@ import { useLocale } from './LocaleProvider';
 import { createLocalizer } from './localization';
 import OperationErrorContent from './OperationErrorContent';
 import {
-  cancelSemanticJob, errorMessage, invalidateVisualToolsStatus, librosaStatus, mediaDependenciesStatus, runSemanticJob,
+  errorMessage, librosaStatus, mediaDependenciesStatus,
   type DependencyInstall, type LibrosaStatus, type MediaDependenciesStatus,
 } from './projectApi';
 import { createRefreshableQuery } from './refreshableQuery';
 import { settingsMessages } from './settingsMessages';
-import {
-  finishSettingsInstallTask, getSettingsInstallResult, getSettingsInstallTask, markSettingsInstallCancelling,
-  startSettingsInstallTask, subscribeSettingsInstallTask, updateSettingsInstallProgress,
-  type SettingsInstallResult,
-} from './settingsInstallTask';
+import { getSettingsInstallResult, getSettingsInstallTask, subscribeSettingsInstallTask } from './settingsInstallTask';
+import { cancelSettingsInstall, runSettingsInstall } from './runSettingsInstall';
+import InstallProgress from './InstallProgress';
 
 const mediaQuery = createRefreshableQuery(mediaDependenciesStatus, 60_000);
 const musicQuery = createRefreshableQuery(librosaStatus, 60_000);
@@ -40,49 +38,31 @@ function useDependencyStatus<T>(kind: DependencyInstall, query: ReturnType<typeo
   return { value, error, refresh: () => { query.invalidate(); setRevision((current) => current + 1); } };
 }
 
-export const useMediaDependencies = () => useDependencyStatus('install_media', mediaQuery, true);
+export const useMediaDependencies = (enabled = true) => useDependencyStatus('install_media', mediaQuery, enabled);
 export const useLibrosa = (enabled: boolean) => useDependencyStatus('install_librosa', musicQuery, enabled);
 export type MediaDependencyState = ReturnType<typeof useDependencyStatus<MediaDependenciesStatus>>;
 type LibrosaState = ReturnType<typeof useDependencyStatus<LibrosaStatus>>;
 
-async function install(kind: DependencyInstall) {
-  const id = crypto.randomUUID();
-  if (!startSettingsInstallTask(id, kind)) return;
-  let outcome: SettingsInstallResult;
-  try {
-    await runSemanticJob(id, { kind }, undefined, (progress) => updateSettingsInstallProgress(id, progress));
-    outcome = { kind, state: 'completed' };
-  } catch (cause) {
-    outcome = getSettingsInstallTask()?.cancelling
-      ? { kind, state: 'cancelled' } : { kind, state: 'failed', details: errorMessage(cause, '') };
-  }
-  if (kind === 'install_media') {
-    mediaQuery.invalidate();
-    invalidateVisualToolsStatus();
-  } else musicQuery.invalidate();
-  finishSettingsInstallTask(id, outcome);
+export function invalidateDependencyStatus() {
+  mediaQuery.invalidate();
+  musicQuery.invalidate();
 }
 
 function DependencyAction({ kind, label, embedded }: { kind: DependencyInstall; label?: string; embedded?: boolean }) {
   const { locale } = useLocale();
-  const { t, bytes } = createLocalizer(locale, settingsMessages);
+  const { t } = createLocalizer(locale, settingsMessages);
   const task = useInstallTask();
   const result = useSyncExternalStore(subscribeSettingsInstallTask, getSettingsInstallResult, getSettingsInstallResult);
   const active = task?.kind === kind ? task : null;
   const stage = active?.progress?.stage;
   const progress = t(active?.cancelling ? 'cancelling' : stage === 'download' ? 'packDownloading'
-    : stage === 'verify' ? 'checking' : 'packBusy');
+    : stage === 'extract' ? 'packExtracting' : stage === 'verify' ? 'checking' : 'packBusy');
   return <>
-    {label && !active && <button type="button" disabled={Boolean(task)} onClick={() => void install(kind)}>{label}</button>}
+    {label && !active && <button type="button" disabled={Boolean(task)} onClick={() => void runSettingsInstall(kind, { kind }, { afterInstall: invalidateDependencyStatus })}>{label}</button>}
     {!embedded && active && <div className="analysis-controls" role="status">
-      {progress} {stage === 'download' && active.progress?.completed ? bytes(active.progress.completed) : null}
-      <progress aria-label={progress} value={active.progress?.total
-        ? Math.min(1, active.progress.completed / active.progress.total) : undefined} />
-      <button type="button" disabled={active.cancelling} onClick={() => {
-        void cancelSemanticJob(active.id).then((cancelled) => {
-          if (cancelled) markSettingsInstallCancelling(active.id);
-        }).catch(() => { /* Keep reporting the active installation. */ });
-      }}>{t('cancel')}</button>
+      {progress}
+      <InstallProgress task={active} label={progress} />
+      <button type="button" disabled={active.cancelling} onClick={() => void cancelSettingsInstall()}>{t('cancel')}</button>
     </div>}
     {!embedded && result?.kind === kind && result.state === 'failed' && <div role="alert">
       <OperationErrorContent error={result.details} fallback={t('packError')} />

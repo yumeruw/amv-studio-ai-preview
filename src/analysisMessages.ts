@@ -22,6 +22,7 @@ export const analysisMessages = {
   engine: ['Moteur d’analyse', 'Analysis engine'],
   librosa: ['Librosa (recommandé)', 'Librosa (recommended)'],
   librosaUnavailable: ['Librosa (indisponible)', 'Librosa (unavailable)'],
+  librosaChecking: ['Librosa (vérification…)', 'Librosa (checking…)'],
   useBuiltIn: ['Utiliser l’analyse intégrée', 'Use built-in analysis'],
   builtIn: ['Analyse intégrée (Rust)', 'Built-in analysis (Rust)'],
   verifyBeatThis: ['Vérification de Beat This!…', 'Checking Beat This!…'],

@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-MODULE_STARTED = time.monotonic()
+MODULE_STARTED = time.perf_counter()
 PROFILE = "AMV_ANALYSIS_PROFILE" in os.environ
 os.environ["HF_HUB_OFFLINE"] = "1"
 os.environ["TRANSFORMERS_OFFLINE"] = "1"
@@ -35,12 +35,12 @@ def embed(model, inputs, features, device, output=None):
 def load(model_dir, backend):
     torch.set_num_threads(min(4, os.cpu_count() or 1))
     torch.set_num_interop_threads(1)
-    started = time.monotonic()
+    started = time.perf_counter()
     device = select_device(backend)
     if PROFILE:
-        print(f"AMV_PROFILE SigLIP 2 · imports {started - MODULE_STARTED:.3f} s · périphérique {time.monotonic() - started:.3f} s",
+        print(f"AMV_PROFILE SigLIP 2 · imports {started - MODULE_STARTED:.3f} s · périphérique {time.perf_counter() - started:.3f} s",
               file=sys.stderr, flush=True)
-    started = time.monotonic()
+    started = time.perf_counter()
     processor = Siglip2Processor(
         image_processor=Siglip2ImageProcessor.from_pretrained(model_dir, local_files_only=True),
         tokenizer=AutoTokenizer.from_pretrained(model_dir, local_files_only=True, use_fast=True),
@@ -51,7 +51,7 @@ def load(model_dir, backend):
     if PROFILE:
         if device.type == "cuda":
             torch.cuda.synchronize(device)
-        print(f"AMV_PROFILE SigLIP 2 · chargement {time.monotonic() - started:.3f} s", file=sys.stderr, flush=True)
+        print(f"AMV_PROFILE SigLIP 2 · chargement {time.perf_counter() - started:.3f} s", file=sys.stderr, flush=True)
     return model, processor, device
 
 
@@ -62,13 +62,27 @@ def analyze(operation, payload, model, processor, device, output=None):
         return
     if operation != "images":
         raise ValueError("Invalid operation")
+    read_duration = prep_duration = inference_duration = 0.0
     for start in range(0, len(payload), 4):
+        if PROFILE:
+            tick = time.perf_counter()
         images = []
         for name in payload[start:start + 4]:
             with Image.open(name, formats=("JPEG",)) as image:
                 images.append(image.convert("RGB"))
+        if PROFILE:
+            prepared = time.perf_counter()
+            read_duration += prepared - tick
         inputs = processor(images=images, max_num_patches=256, return_tensors="pt")
+        if PROFILE:
+            inferred = time.perf_counter()
+            prep_duration += inferred - prepared
         embed(model, inputs, Siglip2Model.get_image_features, device, output)
+        if PROFILE:
+            inference_duration += time.perf_counter() - inferred
+    if PROFILE:
+        print(f"AMV_PROFILE SigLIP 2 · lecture JPEG {read_duration:.3f} s · préparation {prep_duration:.3f} s "
+              f"· inférence avec transferts {inference_duration:.3f} s", file=sys.stderr, flush=True)
 
 
 def main():

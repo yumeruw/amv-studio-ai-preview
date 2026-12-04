@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import { preventBrowserContextMenu } from "./nativeUiInteractions";
 import { LocaleProvider } from "./LocaleProvider";
+import "./ControlStyles.css";
 
 document.addEventListener("contextmenu", preventBrowserContextMenu);
 

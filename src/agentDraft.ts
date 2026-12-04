@@ -7,7 +7,7 @@ import type { ProjectDocument } from './projectApi';
 
 export type DraftExcerpt = { source: string; sourceIn: number; duration: number; playbackRate?: number };
 type DraftShot = { start: number; duration: number; excerpt?: DraftExcerpt };
-export type DraftChange = { kind: 'shotAdded' | 'shotRemoved' | 'shotReplaced' | 'shotTiming'; before?: DraftShot; after?: DraftShot };
+export type DraftChange = { slot: string; kind: 'shotAdded' | 'shotRemoved' | 'shotReplaced' | 'shotTiming'; before?: DraftShot; after?: DraftShot };
 
 function timelineShots(project: ProjectDocument) {
   const media = new Map(project.media.map((item) => [item.id.toLowerCase(), item]));
@@ -38,12 +38,12 @@ export function describeAgentDraft(base: { project: ProjectDocument; plan?: Mont
   const changes = [...new Set([...before.keys(), ...after.keys()])].flatMap((key): DraftChange[] => {
     const first = before.get(key);
     const next = after.get(key);
-    if (!first && next) return [{ kind: 'shotAdded', after: next }];
-    if (!next && first) return [{ kind: 'shotRemoved', before: first }];
+    if (!first && next) return [{ slot: key, kind: 'shotAdded', after: next }];
+    if (!next && first) return [{ slot: key, kind: 'shotRemoved', before: first }];
     if (!first || !next) return [];
     if (first.media !== next.media || first.excerpt?.sourceIn !== next.excerpt?.sourceIn
-      || (first.excerpt?.playbackRate ?? 1) !== (next.excerpt?.playbackRate ?? 1)) return [{ kind: 'shotReplaced', before: first, after: next }];
-    if (first.start !== next.start || first.duration !== next.duration) return [{ kind: 'shotTiming', before: first, after: next }];
+      || (first.excerpt?.playbackRate ?? 1) !== (next.excerpt?.playbackRate ?? 1)) return [{ slot: key, kind: 'shotReplaced', before: first, after: next }];
+    if (first.start !== next.start || first.duration !== next.duration) return [{ slot: key, kind: 'shotTiming', before: first, after: next }];
     return [];
   });
   return changes.sort((a, b) => (a.after ?? a.before)!.start - (b.after ?? b.before)!.start);

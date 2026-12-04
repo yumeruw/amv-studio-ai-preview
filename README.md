@@ -8,63 +8,89 @@
 
 ![Experimental alpha](https://img.shields.io/badge/Experimental-alpha-8b5cf6) ![Desktop targets](https://img.shields.io/badge/Desktop-Windows%20%7C%20Linux-311847) ![Inference](https://img.shields.io/badge/Inference-local-311847)
 
-AMV Studio AI is a desktop editor for anime music videos on Windows and Linux. Bring your own footage and music, edit by hand or generate a first cut in AI Studio, then refine it on the same timeline. Analysis runs on your computer. Installing optional modules may require a download. [Privacy and local data](docs/PRIVACY.md)
+Plan an anime music video with a local AI editing agent, review the proposal in a multitrack editor, and finish the edit yourself. AMV Studio AI works with the footage and music you bring to the project.
 
 ## Downloads
 
-[![EXE](https://img.shields.io/badge/Windows-x64%20EXE-6d3db7)](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.1.0-alpha.1/amv-studio-ai_0.1.0_x64-setup.exe) [![MSI](https://img.shields.io/badge/Windows-x64%20MSI-6d3db7)](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.1.0-alpha.1/amv-studio-ai_0.1.0_x64_en-US.msi) [![DEB](https://img.shields.io/badge/Linux-x64%20DEB-311847)](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.1.0-alpha.1/amv-studio-ai_0.1.0_amd64.deb) [![AppImage](https://img.shields.io/badge/Linux-x64%20AppImage-311847)](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.1.0-alpha.1/amv-studio-ai_0.1.0_amd64.AppImage)
+[![EXE](https://img.shields.io/badge/Windows-x64%20EXE-6d3db7)](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.0-alpha.1/amv-studio-ai_0.2.0_x64-setup.exe) [![MSI](https://img.shields.io/badge/Windows-x64%20MSI-6d3db7)](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.0-alpha.1/amv-studio-ai_0.2.0_x64_en-US.msi) [![DEB](https://img.shields.io/badge/Linux-x64%20DEB-311847)](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.0-alpha.1/amv-studio-ai_0.2.0_amd64.deb) [![AppImage](https://img.shields.io/badge/Linux-x64%20AppImage-311847)](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.0-alpha.1/amv-studio-ai_0.2.0_amd64.AppImage)
 
 Windows installers are unsigned. The Linux packages target Ubuntu 24.04 x64.
 
-[Alpha release notes](https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.1.0-alpha.1) · [SHA-256 checksums](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.1.0-alpha.1/SHA256SUMS.txt) · [Third-party notices and sources](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.1.0-alpha.1/THIRD-PARTY-NOTICES.zip)
+[Alpha release notes](https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.2.0-alpha.1) · [SHA-256 checksums](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.0-alpha.1/SHA256SUMS.txt) · [Third-party notices and sources](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.0-alpha.1/THIRD-PARTY-NOTICES.zip)
 
-## The workspaces
+## About the project
 
-- **Montage** brings together the media library, preview monitor and multitrack timeline. Trim and move clips, adjust their audio and preview the result.
-- **Shot review** detects cuts and keeps an index of shots you can preview or place on the timeline. SigLIP 2 adds search by description. WD Tagger adds visual tags.
-- **AI Studio** analyzes the track’s rhythm and energy, then assembles an editable cut from the footage you select and the creative direction you set.
-- **Settings** shows whether FFmpeg and optional modules are ready. Install or repair supported components from there.
-- **Export** creates an MP4 from the saved project. Software encoding runs on the CPU. Hardware encoding depends on your driver and setup.
+AMV Studio AI combines a manual editor and an AI Studio that share the same project and timeline. Image, music and language models work together on the same edit. Analysis and inference run locally. Optional module installations contact their download providers. [Privacy and local data](docs/PRIVACY.md)
 
-![Media library, preview and timeline in Montage](docs/brand/preview-montage.png)
+## Local editing agent
 
-A test clip sits on the first video track. The monitor shows the edit at the current playhead position.
+Give the agent a brief and choose its source footage. It can search indexed shots, set a creative direction for sections of a song, draft a montage and propose targeted revisions through the editor’s tools. Review the shots, timing and transitions before applying a draft. You can keep shots locked, undo applied changes and save creative preferences in the project.
 
-![Preview and thumbnails for three detected shots in Shot review](docs/brand/preview-shots.png)
+## Features
 
-Shot review found three shots in this test clip. You can step through them and send the selected shot to the timeline.
+- Multitrack editing with trims, splits, audio controls, proxies and project recovery.
+- Shot detection, indexed footage, text search and visual tags through supported optional modules.
+- Musical structure and energy analysis, automatic montage and targeted shot replacement.
+- Preview and MP4 export with software encoding or supported hardware encoders.
+- Model and runtime management in Settings for modules with an installer.
 
-![Waveform and detected beats in AI Studio](docs/brand/preview-studio.png)
+## In 0.2.0-alpha.1
 
-AI Studio shows the waveform and beat markers for a test track analyzed by the built-in engine.
+First-run setup helps install or repair missing tools and shows progress. Shot Detection reuses cached indexes and thumbnails, preserves completed work on interruption, and restores Search+ color accuracy. AI Studio adds a graduated music timeline. The local agent can link to indexed shots, use existing music and video analyses, and compare before-and-after previews before you approve an edit. [Changelog](CHANGELOG.md)
 
-## Make your first AMV
+## App visuals
 
-1. From the welcome screen, open an existing project or select **Open the editor** to start a new draft.
-2. Import video into the media library, or add files and folders from **Shot review**.
-3. In **Shot review**, select the sources, enable **Detect shots** and run the analysis to index the shots. Content analysis and tagging are optional.
-4. In **AI Studio**, select a project track or choose an audio file. Let the built-in engine or an installed copy of Librosa analyze it, then review the detected beats and sections.
-5. Select the indexed sources under **Videos to use**. Set a creative direction for the whole edit or adjust an individual section.
-6. Select **Create edit** to generate a first cut.
-7. Review the shots and transitions in AI Studio. Replace a shot or regenerate a section if needed, then refine the edit on the timeline.
-8. Save the project. In **Montage**, select **Export**, choose your settings and render the MP4.
+![AMV Studio AI home screen on Ubuntu, with no recent projects](docs/brand/ubuntu-home.webp)
 
-You need FFmpeg and FFprobe, footage with an up-to-date shot index, and an analyzed music track. The built-in music engine is enough to get started. Librosa is recommended for more detailed beat analysis. The OpenCV visual pack, SigLIP 2, WD Tagger, the local agent and hardware acceleration are optional.
+Home screen of the alpha running on Ubuntu 24.04 with a fresh profile.
+
+## AI engines
+
+| Engine | Role |
+| --- | --- |
+| FFmpeg, TransNetV2 and Search+ | Detect cuts and measure visual signals such as motion and intensity. Hybrid TransNetV2 is available in development builds prepared with a verified compatible checkpoint. |
+| SigLIP 2 and WD Tagger | Rank indexed shots against a written description and add visual tags. |
+| Built-in music analysis and Librosa | Identify beats and estimate energy so the Studio can time edits to the music. Beat This! is available for evaluation with a compatible local setup. |
+| Qwen and llama.cpp | Interpret the brief, review selected frames and propose actions through the Studio’s editing tools. |
 
 ## Installation
 
-- **Windows x64.** Open the EXE or MSI. The installer can run Microsoft’s Evergreen bootstrapper if WebView2 is missing. On first launch, select **Install FFmpeg** if the app can’t find a compatible pair of tools.
-- **Ubuntu 24.04 x64.** Open the DEB with a package manager that resolves dependencies, or install the required system libraries and make the AppImage executable. Linux uses WebKitGTK and GStreamer for the interface and playback. The app can offer assisted FFmpeg setup when PackageKit is available.
+1. On Windows x64, open the `.exe` setup or the `.msi` package. The installer handles WebView2. For the public alpha linked above, install FFmpeg and FFprobe separately. The next candidate offers FFmpeg on the welcome screen and in **Settings → General**. [Windows setup](docs/INSTALLATION.md#windows-desktop-installation)
+2. On Ubuntu 24.04 x64, open the `.deb` with a package installer that resolves dependencies, or install the dependencies and mark the AppImage as executable in your file manager. [Linux setup](docs/INSTALLATION.md#linux-desktop-installation)
+3. In the candidate, **Open the editor** opens a draft shared by Montage, Shot review, and AI Studio. Install Librosa from AI Studio or **Settings → Music**. Manual editing and built-in music analysis can run offline once the media tools are installed. [First launch](docs/INSTALLATION.md#premier-démarrage--first-launch)
 
-Use FFmpeg and FFprobe from the same compatible build, version 6.0 or later. The guide covers manual setup with PowerShell, WinGet and APT and shows how to verify downloads. The app provisions its own Python environment for Librosa and OpenCV. Basic editing and software export work without Python or a model download. [Windows and Linux setup](docs/INSTALLATION.md)
+The installation guide covers terminal downloads from GitHub releases, optional modules, source builds, and bug reports. [Installation guide](docs/INSTALLATION.md)
+3. Open AMV Studio AI, create a project, and import footage and a track you have permission to use. Install optional models from Settings where available. Manual editing and export work without downloading an AI model.
 
-## Alpha status
+## Hardware
 
-Automatic editing already produces a first cut. Shot selection, transitions and artistic continuity vary. Review the edit before exporting.
+The base editor has a CPU path. Large projects and AI modules need more memory and storage. The Qwen model and vision projector alone are about 6.24 GiB. Acceleration depends on the selected encoder or model, the driver and available GPU memory. [System requirements](docs/INSTALLATION.md#requirements)
 
-The local chat agent is a separate, early proof of concept. It can search indexed shots and propose edits from a prompt, though it is still unreliable. It may misunderstand or misapply even simple creative instructions. Save the project before opening the agent and review its proposals on the timeline.
+## Architecture
 
-Clean Windows installs and native Linux setups still need more testing, including dependency setup, AppImage under FUSE and playback through a physical audio output. CUDA, NVDEC and NVENC still need validation on compatible hardware.
+```mermaid
+flowchart LR
+    A[Authorized footage] --> V[Shot detection and visual index]
+    B[Music] --> M[Beats and energy]
+    V --> D[AI Studio and local agent]
+    M --> D
+    C[Creative brief] --> D
+    D --> R[Editable draft and user review]
+    R --> T[React timeline and Rust backend]
+    T --> F[Local FFmpeg export]
+```
+
+Tauri connects the React editor to Rust for project files, media permissions, exports and runtime management. The agent calls typed tools within the active project. [Project overview](docs/PROJECT_OVERVIEW.md)
+
+## Current limitations
+
+This experimental alpha can miss actions between sampled frames, pick weak transitions or return an incomplete draft. Check continuity, timing and audio before exporting. Qualification varies by operating system, driver and optional runtime. TransNetV2 weights and the Beat This! runtime are distributed separately only when available under verified terms.
+
+## Roadmap
+
+- Qualify more Windows and Linux media and hardware configurations.
+- Evaluate continuity and character consistency on annotated editing sequences.
+- Improve draft review and the accuracy of targeted replacements.
 
 ## License and credits
 

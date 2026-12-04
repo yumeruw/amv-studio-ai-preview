@@ -316,6 +316,7 @@ export interface ProjectTimelineHandle {
   commitMediaImport: (project: ProjectDocument) => boolean;
   hasActivePointerInteraction: () => boolean;
   setPlayhead: (seconds: number, updateReadout?: boolean) => void;
+  revealClip: (id: string, seconds: number) => void;
   undo: () => void;
   redo: () => void;
   cut: () => void;
@@ -1198,7 +1199,7 @@ export default function ProjectTimeline({ project, projectPath, onProjectChanged
     const library = new Map(project.media.map((item) => [item.id.toLowerCase(), item]));
     return new Map(project.timeline.tracks.flatMap((track) => track.clips.map((clip) => [clip.id, library.get(clip.media_id.toLowerCase())] as const)));
   }, [project.media, project.timeline.tracks]);
-  const selectClip = (id: string, toggle = false) => {
+  const selectClip = (id: string, toggle = false, revealMedia = true) => {
     setError(null);
     const nextIds = toggle
       ? selectedIds.includes(id) ? selectedIds.filter((selectedId) => selectedId !== id) : [...selectedIds, id]
@@ -1209,7 +1210,7 @@ export default function ProjectTimeline({ project, projectPath, onProjectChanged
     setSelectedTrackId(clipLocation?.track.id ?? null);
     const clip = clipLocation?.clip;
     const media = clip ? mediaByClip.get(clip.id) : undefined;
-    if (media) {
+    if (media && revealMedia) {
       if (!transportPlaying) {
         const mediaElement = Array.from(document.querySelectorAll<HTMLElement>('[data-media-id]'))
           .find((element) => element.dataset.mediaId === media.id);
@@ -1259,6 +1260,21 @@ export default function ProjectTimeline({ project, projectPath, onProjectChanged
       if (!Number.isFinite(seconds)) return;
       timelineRef.current?.setTime(Math.max(0, seconds));
       if (updateReadout) setTime(Math.max(0, seconds));
+    },
+    revealClip: (id, seconds) => {
+      const row = tracks.findIndex((track) => track.clips.some((clip) => clip.id === id));
+      if (row < 0 || !Number.isFinite(seconds)) return;
+      selectClip(id, false, false);
+      const x = TIMELINE_START_LEFT + Math.max(0, seconds) * pixelsPerSecond;
+      const metrics = readHorizontalScrollMetrics();
+      if (metrics && (x < metrics.scrollLeft || x >= metrics.scrollLeft + metrics.clientWidth)) {
+        setTimelineScrollLeft(x - metrics.clientWidth * 0.15);
+      }
+      const grid = canvasRef.current?.querySelector<HTMLElement>('.timeline-editor-edit-area .ReactVirtualized__Grid');
+      const y = row * TIMELINE_ROW_HEIGHT;
+      if (grid && (y < grid.scrollTop || y + TIMELINE_ROW_HEIGHT > grid.scrollTop + grid.clientHeight)) {
+        timelineRef.current?.setScrollTop(y);
+      }
     },
     undo: undoTimelineChange,
     redo: redoTimelineChange,

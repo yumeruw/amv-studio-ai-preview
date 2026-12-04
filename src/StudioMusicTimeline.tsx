@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { playableMediaUrl, usePlayableMediaUrl } from './playableMedia';
-import { allowVideoPreview, cancelProxyVideo, generateProxyVideo, getAudioWaveform, getAvailableVideoThumbnails, type MusicAnalysis } from './projectApi';
-import { projectFramesToSeconds } from './frameRate';
+import { allowVideoPreview, cancelProxyVideo, generateProxyVideo, getAudioWaveform, streamVideoThumbnails, type MusicAnalysis } from './projectApi';
+import { projectFramesToSeconds, secondsToProjectFrames } from './frameRate';
+import { timelineRulerStep } from './timelineDrag';
 import { createStudioThumbnailCache } from './studioThumbnails';
 import { startStudioPreview } from './studioPreview';
 import StudioTransport from './StudioTransport';
@@ -12,15 +13,49 @@ import { useInterfaceText, useLocale } from './LocaleProvider';
 import { createLocalizer } from './localization';
 import { analysisMessages } from './analysisMessages';
 import type { NamedStudioSection, StudioTarget } from './studioDirection';
-import { sectionKind, studioMessages, studioSectionColor, studioTimestamp as stamp } from './studioMessages';
+import { parseStudioTimestamp, sectionKind, studioMessages, studioSectionColor, studioTimestamp as stamp } from './studioMessages';
 
 type PreviewQuality = 'original' | '480' | '720';
 const previewPreference = 'amv.studio.preview-quality';
+type ObserveShot = (node: HTMLElement, update: (priority: number | null) => void) => () => void;
+
+function stripVisibility(root: () => HTMLElement | null): ObserveShot {
+  const shots = new Map<Element, { visible: boolean; nearby: boolean; update: (priority: number | null) => void }>();
+  const observe = (area: 'nearby' | 'visible', options?: IntersectionObserverInit) =>
+    new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const shot = shots.get(entry.target);
+        if (!shot) continue;
+        shot[area] = entry.isIntersecting;
+        shot.update(shot.visible ? 1 : shot.nearby ? 0 : null);
+      }
+    }, options);
+  let visible: IntersectionObserver | undefined;
+  let nearby: IntersectionObserver | undefined;
+  return (node, update) => {
+    visible ??= observe('visible');
+    nearby ??= observe('nearby', { root: root(), rootMargin: '0px 128px' });
+    shots.set(node, { visible: false, nearby: false, update });
+    visible.observe(node);
+    nearby.observe(node);
+    return () => {
+      shots.delete(node);
+      visible?.unobserve(node);
+      nearby?.unobserve(node);
+      if (!shots.size) {
+        visible?.disconnect();
+        nearby?.disconnect();
+        visible = undefined;
+        nearby = undefined;
+      }
+    };
+  };
+}
 
 export default function StudioMusicTimeline({ enabled, source, projectPath, sessionId, analysis, plan, fps, sections, selection, seekRequest, onSelect, auditioning }: {
   enabled: boolean; source: string; projectPath?: string; sessionId: string; analysis: MusicAnalysis; plan?: MontagePlan;
-  fps: number; sections: NamedStudioSection[]; selection?: StudioTarget; seekRequest?: { frame: number }; auditioning: boolean;
-  onSelect: (target: StudioTarget) => void;
+  fps: number; sections: NamedStudioSection[]; selection?: StudioTarget; seekRequest?: { frame: number; preview?: boolean }; auditioning: boolean;
+  onSelect: (target: StudioTarget, frame?: number) => void;
 }) {
   const { locale } = useLocale();
   const thumbnailUnavailable = useInterfaceText()('thumbnailUnavailable');
@@ -34,7 +69,8 @@ export default function StudioMusicTimeline({ enabled, source, projectPath, sess
   const firstVideo = useRef<HTMLVideoElement>(null);
   const secondVideo = useRef<HTMLVideoElement>(null);
   const thumbnails = useMemo(() => createStudioThumbnailCache(
-    (path, instants) => getAvailableVideoThumbnails(path, instants, projectPath)), [projectPath]);
+    (path, instants, onFrame, signal) => streamVideoThumbnails(path, instants, projectPath, onFrame, signal)), [projectPath, sessionId]);
+  const observeShot = useMemo(() => stripVisibility(() => scroller.current), []);
   const previewUrls = useMemo(() => new Map<string, Promise<string>>(), [projectPath]);
   const appliedSeek = useRef<typeof seekRequest>(undefined);
   const [preview, setPreview] = useState(false);
@@ -49,17 +85,42 @@ export default function StudioMusicTimeline({ enabled, source, projectPath, sess
   const [cutIndex, setCutIndex] = useState(0);
   const [zoom, setZoom] = useState(1);
   const [stripWidth, setStripWidth] = useState(0);
+  const [timeInput, setTimeInput] = useState('');
+  const [invalidTime, setInvalidTime] = useState(false);
   const [waveformFallback, setWaveformFallback] = useState('');
   const duration = analysis.duration_seconds;
-  const frameSeconds = projectFramesToSeconds(1, fps);
+  const activeFps = plan?.fps ?? fps;
+  const frameSeconds = projectFramesToSeconds(1, activeFps);
   const axisPosition = (frame: number) => duration > 0 ? 100 * frame * frameSeconds / duration : 0;
+  const ruler = useMemo(() => {
+    if (duration <= 0 || !stripWidth) return [];
+    const step = timelineRulerStep(Math.min(10_000, stripWidth * zoom) / duration);
+    const ticks = Array.from({ length: Math.floor(duration / step) + 1 }, (_, index) => index * step);
+    return ticks.filter((time, index) => index === 0 || (duration - time) * stripWidth * zoom / duration >= 48);
+  }, [duration, stripWidth, zoom]);
+  const stripShots = useMemo(() => plan?.cuts.map((cut) => {
+    const seconds = cut.frames * frameSeconds;
+    const label = formatSeconds(seconds);
+    return {
+      cut,
+      left: duration > 0 ? 100 * cut.startFrame * frameSeconds / duration : 0,
+      width: duration > 0 ? 100 * seconds / duration : 0,
+      label,
+      timeLabel: studioText('cutRange', { start: stamp(cut.startFrame * frameSeconds, true),
+        end: stamp((cut.startFrame + cut.frames) * frameSeconds, true), duration: label }),
+      sourceLabel: studioText('cutSource', { name: cut.source.split(/[\\/]/).pop() ?? cut.source, time: stamp(cut.sourceInUs / 1e6, true) }),
+    };
+  }), [plan, frameSeconds, duration, formatSeconds, studioText]);
+  const selectedShot = selection?.kind === 'cut' ? stripShots?.find(({ cut }) => cut.startFrame === selection.start) : undefined;
   useEffect(() => {
     const node = scroller.current;
-    if (!node) return;
-    const observer = new ResizeObserver(() => setStripWidth(node.clientWidth));
+    if (!node || !enabled) return;
+    const updateWidth = () => setStripWidth(node.clientWidth);
+    updateWidth();
+    const observer = new ResizeObserver(updateWidth);
     observer.observe(node);
     return () => observer.disconnect();
-  }, []);
+  }, [enabled]);
   const seek = useCallback((time: number) => {
     const music = audio.current;
     if (!music || !Number.isFinite(time)) return;
@@ -67,20 +128,35 @@ export default function StudioMusicTimeline({ enabled, source, projectPath, sess
     const position = Math.max(0, Math.min(end, time));
     if (music.currentTime !== position) music.currentTime = position;
   }, [duration]);
+  const scrollToTime = useCallback((position: number) => {
+    const view = scroller.current;
+    if (!view || duration <= 0) return;
+    const x = view.scrollWidth * position / duration;
+    if (x < view.scrollLeft || x >= view.scrollLeft + view.clientWidth) {
+      view.scrollLeft = Math.max(0, x - view.clientWidth * 0.15);
+    }
+  }, [duration]);
+  const inputSeek = (time: number) => {
+    const frame = secondsToProjectFrames(time, activeFps);
+    const cut = plan?.cuts.find((item) => item.startFrame <= frame && item.startFrame + item.frames > frame);
+    if (cut) onSelect({ kind: 'cut', start: cut.startFrame }, frame);
+    else {
+      seek(time);
+      scrollToTime(time);
+    }
+  };
 
   useEffect(() => {
     if (!seekRequest || !enabled || !audioPlayback?.url || appliedSeek.current === seekRequest) return;
     appliedSeek.current = seekRequest;
     const position = seekRequest.frame * frameSeconds;
-    seek(position);
-    const view = scroller.current;
-    if (view && duration > 0) {
-      const x = view.scrollWidth * position / duration;
-      if (x < view.scrollLeft || x >= view.scrollLeft + view.clientWidth) {
-        view.scrollLeft = Math.max(0, x - view.clientWidth * 0.15);
-      }
+    if (seekRequest.preview) {
+      audio.current?.pause();
+      setPreview(true);
     }
-  }, [seekRequest, enabled, frameSeconds, duration, seek, audioPlayback?.url]);
+    seek(position);
+    scrollToTime(position);
+  }, [seekRequest, enabled, frameSeconds, seek, audioPlayback?.url, scrollToTime]);
   useEffect(() => {
     const node = canvas.current;
     const ctx = node?.getContext('2d');
@@ -223,7 +299,7 @@ export default function StudioMusicTimeline({ enabled, source, projectPath, sess
       <span>{stamp(duration)} · {count('beatOne', 'beatOther', analysis.beats_seconds.length)} · {count('downbeatOne', 'downbeatOther', analysis.downbeats_seconds.length)}</span>
     </header>
     <audio ref={audio} preload="metadata" src={audioPlayback?.url} />
-    <label className="studio-axis-zoom">{studioText('zoom')}
+    <div className="studio-axis-tools"><label className="studio-axis-zoom">{studioText('zoom')}
       <input type="range" min={1} max={4} step={0.25} value={zoom} onChange={(event) => {
         const view = scroller.current;
         const position = audio.current?.currentTime ?? 0;
@@ -233,8 +309,27 @@ export default function StudioMusicTimeline({ enabled, source, projectPath, sess
         });
       }} />
     </label>
+    <form className="studio-axis-jump" onSubmit={(event) => {
+      event.preventDefault();
+      const time = parseStudioTimestamp(timeInput);
+      setInvalidTime(time === undefined || time > duration);
+      if (time !== undefined && time <= duration) inputSeek(time);
+    }}>
+      <input aria-label={studioText('goToTime')} aria-invalid={invalidTime} placeholder={studioText('timePlaceholder')}
+        value={timeInput} onChange={(event) => { setTimeInput(event.currentTarget.value); setInvalidTime(false); }} />
+      <button type="submit">{studioText('goToTime')}</button>
+      {invalidTime && <span role="alert">{studioText('invalidTime')}</span>}
+    </form></div>
     <div className="studio-axis-scroll" ref={scroller} role="group" aria-label={studioText('axis')}>
       <div className="studio-axis" style={{ width: `${100 * zoom}%` }}>
+        <div className="studio-axis-ruler" aria-label={studioText('axisRuler')} onClick={(event) => {
+          const bounds = event.currentTarget.getBoundingClientRect();
+          if (bounds.width > 0) inputSeek((event.clientX - bounds.left) / bounds.width * duration);
+        }}>
+          {ruler.map((time) => <span key={time} style={{ left: `${100 * time / duration}%` }}>
+            {stamp(time, time % 1 !== 0)}
+          </span>)}
+        </div>
         {sections.length > 0 && <div className="studio-passages">
           {sections.map((section) => {
             const name = studioText(sectionKind(section.kind));
@@ -257,18 +352,20 @@ export default function StudioMusicTimeline({ enabled, source, projectPath, sess
             }} />
         </div>
         {plan && <div className="studio-edit-strip" role="group" aria-label={studioText('proposedCuts')}>
-          {plan.cuts.map((entry, index) => <StripShot key={`${entry.startFrame}:${entry.source}:${entry.sourceInUs}`}
-            cut={entry} enabled={enabled} thumbnails={thumbnails} selected={selection?.kind === 'cut' && selection.start === entry.startFrame}
-            playing={preview && cutIndex === index} left={axisPosition(entry.startFrame)} width={axisPosition(entry.frames)}
-            wideEnough={axisPosition(entry.frames) * stripWidth * zoom >= 2400}
-            timeLabel={studioText('cut', { time: stamp(entry.startFrame * frameSeconds), duration: formatSeconds(entry.frames * frameSeconds) })}
-            duration={formatSeconds(entry.frames * frameSeconds)} lockedLabel={studioText('locked')}
+          {stripShots?.map(({ cut, left, width, label, timeLabel, sourceLabel }, index) => <StripShot key={`${sessionId}:${projectPath}:${cut.startFrame}:${cut.source}:${cut.sourceInUs}`}
+            cut={cut} enabled={enabled} thumbnails={thumbnails} observeShot={observeShot} selected={selection?.kind === 'cut' && selection.start === cut.startFrame}
+            playing={preview && cutIndex === index} left={left} width={width}
+            wideEnough={width * stripWidth * zoom >= 400}
+            timeLabel={`${timeLabel} · ${sourceLabel}`}
+            duration={label} lockedLabel={studioText('locked')}
             thumbnailUnavailable={thumbnailUnavailable}
-            onSelect={() => onSelect({ kind: 'cut', start: entry.startFrame })} />)}
+            onSelect={onSelect} />)}
         </div>}
         <div className="studio-wave-playhead" ref={playhead} />
       </div>
     </div>
+    {selectedShot && <p className="studio-selected-time">{selectedShot.timeLabel} · {selectedShot.sourceLabel}
+      {selectedShot.cut.locked && ` · ${studioText('locked')}`}</p>}
     <div className="studio-wave-legend"><span>{studioText('timings')}</span>
       <span>{studioText(analysis.rhythm_engine === 'librosa' ? 'relativeEnergy' : 'rms')}</span>
       {analysis.drops_seconds.length > 0 && <span>{studioText('impact')}</span>}</div>
@@ -298,47 +395,56 @@ export default function StudioMusicTimeline({ enabled, source, projectPath, sess
   </div>;
 }
 
-function StripShot({ cut, enabled, thumbnails, selected, playing, left, width, wideEnough, timeLabel, duration, lockedLabel, thumbnailUnavailable, onSelect }: {
-  cut: MontageCut; enabled: boolean; thumbnails: ReturnType<typeof createStudioThumbnailCache>;
+const StripShot = memo(function StripShot({ cut, enabled, thumbnails, observeShot, selected, playing, left, width, wideEnough, timeLabel, duration, lockedLabel, thumbnailUnavailable, onSelect }: {
+  cut: MontageCut; enabled: boolean; thumbnails: ReturnType<typeof createStudioThumbnailCache>; observeShot: ObserveShot;
   selected: boolean; playing: boolean; left: number; width: number;
   wideEnough: boolean;
-  timeLabel: string; duration: string; lockedLabel: string; thumbnailUnavailable: string; onSelect: () => void;
+  timeLabel: string; duration: string; lockedLabel: string; thumbnailUnavailable: string; onSelect: (target: StudioTarget) => void;
 }) {
   const button = useRef<HTMLButtonElement>(null);
+  const retried = useRef(false);
   const [thumbnail, setThumbnail] = useState<string>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     const node = button.current;
     if (!node || !enabled || thumbnail || failed || (!wideEnough && !selected && !playing)) return;
-    let stale = false;
-    const load = () => {
-      void thumbnails.get(cut.source, cut.sourceInUs / 1e6).then((path) => {
-        if (stale) return;
+    let active: AbortController | undefined;
+    const load = (priority: number | null) => {
+      if (priority === null) {
+        active?.abort();
+        active = undefined;
+        return;
+      }
+      if (active) {
+        thumbnails.prioritize(cut.source, cut.sourceInUs / 1e6, priority);
+        return;
+      }
+      const request = new AbortController();
+      active = request;
+      void thumbnails.get(cut.source, cut.sourceInUs / 1e6, request.signal, priority).then((path) => {
+        if (request.signal.aborted) return;
         if (path) setThumbnail(convertFileSrc(path));
         else setFailed(true);
       });
     };
-    if (selected) {
-      load();
-      return () => { stale = true; };
+    if (selected || playing) {
+      load(2);
+      return () => active?.abort();
     }
-    const observer = new IntersectionObserver(([entry]) => {
-      if (!entry?.isIntersecting) return;
-      observer.disconnect();
-      load();
-    });
-    observer.observe(node);
-    return () => { stale = true; observer.disconnect(); };
-  }, [cut.source, cut.sourceInUs, enabled, failed, thumbnail, thumbnails, selected, playing, wideEnough]);
+    const unobserve = observeShot(node, load);
+    return () => { active?.abort(); unobserve(); };
+  }, [cut.source, cut.sourceInUs, enabled, failed, thumbnail, thumbnails, observeShot, selected, playing, wideEnough]);
   const name = cut.source.split(/[\\/]/).pop() ?? cut.source;
   return <button type="button" ref={button} aria-pressed={selected} data-playing={playing || undefined}
     style={{ left: `${left}%`, width: `${width}%` }} title={`${name} · ${timeLabel}${cut.locked ? ` · ${lockedLabel}` : ''}`}
-    aria-label={`${name} · ${timeLabel}${cut.locked ? ` · ${lockedLabel}` : ''}`} onClick={onSelect}>
+    aria-label={`${name} · ${timeLabel}${cut.locked ? ` · ${lockedLabel}` : ''}`}
+    onClick={() => onSelect({ kind: 'cut', start: cut.startFrame })}>
     {thumbnail ? <img alt="" src={thumbnail} onError={() => {
       thumbnails.forget(cut.source, cut.sourceInUs / 1e6);
-      setFailed(true);
+      setFailed(retried.current);
+      retried.current = true;
       setThumbnail(undefined);
     }} /> : <span className="studio-strip-empty" title={failed ? thumbnailUnavailable : undefined} />}
     <span className="studio-strip-label">{cut.locked ? '🔒 ' : ''}{duration}</span>
   </button>;
-}
+});

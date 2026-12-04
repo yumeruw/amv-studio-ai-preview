@@ -9,6 +9,7 @@ import { createLocalizer } from './localization';
 import { allowVideoPreview, getAvailableVideoThumbnails } from './projectApi';
 import { queueTimelineThumbnailTask } from './timelineThumbnailQueue';
 import SourceExcerpt from './SourceExcerpt';
+import { studioTimestamp } from './studioMessages';
 
 function Excerpt({ excerpt, label, projectPath }: { excerpt: DraftExcerpt; label: string; projectPath: string }) {
   const { locale } = useLocale();
@@ -31,6 +32,8 @@ function Excerpt({ excerpt, label, projectPath }: { excerpt: DraftExcerpt; label
   }, [excerpt.source, excerpt.sourceIn, sourceDuration, projectPath]);
   return <section className="amv-agent-excerpt">
     <strong>{label}</strong>
+    <small title={excerpt.source}>{t('draftSource', { name: excerpt.source.split(/[\\/]/).pop() ?? excerpt.source,
+      time: studioTimestamp(excerpt.sourceIn, true) })}</small>
     {playing && authorized ? <SourceExcerpt source={authorized} start={excerpt.sourceIn} end={excerpt.sourceIn + sourceDuration} playbackRate={excerpt.playbackRate}
       error={t('draftPreviewUnavailable')} label={label} muted />
       : thumbnail ? <img src={convertFileSrc(thumbnail)} alt={label} /> : <small>{t(unavailable ? 'draftPreviewUnavailable' : 'draftThumbnailPending')}</small>}
@@ -42,8 +45,9 @@ const findings = { artifact: 'draftArtifact', excluded: 'draftExcluded', repetit
   subjectChange: 'draftSubjectChange', intensityJump: 'draftIntensityJump', visualJump: 'draftVisualJump',
   chronology: 'draftChronology', musicSync: 'draftMusicSync' } as const;
 
-export default function AgentDraftPreview({ changes, directionChanged, draftReview, projectPath }: {
+export default function AgentDraftPreview({ changes, directionChanged, draftReview, projectPath, locate }: {
   changes: DraftChange[]; directionChanged: boolean; draftReview?: AgentResult['draftReview']; projectPath: string;
+  locate: (change: DraftChange) => void;
 }) {
   const { locale } = useLocale();
   const { t, count, seconds } = useMemo(() => createLocalizer(locale, agentMessages), [locale]);
@@ -60,6 +64,7 @@ export default function AgentDraftPreview({ changes, directionChanged, draftRevi
           })}
         </select>
       </label>
+      {change?.before?.excerpt && <button type="button" onClick={() => locate(change)}>{t('locateShot')}</button>}
       <div className="amv-agent-draft-media" key={selected}>
         {change?.before?.excerpt && <Excerpt projectPath={projectPath} excerpt={change.before.excerpt} label={t('draftBefore')} />}
         {change?.after?.excerpt && <Excerpt projectPath={projectPath} excerpt={change.after.excerpt} label={t('draftAfter')} />}

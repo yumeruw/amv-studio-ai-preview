@@ -1,18 +1,17 @@
-use crate::external_process::{background_command, python_command};
+use crate::{external_process::python_command, pack_download};
 use std::{
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
     process::Command,
     sync::Mutex,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, SystemTime},
 };
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use tauri::ipc::Channel;
 
-use crate::ai_torch_runtime::{self as runtime, Backend, DEVICE_WORKER, discard_stdout, python};
+use crate::ai_torch_runtime::{self as runtime, Backend, DEVICE_WORKER, python};
 use crate::export_process::run;
 
 pub(crate) const DIMENSIONS: usize = 768;
@@ -130,26 +129,7 @@ pub(crate) fn verify(
     file: &ModelFile,
     check: &impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
-    let path = root.join(&file.name);
-    let metadata = fs::symlink_metadata(&path).map_err(|_| "Fichier du modèle absent.")?;
-    if !metadata.is_file() || metadata.len() != file.bytes {
-        return Err(format!("Taille de {} incorrecte.", file.name));
-    }
-    let mut reader = fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut hash = Sha256::new();
-    let mut buffer = vec![0; 1024 * 1024];
-    loop {
-        check()?;
-        let bytes = reader.read(&mut buffer).map_err(|e| e.to_string())?;
-        if bytes == 0 {
-            break;
-        }
-        hash.update(&buffer[..bytes]);
-    }
-    if format!("{:x}", hash.finalize()) != file.sha256 {
-        return Err(format!("Empreinte de {} incorrecte.", file.name));
-    }
-    Ok(())
+    pack_download::verify(&root.join(&file.name), file.bytes, &file.sha256, check)
 }
 
 fn verify_model(root: &Path, check: &impl Fn() -> Result<(), String>) -> Result<Stamps, String> {
@@ -196,94 +176,93 @@ pub(crate) fn install(
         return Err("Cette plateforme ne dispose pas du pack SigLIP 2.".into());
     }
     let destination = path(root);
-    if destination.exists() {
-        return Err("Un pack SigLIP 2 existe déjà. Désinstalle-le avant de le remplacer.".into());
+    let existing_model = destination.join("model");
+    stage(report, "verify");
+    if verify_model(&existing_model, check).is_ok()
+        && smoke_model(root, &destination, Backend::Cpu, &existing_model, check).is_ok()
+    {
+        return Ok(());
     }
+    check()?;
     let staged = Scratch::new(root)?;
     let model = model();
     let model_dir = staged.0.join("model");
     fs::create_dir(&model_dir).map_err(|e| e.to_string())?;
-    download_model(&model, &model_dir, check, report)?;
+    download_model(root, &model, &model_dir, &existing_model, check, report)?;
+    stage(report, "runtime");
+    let lock = staged.0.join("requirements.lock");
+    fs::write(&lock, LOCK).map_err(|e| e.to_string())?;
+    runtime::prepare(root, &staged.0, &lock, Backend::Cpu, check)?;
+    stage(report, "verify");
+    smoke_model(root, &staged.0, Backend::Cpu, &model_dir, check)?;
+    check()?;
+    crate::analysis_worker::SEMANTIC.retire();
+    crate::analysis_worker::CUTS.retire();
+    runtime::publish_environment(&staged, destination)?;
+    clear_downloads(root, &model);
+    Ok(())
+}
+
+pub(crate) fn stage(report: &Channel<Progress>, stage: &'static str) {
     let _ = report.send(Progress {
-        stage: "runtime",
+        stage,
         completed: 0,
         total: None,
         device: None,
     });
-    let lock = staged.0.join("requirements.lock");
-    fs::write(&lock, LOCK).map_err(|e| e.to_string())?;
-    runtime::prepare(root, &staged.0, &lock, Backend::Cpu, check)?;
-    let mut smoke = python_command(python(&staged.0));
-    smoke.args(["-I", "-B", "-c", "import torch; from transformers import Siglip2Model, Siglip2ImageProcessor; assert torch.__version__ == '2.8.0+cpu'"]);
-    run(
-        &mut smoke,
-        "Vérification du runtime SigLIP 2",
-        Some(Duration::from_secs(120)),
-        check,
-        discard_stdout,
-    )?;
-    check()?;
-    fs::rename(&staged.0, destination).map_err(|e| format!("Publication du pack impossible : {e}"))
 }
 
 pub(crate) fn download_model(
+    root: &Path,
     model: &Model,
     model_dir: &Path,
+    existing: &Path,
     check: &impl Fn() -> Result<(), String>,
     report: &Channel<Progress>,
 ) -> Result<(), String> {
     let total = model.files.iter().map(|file| file.bytes).sum();
     let mut downloaded = 0;
     for file in &model.files {
-        let url = format!(
-            "https://huggingface.co/{}/resolve/{}/{}",
-            model.repository, model.revision, file.name
-        );
         let target = model_dir.join(&file.name);
-        let mut command = background_command("curl");
-        command
-            .args([
-                "-q",
-                "--fail",
-                "--silent",
-                "--show-error",
-                "--location",
-                "--proto",
-                "=https",
-                "--proto-redir",
-                "=https",
-                "--max-filesize",
-            ])
-            .arg(file.bytes.to_string())
-            .arg("--output")
-            .arg(&target)
-            .arg(url);
-        let mut updated = Instant::now();
-        run(
-            &mut command,
-            "Téléchargement du modèle",
-            Some(Duration::from_secs(1800)),
-            || {
-                check()?;
-                if updated.elapsed() >= Duration::from_millis(250) {
-                    updated = Instant::now();
-                    let progress =
-                        fs::metadata(&target).map_or(0, |metadata| metadata.len().min(file.bytes));
+        if verify(existing, file, check).is_ok() {
+            pack_download::stage(&existing.join(&file.name), &target)?;
+        } else {
+            check()?;
+            let url = format!(
+                "https://huggingface.co/{}/resolve/{}/{}",
+                model.repository, model.revision, file.name
+            );
+            pack_download::fetch(
+                &root.join("pack-downloads"),
+                "curl",
+                &url,
+                &target,
+                (file.bytes, &file.sha256),
+                Duration::from_secs(1800),
+                check,
+                |stage, bytes| {
                     let _ = report.send(Progress {
-                        stage: "download",
-                        completed: downloaded + progress,
-                        total: Some(total),
+                        stage,
+                        completed: if stage == "download" {
+                            downloaded + bytes
+                        } else {
+                            0
+                        },
+                        total: (stage == "download").then_some(total),
                         device: None,
                     });
-                }
-                Ok(())
-            },
-            discard_stdout,
-        )?;
-        verify(model_dir, file, check)?;
+                },
+            )?;
+        }
         downloaded += file.bytes;
     }
     Ok(())
+}
+
+pub(crate) fn clear_downloads(root: &Path, model: &Model) {
+    for file in &model.files {
+        pack_download::forget(&root.join("pack-downloads"), &file.sha256);
+    }
 }
 
 pub(crate) fn uninstall(root: &Path) -> Result<(), String> {
@@ -291,6 +270,7 @@ pub(crate) fn uninstall(root: &Path) -> Result<(), String> {
     crate::analysis_worker::SEMANTIC.retire();
     crate::analysis_worker::CUTS.retire();
     *VERIFIED_MODEL.lock().map_err(|e| e.to_string())? = None;
+    clear_downloads(root, &model());
     match fs::remove_dir_all(path(root)) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -312,33 +292,51 @@ pub(crate) fn install_cuda(
         return Err("Installez d’abord le pack SigLIP 2 sur Windows ou Linux x86-64.".into());
     }
     let destination = runtime::cuda_path(root);
-    if destination.exists() {
-        return Err("Un runtime CUDA existe déjà. Retire-le avant de le remplacer.".into());
-    }
     let model_dir = path(root).join("model");
+    stage(&report, "verify");
     verify_model(&model_dir, check)?;
+    if python(&destination).is_file()
+        && smoke_model(root, &destination, Backend::Cuda, &model_dir, check).is_ok()
+    {
+        return Ok(());
+    }
+    check()?;
     let staged = Scratch::new(root)?;
     let lock = staged.0.join("requirements.lock");
     fs::write(&lock, CUDA_LOCK).map_err(|e| e.to_string())?;
-    let _ = report.send(Progress {
-        stage: "runtime",
-        completed: 0,
-        total: None,
-        device: None,
-    });
+    stage(&report, "runtime");
     runtime::prepare(root, &staged.0, &lock, Backend::Cuda, check)?;
+    stage(&report, "verify");
+    smoke_model(root, &staged.0, Backend::Cuda, &model_dir, check)?;
+    check()?;
+    crate::analysis_worker::SEMANTIC.retire();
+    crate::analysis_worker::TAGGER.retire();
+    crate::analysis_worker::CUTS.retire();
+    runtime::publish_environment(&staged, destination)
+}
+
+fn smoke_model(
+    root: &Path,
+    runtime_root: &Path,
+    backend: Backend,
+    model_dir: &Path,
+    check: &impl Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    if !python(runtime_root).is_file() {
+        return Err("runtimeMissing".into());
+    }
     let validation = Scratch::new(root)?;
     let mut command = inference_command(
-        &staged.0,
-        Backend::Cuda,
-        &model_dir,
+        runtime_root,
+        backend,
+        model_dir,
         &validation.0,
         "text",
         &"test",
     )?;
     run(
         &mut command,
-        "Validation de SigLIP 2 sur CUDA",
+        "Validation de SigLIP 2",
         Some(Duration::from_secs(120)),
         check,
         |mut pipe| {
@@ -350,10 +348,7 @@ pub(crate) fn install_cuda(
             }
             Ok(())
         },
-    )?;
-    check()?;
-    fs::rename(&staged.0, destination)
-        .map_err(|e| format!("Publication du runtime CUDA impossible : {e}"))
+    )
 }
 
 pub(crate) fn uninstall_cuda(root: &Path) -> Result<(), String> {
@@ -421,7 +416,7 @@ pub(crate) fn infer(
     crate::analysis_worker::SEMANTIC.request(
         key,
         || {
-            let worker = Scratch::new(root)?;
+            let worker = Scratch::new(scratch.parent().unwrap_or(scratch))?;
             for (name, contents) in [
                 ("worker.py", WORKER),
                 ("torch_device.py", DEVICE_WORKER),
