@@ -1,4 +1,5 @@
 use crate::external_process::{media_command, media_program, python_command};
+use std::collections::BTreeSet;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -108,7 +109,7 @@ impl SourceStamp {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct IndexHeader {
     source: PathBuf,
     stamp: SourceStamp,
@@ -119,6 +120,8 @@ struct IndexHeader {
     count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     visual_revision: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    identity: Option<(u64, u64)>,
 }
 
 #[derive(Serialize)]
@@ -131,6 +134,8 @@ pub(crate) struct IndexedSource {
     wd_count: usize,
     visual_ready: bool,
     status: &'static str,
+    authorized: bool,
+    retired: bool,
 }
 
 fn library_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -172,6 +177,50 @@ fn index_files(dir: &Path) -> io::Result<Vec<(PathBuf, u64)>> {
     Ok(files)
 }
 
+fn pending_cut_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let id = name
+                .to_str()?
+                .strip_prefix(".scene-index-")?
+                .strip_suffix(".tmp")?;
+            uuid::Uuid::parse_str(id).ok()?;
+            let path = entry.path();
+            crate::owned_storage::file_size(&path)?;
+            Some(path)
+        })
+}
+
+fn recover_pending_cuts(dir: &Path) {
+    for pending in pending_cut_files(dir) {
+        let Ok(file) = std::fs::File::open(&pending) else {
+            continue;
+        };
+        let mut reader = BufReader::new(file);
+        let Some(header) = read_index_header(&mut reader) else {
+            continue;
+        };
+        if std::fs::symlink_metadata(index_path(dir, &header.source)).is_ok()
+            || header.revision != INDEX_REVISION
+        {
+            continue;
+        }
+        if !crate::canonical_local_media_path(&header.source)
+            .and_then(|path| SourceStamp::read(&path))
+            .is_ok_and(|stamp| stamp == header.stamp)
+        {
+            continue;
+        }
+        if let Some(scenes) = read_index_scenes(reader, &header) {
+            let _ = write_index(dir, &header, &scenes);
+        }
+    }
+}
+
 fn read_index_header(reader: &mut impl BufRead) -> Option<IndexHeader> {
     let mut line = String::new();
     reader.take(64 * 1024).read_line(&mut line).ok()?;
@@ -200,6 +249,11 @@ fn read_index(
     {
         return None;
     }
+    let scenes = read_index_scenes(reader, &header)?;
+    Some((header, scenes))
+}
+
+fn read_index_scenes(reader: impl Read, header: &IndexHeader) -> Option<Vec<SceneRange>> {
     let mut scenes = read_scenes_json(reader)?;
     if header.visual_revision != Some(visual_analysis::REVISION) {
         for scene in &mut scenes {
@@ -210,7 +264,7 @@ fn read_index(
             metrics.discard_unverified_grayscale_palette();
         }
     }
-    (scenes.len() == header.count).then_some((header, scenes))
+    (scenes.len() == header.count).then_some(scenes)
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -238,18 +292,40 @@ pub(crate) struct SemanticLayout {
     pub(crate) source: PathBuf,
     pub(crate) signature: String,
     pub(crate) scenes: Vec<SemanticScene>,
+    pub(crate) prefer_nvdec: bool,
 }
 
 fn semantic_layout(file: &Path, source: Option<&Path>) -> Option<SemanticLayout> {
-    let header = read_index_header(&mut BufReader::new(std::fs::File::open(file).ok()?))?;
+    let mut reader = BufReader::new(std::fs::File::open(file).ok()?);
+    let header = read_index_header(&mut reader)?;
     if source.is_some_and(|path| path != header.source)
         || index_path(file.parent()?, &header.source) != file
     {
         return None;
     }
-    let stamp = SourceStamp::read(&header.source).ok()?;
-    let (_, scenes) = read_index(file, &header.source, stamp, header.threshold)?;
-    build_layout(header.source, stamp, header.threshold, &scenes)
+    let local = crate::canonical_local_media_path(&header.source).ok()?;
+    let stamp = SourceStamp::read(&local).ok()?;
+    if header
+        .identity
+        .is_some_and(|identity| crate::media_server::file_identity(&local) != Some(identity))
+    {
+        return None;
+    }
+    let scenes = read_index_scenes(reader, &header)?;
+    semantic_layout_from_scenes(&header, stamp, &scenes)
+}
+
+fn semantic_layout_from_scenes(
+    header: &IndexHeader,
+    stamp: SourceStamp,
+    scenes: &[SceneRange],
+) -> Option<SemanticLayout> {
+    if header.stamp != stamp || header.revision != INDEX_REVISION {
+        return None;
+    }
+    let mut layout = build_layout(header.source.clone(), stamp, header.threshold, scenes)?;
+    layout.prefer_nvdec = header.engine.nvdec();
+    Some(layout)
 }
 
 fn build_layout(
@@ -277,6 +353,7 @@ fn build_layout(
         source,
         signature: format!("{:x}", hash.finalize()),
         scenes,
+        prefer_nvdec: false,
     })
 }
 
@@ -292,12 +369,16 @@ pub(crate) fn semantic_source(
 
 pub(crate) fn semantic_sources(
     app: &tauri::AppHandle,
+    session_id: String,
 ) -> Result<impl Iterator<Item = SemanticLayout>, String> {
     let dir = library_dir(app)?;
     let files = index_files(&dir).map_err(|e| e.to_string())?;
-    Ok(files
-        .into_iter()
-        .filter_map(|(file, _)| semantic_layout(&file, None)))
+    let app = app.clone();
+    Ok(files.into_iter().filter_map(move |(file, _)| {
+        let header = read_index_header(&mut BufReader::new(std::fs::File::open(&file).ok()?))?;
+        crate::require_media_reference(&app, &session_id, header.source.to_str()?).ok()?;
+        semantic_layout(&file, Some(&header.source))
+    }))
 }
 
 fn write_index(dir: &Path, header: &IndexHeader, scenes: &[SceneRange]) -> Result<(), String> {
@@ -339,9 +420,19 @@ fn write_index(dir: &Path, header: &IndexHeader, scenes: &[SceneRange]) -> Resul
 #[tauri::command]
 pub(crate) async fn list_indexed_sources(
     app: tauri::AppHandle,
+    session_id: String,
+    global: Option<bool>,
 ) -> Result<Vec<IndexedSource>, String> {
     let dir = library_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
+        crate::media_project_path(&app, &session_id)?;
+        let global = global.unwrap_or(false);
+        if global {
+            let mutation = app.state::<crate::semantic_search::LibraryMutation>();
+            let _guard = mutation.0.lock().map_err(|e| e.to_string())?;
+            recover_pending_cuts(&dir);
+        }
+        let retired = retired_sources(&dir)?;
         let root = crate::test_paths::dir(&app, "local-data")?;
         let tags = crate::wd_tagger::selected(&root);
         let tags_dir = root.join("semantic-index");
@@ -349,32 +440,46 @@ pub(crate) async fn list_indexed_sources(
             .map_err(|e| e.to_string())?
             .into_iter()
             .filter_map(|(file, _)| {
-                let header =
-                    read_index_header(&mut BufReader::new(std::fs::File::open(&file).ok()?))?;
+                let mut reader = BufReader::new(std::fs::File::open(&file).ok()?);
+                let header = read_index_header(&mut reader)?;
                 if index_path(&dir, &header.source) != file {
                     return None;
                 }
-                let status = match SourceStamp::read(&header.source) {
-                    Ok(stamp) if stamp == header.stamp && header.revision == INDEX_REVISION => {
-                        "ready"
-                    }
+                let authorized =
+                    crate::require_media_reference(&app, &session_id, header.source.to_str()?)
+                        .is_ok();
+                if !global && !authorized {
+                    return None;
+                }
+                let stamp = crate::canonical_local_media_path(&header.source)
+                    .and_then(|path| SourceStamp::read(&path));
+                let layout = stamp
+                    .as_ref()
+                    .ok()
+                    .filter(|&&stamp| stamp == header.stamp && header.revision == INDEX_REVISION)
+                    .and_then(|&stamp| {
+                        read_index_scenes(reader, &header)
+                            .and_then(|scenes| semantic_layout_from_scenes(&header, stamp, &scenes))
+                    });
+                let status = match stamp {
+                    Ok(_) if layout.is_some() => "ready",
                     Ok(_) => "stale",
                     Err(_) => "missing",
                 };
                 Some(IndexedSource {
-                    semantic_count: crate::semantic_search::embedding_count(&app, &header.source),
+                    semantic_count: layout.as_ref().map_or(0, |layout| {
+                        crate::semantic_search::embedding_count_for_layout(&tags_dir, layout)
+                    }),
                     wd_count: tags
-                        .filter(|variant| {
-                            status == "ready"
-                                && crate::wd_tagger::has_index(&tags_dir, &header.source, *variant)
-                        })
-                        .and_then(|variant| {
-                            semantic_layout(&file, Some(&header.source))
-                                .map(|layout| crate::wd_tagger::count(&tags_dir, &layout, variant))
+                        .zip(layout.as_ref())
+                        .map(|(variant, layout)| {
+                            crate::wd_tagger::count(&tags_dir, layout, variant)
                         })
                         .unwrap_or(0),
                     visual_ready: status == "ready"
                         && header.visual_revision == Some(visual_analysis::REVISION),
+                    retired: retired.contains(&header.source),
+                    authorized,
                     source: header.source,
                     threshold: header.threshold,
                     engine: header.engine,
@@ -390,6 +495,235 @@ pub(crate) async fn list_indexed_sources(
     .map_err(|e| e.to_string())?
 }
 
+const RETIRED_FILE: &str = "retired-sources.json";
+
+fn retired_sources(dir: &Path) -> Result<BTreeSet<PathBuf>, String> {
+    let path = dir.join(RETIRED_FILE);
+    match std::fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+        Ok(metadata) if metadata.is_file() => {
+            let bytes =
+                crate::read_limited_file(&path, 8 * 1024 * 1024).map_err(|e| e.to_string())?;
+            serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+        }
+        _ => Err("Bibliothèque des sources retirées indisponible.".into()),
+    }
+}
+
+fn write_retired_sources(dir: &Path, sources: &BTreeSet<PathBuf>) -> Result<(), String> {
+    let bytes = serde_json::to_vec(sources).map_err(|e| e.to_string())?;
+    if bytes.len() > 8 * 1024 * 1024 {
+        return Err("La liste des sources retirées est pleine.".into());
+    }
+    crate::write_atomic_bytes(&dir.join(RETIRED_FILE), &bytes)
+}
+
+fn registered_header(dir: &Path, source: &Path) -> Option<IndexHeader> {
+    let path = index_path(dir, source);
+    crate::owned_storage::file_size(&path)?;
+    let header = read_index_header(&mut BufReader::new(std::fs::File::open(path).ok()?))?;
+    (header.source == source).then_some(header)
+}
+
+fn source_selection(sources: Vec<String>) -> Result<BTreeSet<PathBuf>, String> {
+    if sources.is_empty() || sources.len() > MAX_LIBRARY_SOURCES {
+        return Err("Sélection de sources invalide.".into());
+    }
+    Ok(sources.into_iter().map(PathBuf::from).collect())
+}
+
+#[tauri::command]
+pub(crate) async fn set_derush_retired(
+    app: tauri::AppHandle,
+    sources: Vec<String>,
+    retired: bool,
+) -> Result<(), String> {
+    let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
+    let sources = source_selection(sources)?;
+    let dir = library_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mutation = app.state::<crate::semantic_search::LibraryMutation>();
+        let _guard = mutation.0.lock().map_err(|e| e.to_string())?;
+        let mut saved = retired_sources(&dir)?;
+        for source in sources {
+            if retired {
+                if registered_header(&dir, &source).is_some() {
+                    saved.insert(source);
+                }
+            } else {
+                saved.remove(&source);
+            }
+        }
+        write_retired_sources(&dir, &saved)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn authorize_derush_sources(
+    window: tauri::WebviewWindow,
+    session_id: String,
+    sources: Vec<String>,
+    locale: String,
+) -> Result<bool, String> {
+    let sources = source_selection(sources)?;
+    let app = window.app_handle().clone();
+    let dir = library_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::media_project_path(&app, &session_id)?;
+        let validate = |source: &Path| {
+            if registered_header(&dir, source).is_none()
+                || crate::canonical_video_preview_path(source)? != source
+            {
+                return Err("mediaPreviewDenied".into());
+            }
+            crate::check_original_media_path(&app, source)
+        };
+        let mut pending = Vec::new();
+        for source in sources {
+            if source
+                .to_str()
+                .is_some_and(|path| crate::require_media_reference(&app, &session_id, path).is_ok())
+            {
+                continue;
+            }
+            validate(&source)?;
+            pending.push(source);
+        }
+        if pending.is_empty() {
+            return Ok(true);
+        }
+        if !crate::derush_consent::confirm(&window, locale == "fr", &pending)? {
+            return Ok(false);
+        }
+        for source in &pending {
+            validate(source)?;
+        }
+        app.state::<crate::ProjectSessions>()
+            .sessions
+            .lock()
+            .map_err(|error| error.to_string())?
+            .get_mut(&session_id)
+            .ok_or("mediaPreviewDenied")?
+            .media_paths
+            .extend(pending);
+        Ok(true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn model_index_paths(dir: &Path, source: &Path) -> Vec<PathBuf> {
+    std::iter::once(crate::semantic_search::source_cache_path(dir, source))
+        .chain(
+            crate::wd_tagger::Variant::ALL
+                .into_iter()
+                .map(|variant| crate::wd_tagger::index_path(dir, source, variant)),
+        )
+        .collect()
+}
+
+fn reuse_moved_index(
+    scene_dir: &Path,
+    semantic_dir: &Path,
+    source: &Path,
+    replacement: &Path,
+) -> Result<(), String> {
+    let mut header = registered_header(scene_dir, source).ok_or("derushIndexMissing")?;
+    let new_file = index_path(scene_dir, replacement);
+    if std::fs::symlink_metadata(&new_file).is_ok() {
+        return Err("derushDestinationIndexed".into());
+    }
+    let stamp = SourceStamp::read(replacement).map_err(|e| e.to_string())?;
+    let identity = crate::media_server::file_identity(replacement);
+    if identity.is_none() || stamp != header.stamp || identity != header.identity {
+        return Err("derushIdentityMismatch".into());
+    }
+    let (_, scenes) = read_index(
+        &index_path(scene_dir, source),
+        source,
+        stamp,
+        header.threshold,
+    )
+    .ok_or("derushIndexMissing")?;
+    let mut retired = retired_sources(scene_dir)?;
+    // Both names point at a cache that is always replaced atomically. Keep the
+    // original files so a move back to the original location can still reuse them.
+    for (old, new) in model_index_paths(semantic_dir, source)
+        .into_iter()
+        .zip(model_index_paths(semantic_dir, replacement))
+    {
+        if crate::owned_storage::directory_is_owned(semantic_dir)
+            && crate::owned_storage::file_size(&old).is_some()
+        {
+            match std::fs::hard_link(&old, &new) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    if crate::owned_storage::file_size(&new).is_none() {
+                        return Err("derushDestinationIndexed".into());
+                    }
+                    let old_id = std::fs::canonicalize(&old)
+                        .ok()
+                        .and_then(|path| crate::media_server::file_identity(&path));
+                    let new_id = std::fs::canonicalize(&new)
+                        .ok()
+                        .and_then(|path| crate::media_server::file_identity(&path));
+                    if old_id.is_none() || old_id != new_id {
+                        return Err("derushDestinationIndexed".into());
+                    }
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+    }
+    header.source = replacement.to_path_buf();
+    write_index(scene_dir, &header, &scenes)?;
+    retired.insert(source.to_path_buf());
+    retired.remove(replacement);
+    write_retired_sources(scene_dir, &retired)
+}
+
+#[tauri::command]
+pub(crate) async fn relink_derush_source(
+    app: tauri::AppHandle,
+    session_id: String,
+    source: String,
+    replacement: String,
+) -> Result<(), String> {
+    let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
+    let dir = library_dir(&app)?;
+    let semantic = crate::test_paths::dir(&app, "local-data")?.join("semantic-index");
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::require_media_reference(&app, &session_id, &replacement)?;
+        let replacement = crate::canonical_video_preview_path(Path::new(&replacement))?;
+        let mutation = app.state::<crate::semantic_search::LibraryMutation>();
+        let _guard = mutation.0.lock().map_err(|e| e.to_string())?;
+        require_idle_library(&app)?;
+        reuse_moved_index(&dir, &semantic, Path::new(&source), &replacement)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn require_idle_library(app: &tauri::AppHandle) -> Result<(), String> {
+    if app
+        .state::<ShotJobs>()
+        .0
+        .lock()
+        .map_err(|e| e.to_string())?
+        .is_some()
+        || app
+            .state::<crate::semantic_search::SemanticJobs>()
+            .is_active()?
+    {
+        return Err(
+            "Attendez la fin de l’analyse ou annulez-la pour modifier la bibliothèque.".into(),
+        );
+    }
+    Ok(())
+}
+
 #[derive(Serialize)]
 pub(crate) struct RemovalResult {
     removed: usize,
@@ -397,70 +731,155 @@ pub(crate) struct RemovalResult {
     removed_sources: Vec<PathBuf>,
 }
 
-fn remove_library_entry(
+fn legacy_cut_cache(cache: &Path, source: &Path, stamp: SourceStamp, threshold: u8) -> PathBuf {
+    let mut hash = Sha256::new();
+    hash.update(b"scdet-v2");
+    hash.update(source.as_os_str().as_encoded_bytes());
+    hash.update(stamp.size.to_le_bytes());
+    hash.update(format!("{:?}", stamp.modified).as_bytes());
+    hash.update([threshold]);
+    cache
+        .join("shot-analysis")
+        .join(format!("{:x}.json", hash.finalize()))
+}
+
+fn analysis_files(
     scene_dir: &Path,
     semantic_dir: &Path,
-    source: &Path,
-) -> Result<bool, String> {
-    let file = index_path(scene_dir, source);
-    let exists = std::fs::File::open(&file)
-        .ok()
-        .and_then(|file| read_index_header(&mut BufReader::new(file)))
-        .is_some_and(|header| {
-            header.source == source && index_path(scene_dir, &header.source) == file
-        });
-    if !exists {
-        return Ok(false);
+    cache: &Path,
+    sources: &BTreeSet<PathBuf>,
+) -> Vec<(PathBuf, Vec<(PathBuf, SourceStamp)>)> {
+    let thumbnail_dir = cache.join("media-thumbnails");
+    if !crate::owned_storage::directory_is_owned(scene_dir) {
+        return Vec::new();
     }
-    crate::semantic_search::remove_source_index(semantic_dir, source)?;
-    crate::wd_tagger::remove(semantic_dir, source)?;
-    std::fs::remove_file(file)
-        .map_err(|error| format!("Impossible de retirer l’analyse associée : {error}"))?;
-    Ok(true)
+    let models_owned = crate::owned_storage::directory_is_owned(semantic_dir);
+    let thumbnails_owned = crate::owned_storage::directory_is_owned(&thumbnail_dir);
+    let shot_cache_owned = crate::owned_storage::directory_is_owned(&cache.join("shot-analysis"));
+    let restored_files: Vec<_> = pending_cut_files(scene_dir)
+        .filter_map(|file| {
+            let header = read_index_header(&mut BufReader::new(std::fs::File::open(&file).ok()?))?;
+            Some((header.source, file))
+        })
+        .collect();
+    let mut thumbnails = std::collections::HashMap::<String, Vec<PathBuf>>::new();
+    if thumbnails_owned && let Ok(entries) = std::fs::read_dir(&thumbnail_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if let Some((prefix, time)) = name
+                .to_str()
+                .and_then(|name| name.strip_suffix(".bmp"))
+                .and_then(|name| name.rsplit_once('-'))
+                && time.parse::<u64>().is_ok()
+            {
+                thumbnails
+                    .entry(prefix.to_owned())
+                    .or_default()
+                    .push(entry.path());
+            }
+        }
+    }
+    sources
+        .iter()
+        .filter_map(|source| {
+            let header = registered_header(scene_dir, source)?;
+            let modified = header
+                .stamp
+                .modified
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .ok()?
+                .as_nanos();
+            let thumbnail =
+                crate::video_thumbnail_cache_key_at(source, header.stamp.size, modified, 0.0);
+            let mut files = if models_owned {
+                model_index_paths(semantic_dir, source)
+            } else {
+                Vec::new()
+            };
+            if shot_cache_owned {
+                files.push(legacy_cut_cache(
+                    cache,
+                    &header.source,
+                    header.stamp,
+                    header.threshold,
+                ));
+            }
+            if let Some(paths) = thumbnail
+                .strip_suffix("-0.bmp")
+                .and_then(|key| thumbnails.remove(key))
+            {
+                files.extend(paths);
+            }
+            files.extend(
+                restored_files
+                    .iter()
+                    .filter(|(candidate, _)| candidate == source)
+                    .map(|(_, file)| file.clone()),
+            );
+            files.push(index_path(scene_dir, source));
+            files.sort_unstable_by(|a, b| {
+                (a.extension().is_some_and(|ext| ext == "amvindex"), a)
+                    .cmp(&(b.extension().is_some_and(|ext| ext == "amvindex"), b))
+            });
+            let files = files
+                .into_iter()
+                .filter_map(|file| {
+                    crate::owned_storage::file_size(&file)?;
+                    let stamp = SourceStamp::read(&file).ok()?;
+                    Some((file, stamp))
+                })
+                .collect();
+            Some((source.clone(), files))
+        })
+        .collect()
 }
 
 #[tauri::command]
 pub(crate) async fn remove_indexed_sources(
     app: tauri::AppHandle,
     sources: Vec<String>,
+    locale: String,
 ) -> Result<RemovalResult, String> {
-    if sources.is_empty() || sources.len() > MAX_LIBRARY_SOURCES {
-        return Err("Sélection de sources invalide.".into());
-    }
+    let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
+    let sources = source_selection(sources)?;
     let scene_dir = library_dir(&app)?;
     let semantic_dir = crate::test_paths::dir(&app, "local-data")?.join("semantic-index");
+    let cache = crate::test_paths::dir(&app, "cache")?;
     tauri::async_runtime::spawn_blocking(move || {
         let mutation = app.state::<crate::semantic_search::LibraryMutation>();
+        let planned = {
+            let _guard = mutation.0.lock().map_err(|e| e.to_string())?;
+            require_idle_library(&app)?;
+            analysis_files(&scene_dir, &semantic_dir, &cache, &sources)
+        };
+        let skipped = sources.len() - planned.len();
+        let bytes = planned.iter().flat_map(|(_, files)| files).fold(0u64, |sum, (_, stamp)| sum.saturating_add(stamp.size));
+        let french = locale == "fr";
+        let description = if french {
+            format!("Mettre à la corbeille les analyses de {} vidéo(s) et les miniatures associées ? Les références des projets et les médias d’origine sont conservés.", planned.len())
+        } else {
+            format!("Move the analyses and thumbnails for {} video(s) to the trash? Project references and original media are kept.", planned.len())
+        };
+        if planned.is_empty() || !crate::owned_storage::confirm_trash(&app, &description, bytes, french) {
+            return Ok(RemovalResult { removed: 0, skipped, removed_sources: Vec::new() });
+        }
         let _guard = mutation.0.lock().map_err(|e| e.to_string())?;
-        if app
-            .state::<ShotJobs>()
-            .0
-            .lock()
-            .map_err(|e| e.to_string())?
-            .is_some()
-            || app
-                .state::<crate::semantic_search::SemanticJobs>()
-                .is_active()?
-        {
-            return Err(
-                "Attendez la fin de l’analyse ou annulez-la avant de retirer des sources.".into(),
-            );
+        require_idle_library(&app)?;
+        if analysis_files(&scene_dir, &semantic_dir, &cache, &sources) != planned {
+            return Err("storagePlanChanged".into());
         }
-        let mut removed = 0;
-        let mut skipped = 0;
         let mut removed_sources = Vec::new();
-        for value in sources {
-            let source = PathBuf::from(value);
-            match remove_library_entry(&scene_dir, &semantic_dir, &source)? {
-                true => {
-                    removed += 1;
-                    removed_sources.push(source);
-                }
-                false => skipped += 1,
+        let mut retired = retired_sources(&scene_dir)?;
+        for (source, files) in planned {
+            for (file, _) in files {
+                crate::owned_storage::trash(&file)?;
             }
+            retired.remove(&source);
+            removed_sources.push(source);
         }
+        write_retired_sources(&scene_dir, &retired)?;
         Ok(RemovalResult {
-            removed,
+            removed: removed_sources.len(),
             skipped,
             removed_sources,
         })
@@ -513,6 +932,7 @@ pub(crate) async fn analyze_video_shots(
     narrative: Option<bool>,
     on_progress: Channel<ShotProgress>,
 ) -> Result<ShotAnalysis, String> {
+    let _work = crate::app_updates::AppUpdates::begin_work(window.app_handle())?;
     let threshold = threshold.unwrap_or(10);
     if !(1..=100).contains(&threshold) {
         return Err("Le seuil doit être compris entre 1 et 100.".into());
@@ -556,12 +976,14 @@ pub(crate) async fn analyze_video_shots(
             Ok(())
         };
         check()?;
+        crate::require_media_reference(&app, &session_id, &source)?;
         let path = crate::canonical_video_preview_path(Path::new(&source))?;
-        if !app.asset_protocol_scope().is_allowed(&path) {
+        if !crate::media_is_authorized(&app, &path, &session_id) {
             return Err("La vidéo n’est pas autorisée pour l’aperçu.".into());
         }
         let stamp = || SourceStamp::read(&path);
         let before = stamp().map_err(|e| e.to_string())?;
+        let identity = crate::media_server::file_identity(&path);
         let requested_engine = engine.unwrap_or_default();
         let channel = on_progress.clone();
         let force = force.unwrap_or(false);
@@ -573,18 +995,15 @@ pub(crate) async fn analyze_video_shots(
         }
         let cache = (!force && requested_engine == ShotEngine::FfmpegScdet).then(|| {
             let dir = crate::test_paths::dir(&app, "cache").ok()?;
-            let mut hash = Sha256::new();
-            hash.update(b"scdet-v2");
-            hash.update(path.as_os_str().as_encoded_bytes());
-            hash.update(before.size.to_le_bytes());
-            hash.update(format!("{:?}", before.modified).as_bytes());
-            hash.update([threshold]);
-            Some(dir.join("shot-analysis").join(format!("{:x}.json", hash.finalize())))
+            Some(legacy_cut_cache(&dir, &path, before, threshold))
         }).flatten();
         let library = library_dir(&app)?;
         let cache_started = Instant::now();
         let stored = (!force).then(|| read_index(&index_path(&library, &path), &path, before, threshold)).flatten()
-            .filter(|(header, _)| library_only || existing_cuts || header.engine == requested_engine);
+            .filter(|(header, _)| (header.identity.is_none() || header.identity == identity)
+                && (library_only || existing_cuts || header.engine == requested_engine));
+        let save_identity = !library_only && identity.is_some()
+            && stored.as_ref().is_some_and(|(header, _)| header.identity.is_none());
         crate::analysis_worker::profile("Dérushage · lecture du cache des plans", cache_started);
         if (library_only || existing_cuts) && stored.is_none() {
             return Err(
@@ -617,7 +1036,8 @@ pub(crate) async fn analyze_video_shots(
             let mutation = app.state::<crate::semantic_search::LibraryMutation>();
             let _guard = mutation.0.lock().map_err(|e| e.to_string())?;
             check()?;
-            if stamp().map_err(|e| e.to_string())? != before {
+            if stamp().map_err(|e| e.to_string())? != before
+                || crate::media_server::file_identity(&path) != identity {
                 return Err("La vidéo a changé pendant l’analyse.".into());
             }
             let started = Instant::now();
@@ -631,6 +1051,7 @@ pub(crate) async fn analyze_video_shots(
                     engine,
                     count: scenes.len(),
                     visual_revision,
+                    identity,
                 },
                 scenes,
             );
@@ -675,7 +1096,7 @@ pub(crate) async fn analyze_video_shots(
             return Err("La vidéo a changé pendant l’analyse.".into());
         }
         check()?;
-        if !durable || enriched {
+        if !durable || enriched || save_identity {
             publish(&scenes, visual_revision)?;
         }
         if let Some(last) = scenes.last() {
@@ -751,6 +1172,7 @@ fn read_scenes_json(file: impl Read) -> Option<Vec<SceneRange>> {
 pub(crate) async fn pick_shot_folder(
     window: tauri::WebviewWindow,
     title: String,
+    session_id: String,
 ) -> Result<Vec<String>, String> {
     use tauri_plugin_dialog::DialogExt;
     tauri::async_runtime::spawn_blocking(move || {
@@ -758,6 +1180,7 @@ pub(crate) async fn pick_shot_folder(
             return Ok(Vec::new());
         };
         let folder = folder.into_path().map_err(|e| e.to_string())?;
+        let folder = crate::canonical_local_media_path(&folder).map_err(|e| e.to_string())?;
         let mut paths = Vec::new();
         for entry in std::fs::read_dir(folder).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
@@ -772,6 +1195,7 @@ pub(crate) async fn pick_shot_folder(
                     return Err("Ce dossier contient plus de 500 vidéos. Sélectionnez des fichiers ou un dossier plus petit.".into());
                 }
                 if let Ok(path) = path.into_os_string().into_string() {
+                    crate::add_approved_media_path(window.app_handle(), &session_id, Path::new(&path))?;
                     paths.push(path);
                 }
             }
@@ -1365,6 +1789,7 @@ mod tests {
                     engine: ShotEngine::FfmpegScdet,
                     count: scenes.len(),
                     visual_revision: None,
+                    identity: None,
                 },
                 &scenes,
             )
@@ -1383,7 +1808,7 @@ mod tests {
     }
 
     #[test]
-    fn removing_a_library_entry_deletes_only_derived_indexes() {
+    fn trash_plan_only_contains_owned_derivatives() {
         let root =
             std::env::temp_dir().join(format!("amv-library-remove-{}", uuid::Uuid::new_v4()));
         let scene_dir = root.join("scenes");
@@ -1400,6 +1825,7 @@ mod tests {
             engine: ShotEngine::FfmpegScdet,
             count: 1,
             visual_revision: Some(visual_analysis::REVISION),
+            identity: None,
         };
         write_index(
             &scene_dir,
@@ -1417,12 +1843,121 @@ mod tests {
         let semantic_path = semantic_dir.join(format!("{semantic_key:x}.amvsemantic"));
         std::fs::write(&semantic_path, b"derived embedding").unwrap();
 
-        assert!(remove_library_entry(&scene_dir, &semantic_dir, &source).unwrap());
-        assert!(!index_path(&scene_dir, &source).exists());
-        assert!(!semantic_path.exists());
+        let unrelated = semantic_dir.join("personal.txt");
+        std::fs::write(&unrelated, b"unrelated").unwrap();
+        let requested = BTreeSet::from([source.clone(), unrelated]);
+        let plan = analysis_files(&scene_dir, &semantic_dir, &root.join("cache"), &requested);
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].0, source);
+        assert_eq!(
+            plan[0]
+                .1
+                .iter()
+                .map(|(path, _)| path.clone())
+                .collect::<Vec<_>>(),
+            [semantic_path, index_path(&scene_dir, &source)]
+        );
         assert_eq!(std::fs::read(&source).unwrap(), b"original media bytes");
-        assert!(!remove_library_entry(&scene_dir, &semantic_dir, &source).unwrap());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn retired_and_interrupted_indexes_survive_catalogue_reopen() {
+        let scratch = crate::semantic_model::Scratch::new(&std::env::temp_dir()).unwrap();
+        let directory = scratch.0.join("catalogue");
+        let source = scratch.0.join("episode.mkv");
+        std::fs::write(&source, b"video").unwrap();
+        let source = crate::canonical_local_media_path(&source).unwrap();
+        let header = IndexHeader {
+            source: source.clone(),
+            stamp: SourceStamp::read(&source).unwrap(),
+            revision: INDEX_REVISION,
+            threshold: 40,
+            engine: ShotEngine::FfmpegScdet,
+            count: 1,
+            visual_revision: None,
+            identity: None,
+        };
+        let scene = SceneRange {
+            start_us: 0,
+            end_us: 1_000_000,
+            visual_change: None,
+            visual: None,
+        };
+        write_index(&directory, &header, &[scene]).unwrap();
+        let index = index_path(&directory, &source);
+        let pending = directory.join(format!(".scene-index-{}.tmp", uuid::Uuid::new_v4()));
+        std::fs::rename(&index, &pending).unwrap();
+        recover_pending_cuts(&directory);
+        assert!(index.is_file());
+        assert!(
+            pending.is_file(),
+            "The original interrupted write stays available"
+        );
+        write_retired_sources(&directory, &BTreeSet::from([source.clone()])).unwrap();
+        assert!(retired_sources(&directory).unwrap().contains(&source));
+        assert!(semantic_layout(&index, Some(&source)).is_some());
+        write_retired_sources(&directory, &BTreeSet::new()).unwrap();
+        assert!(retired_sources(&directory).unwrap().is_empty());
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn relocating_the_same_file_preserves_model_keys_without_accepting_a_copy() {
+        let scratch = crate::semantic_model::Scratch::new(&std::env::temp_dir()).unwrap();
+        let directory = scratch.0.join("catalogue");
+        let models = scratch.0.join("models");
+        std::fs::create_dir(&models).unwrap();
+        let origin = scratch.0.join("episode.mkv");
+        std::fs::write(&origin, b"video").unwrap();
+        let origin = crate::canonical_local_media_path(&origin).unwrap();
+        let identity = crate::media_server::file_identity(&origin);
+        assert!(identity.is_some());
+        let header = IndexHeader {
+            source: origin.clone(),
+            stamp: SourceStamp::read(&origin).unwrap(),
+            revision: INDEX_REVISION,
+            threshold: 40,
+            engine: ShotEngine::FfmpegScdet,
+            count: 1,
+            visual_revision: None,
+            identity,
+        };
+        let scene = SceneRange {
+            start_us: 0,
+            end_us: 1_000_000,
+            visual_change: Some(0.5),
+            visual: None,
+        };
+        write_index(&directory, &header, &[scene]).unwrap();
+        let signature = semantic_layout(&index_path(&directory, &origin), Some(&origin))
+            .unwrap()
+            .signature;
+        let copy = scratch.0.join("copy.mkv");
+        std::fs::copy(&origin, &copy).unwrap();
+        let copy = crate::canonical_local_media_path(&copy).unwrap();
+        assert_eq!(
+            reuse_moved_index(&directory, &models, &origin, &copy).unwrap_err(),
+            "derushIdentityMismatch"
+        );
+        for path in model_index_paths(&models, &origin) {
+            std::fs::write(path, b"cached model result").unwrap();
+        }
+        let moved = scratch.0.join("renamed.mkv");
+        std::fs::rename(&origin, &moved).unwrap();
+        let moved = crate::canonical_local_media_path(&moved).unwrap();
+        reuse_moved_index(&directory, &models, &origin, &moved).unwrap();
+        assert_eq!(
+            semantic_layout(&index_path(&directory, &moved), Some(&moved))
+                .unwrap()
+                .signature,
+            signature
+        );
+        assert!(retired_sources(&directory).unwrap().contains(&origin));
+        assert!(index_path(&directory, &origin).is_file());
+        for path in model_index_paths(&models, &moved) {
+            assert_eq!(std::fs::read(path).unwrap(), b"cached model result");
+        }
     }
 
     #[test]
@@ -1480,6 +2015,7 @@ mod tests {
             engine: ShotEngine::FfmpegScdet,
             count: scenes.len(),
             visual_revision: None,
+            identity: None,
         };
         write_index(&dir, &header, &scenes).unwrap();
         let index = index_path(&dir, &source);
@@ -1513,6 +2049,7 @@ mod tests {
             engine: ShotEngine::AmvToolsHybridNvdec,
             count: 3,
             visual_revision: Some(visual_analysis::REVISION),
+            identity: None,
         };
         let scenes: Vec<SceneRange> = [("#aAaAaA", false), ("#101010", true), ("#b01020", false)]
             .into_iter()
@@ -1626,6 +2163,7 @@ mod tests {
             engine: ShotEngine::FfmpegScdet,
             count: scenes.len(),
             visual_revision: Some(visual_analysis::REVISION),
+            identity: None,
         };
         write_index(&library, &header, &scenes).unwrap();
         let index = index_path(&library, &source);
@@ -1840,6 +2378,49 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a local profile containing authorized indexed media and WD Tagger results"]
+    fn benchmark_catalog_wd_counts() {
+        use crate::wd_tagger;
+        let root = PathBuf::from(std::env::var_os("AMV_DERUSH_MODELS").unwrap());
+        let scene_dir = root.join("scene-library");
+        let model_dir = root.join("semantic-index");
+        let variant = wd_tagger::selected(&root).expect("Select a WD Tagger model");
+        let layouts: Vec<_> = index_files(&scene_dir)
+            .unwrap()
+            .into_iter()
+            .filter_map(|(path, _)| semantic_layout(&path, None))
+            .collect();
+        assert!(!layouts.is_empty());
+        let mut reference = Vec::new();
+        for iteration in 0..5 {
+            let started = Instant::now();
+            let counts: Vec<_> = layouts
+                .iter()
+                .map(|layout| {
+                    if std::env::var_os("AMV_WD_UNCACHED").is_some() {
+                        wd_tagger::read(&model_dir, layout, variant)
+                            .map_or(0, |rows| rows.iter().flatten().count())
+                    } else {
+                        wd_tagger::count(&model_dir, layout, variant)
+                    }
+                })
+                .collect();
+            let elapsed = started.elapsed();
+            let total = counts.iter().sum::<usize>();
+            assert!(total > 0);
+            if iteration == 0 {
+                reference = counts;
+            } else {
+                assert_eq!(counts, reference);
+            }
+            eprintln!(
+                "Catalogue WD · {} vidéos · {total} résultats · {elapsed:?}",
+                layouts.len()
+            );
+        }
+    }
+
+    #[test]
     #[ignore = "requires installed analysis packs and a folder of authorized videos"]
     fn benchmark_derush_models() {
         use crate::{analysis_worker, semantic_model::Scratch, semantic_search, wd_tagger};
@@ -1847,6 +2428,10 @@ mod tests {
         let env_path = |key| PathBuf::from(std::env::var_os(key).unwrap());
         let root = env_path("AMV_DERUSH_MODELS");
         let directory = env_path("AMV_DERUSH_MEDIA");
+        let cached_cuts = std::env::var_os("AMV_DERUSH_CUT_CACHE").map(PathBuf::from);
+        let window_size = std::env::var("AMV_DERUSH_WINDOW")
+            .ok()
+            .map(|value| value.parse::<usize>().unwrap());
         let limit: usize = std::env::var("AMV_DERUSH_LIMIT")
             .unwrap_or_else(|_| "12".into())
             .parse()
@@ -1860,8 +2445,9 @@ mod tests {
             .filter_map(Result::ok)
             .map(|entry| entry.path())
             .filter(|path| {
-                path.extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
+                path.extension().is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("mp4") || ext.eq_ignore_ascii_case("mkv")
+                })
             })
             .collect();
         clips.sort();
@@ -1882,11 +2468,39 @@ mod tests {
             let library = scratch.0.join(format!("index-{grouped}"));
             let started = Instant::now();
             let mut timings = [Duration::ZERO; 3];
+            let mut shared = semantic_search::SharedFrames::default();
+            let cpu_only = std::env::var_os("AMV_DERUSH_CPU_ONLY").is_some();
+            let share = std::env::var_os("AMV_DERUSH_LEGACY").is_none();
             let mut measure = |stage: usize, layout: &mut SemanticLayout, source: &Path| {
                 let tick = Instant::now();
                 let result = (|| -> Result<Vec<u8>, String> {
                     let bytes = match stage {
                         0 => {
+                            if let Some(directory) = &cached_cuts {
+                                let source =
+                                    source.canonicalize().map_err(|error| error.to_string())?;
+                                *layout =
+                                    semantic_layout(&index_path(directory, &source), Some(&source))
+                                        .ok_or("Index de coupes de référence absent")?;
+                                layout.prefer_nvdec &= !cpu_only;
+                                if let Some(size) = window_size {
+                                    let length = layout.scenes.len();
+                                    assert!(size > 0 && length >= size * 3);
+                                    layout.scenes = [0, (length - size) / 2, length - size]
+                                        .into_iter()
+                                        .flat_map(|start| {
+                                            layout.scenes[start..start + size].to_vec()
+                                        })
+                                        .collect();
+                                    layout.signature.push_str(&format!("-benchmark-{size}"));
+                                }
+                                eprintln!(
+                                    "benchmark · {} · {} plans du cache de coupes",
+                                    source.file_name().unwrap().to_string_lossy(),
+                                    layout.scenes.len()
+                                );
+                                return Ok(serde_json::to_vec(&layout.scenes).unwrap());
+                            }
                             let (scenes, visual) = scan_amv_tools(
                                 source,
                                 &root,
@@ -1905,6 +2519,7 @@ mod tests {
                                 &scenes,
                             )
                             .unwrap();
+                            layout.prefer_nvdec = !cpu_only;
                             eprintln!(
                                 "benchmark · {} · {} plans",
                                 source.file_name().unwrap().to_string_lossy(),
@@ -1914,7 +2529,15 @@ mod tests {
                         }
                         1 => {
                             let (rows, cached) = wd_tagger::analyze(
-                                &root, &scratch.0, &library, layout, variant, &check, &progress,
+                                &root,
+                                &scratch.0,
+                                &library,
+                                layout,
+                                variant,
+                                &check,
+                                &progress,
+                                share.then_some(&mut shared),
+                                None,
                             )?;
                             assert!(!cached);
                             wd_tagger::publish(&library, layout, variant, &rows)?;
@@ -1931,6 +2554,8 @@ mod tests {
                                 layout,
                                 &check,
                                 progress.clone(),
+                                share.then_some(&mut shared),
+                                None,
                             )?;
                             assert!(!cached);
                             semantic_search::publish(&library, layout, &rows)?;
@@ -1951,6 +2576,7 @@ mod tests {
                     source: (*source).clone(),
                     signature: String::new(),
                     scenes: Vec::new(),
+                    prefer_nvdec: false,
                 })
                 .collect();
             let mut output = vec![vec![vec![]; 3]; limit];
@@ -1991,6 +2617,14 @@ mod tests {
                 "{} vidéos en erreur sur {limit}",
                 failed.len()
             );
+            for (video, stages) in output.iter().enumerate() {
+                for (stage, bytes) in stages.iter().enumerate() {
+                    eprintln!(
+                        "benchmark · vidéo {video} · étape {stage} · SHA-256 {:x}",
+                        Sha256::digest(bytes)
+                    );
+                }
+            }
             if grouped {
                 for (video, (actual, expected)) in output.iter().zip(&reference).enumerate() {
                     for (stage, (actual, expected)) in actual.iter().zip(expected).enumerate() {
@@ -2004,7 +2638,8 @@ mod tests {
                 for layout in &layouts {
                     assert!(
                         wd_tagger::analyze(
-                            &root, &scratch.0, &library, layout, variant, &check, &progress
+                            &root, &scratch.0, &library, layout, variant, &check, &progress, None,
+                            None,
                         )
                         .unwrap()
                         .1
@@ -2016,7 +2651,9 @@ mod tests {
                             &library,
                             layout,
                             &check,
-                            progress.clone()
+                            progress.clone(),
+                            None,
+                            None,
                         )
                         .unwrap()
                         .1
@@ -2111,6 +2748,7 @@ mod tests {
                         engine,
                         count: scenes.len(),
                         visual_revision: Some(visual_analysis::REVISION),
+                        identity: None,
                     },
                     &scenes,
                 )
@@ -2125,6 +2763,8 @@ mod tests {
                     &layout,
                     &|| Ok(()),
                     progress.clone(),
+                    None,
+                    None,
                 )
                 .unwrap();
                 assert!(!cached);

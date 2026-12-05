@@ -7,7 +7,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { CSSProperties } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { convertFileSrc } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -34,6 +33,7 @@ import {
   allowAudioPreview,
   allowImagePreview,
   createMediaReferences,
+  pickSessionMedia,
   generateProxyVideo,
   cancelProxyVideo,
   createProjectAtPath,
@@ -252,15 +252,15 @@ const mediaThumbnailRequests = new Map<string, Promise<string>>();
 const requestMediaThumbnailUrl = (
   mediaType: 'image' | 'video',
   path: string,
-  projectPath: string | null,
+  sessionId: string,
 ) => {
-  const key = JSON.stringify([mediaType, projectPath, path]);
+  const key = JSON.stringify([mediaType, sessionId, path]);
   const pending = mediaThumbnailRequests.get(key);
   if (pending) return pending;
 
   const request = queueTimelineThumbnailTask(() => mediaType === 'image'
-    ? getImageThumbnail(path, projectPath ?? undefined)
-    : getVideoThumbnail(path, projectPath ?? undefined), () => -1).then(convertFileSrc);
+    ? getImageThumbnail(path, sessionId)
+    : getVideoThumbnail(path, sessionId), () => -1);
   mediaThumbnailRequests.set(key, request);
   void request.then(
     () => {
@@ -275,11 +275,11 @@ const requestMediaThumbnailUrl = (
 
 interface MediaThumbnailProps {
   media: MediaReference;
-  projectPath: string | null;
+  sessionId?: string;
   view: 'grid' | 'list';
 }
 
-const MediaThumbnail = ({ media, projectPath, view }: MediaThumbnailProps) => {
+const MediaThumbnail = ({ media, sessionId, view }: MediaThumbnailProps) => {
   const ui = useInterfaceText();
   const thumbnailElementRef = useRef<HTMLDivElement | HTMLImageElement>(null);
   const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(null);
@@ -290,15 +290,15 @@ const MediaThumbnail = ({ media, projectPath, view }: MediaThumbnailProps) => {
   };
 
   useEffect(() => {
-    if (!supportsThumbnail || media.missing || !thumbnailElementRef.current) return;
+    if (!sessionId || !supportsThumbnail || media.missing || !thumbnailElementRef.current) return;
     let active = true;
     let requested = false;
     const loadThumbnail = () => {
       if (requested) return;
       requested = true;
       const thumbnailRequest = media.media_type === 'image'
-        ? requestMediaThumbnailUrl('image', media.path, projectPath)
-        : requestMediaThumbnailUrl('video', media.path, projectPath);
+        ? requestMediaThumbnailUrl('image', media.path, sessionId)
+        : requestMediaThumbnailUrl('video', media.path, sessionId);
       void thumbnailRequest
         .then((url) => {
           if (active) setThumbnailUrl(url);
@@ -321,7 +321,7 @@ const MediaThumbnail = ({ media, projectPath, view }: MediaThumbnailProps) => {
       active = false;
       observer.disconnect();
     };
-  }, [media.media_type, media.missing, media.path, projectPath, supportsThumbnail]);
+  }, [media.media_type, media.missing, media.path, sessionId, supportsThumbnail]);
 
   if (thumbnailUrl && !thumbnailFailed && !media.missing) {
     return (
@@ -661,9 +661,10 @@ const EditorScreen = ({
   };
   const insertAnalyzedShot = async (path: string, scene: ShotRange) => {
     const sessionId = workspaceSession?.session_id;
+    if (!sessionId) throw new Error(ui('destinationChanged'));
     const findMedia = (document: ProjectDocument) => document.media.find((item) =>
       normalizeMediaPath(item.path) === normalizeMediaPath(path));
-    const imported = project && findMedia(project) ? undefined : (await createMediaReferences([path]))[0];
+    const imported = project && findMedia(project) ? undefined : (await createMediaReferences([path], sessionId, locale))[0];
     const current = analysisContext.current;
     if (!sessionId || current.session?.session_id !== sessionId || current.analysisMode !== 'shots' || !current.project) {
       throw new Error(ui('destinationChanged'));
@@ -684,7 +685,7 @@ const EditorScreen = ({
     const find = (document: ProjectDocument, path: string) => document.media.find((entry) =>
       normalizeMediaPath(entry.path) === normalizeMediaPath(path));
     const missing = paths.filter((path) => !find(project, path));
-    const imported = missing.length ? await createMediaReferences(missing) : [];
+    const imported = missing.length ? await createMediaReferences(missing, workspaceSession.session_id, locale) : [];
     signal.throwIfAborted();
     const current = analysisContext.current;
     if (current.session?.session_id !== workspaceSession.session_id || current.project !== project
@@ -1012,26 +1013,12 @@ const EditorScreen = ({
     setImportError(null);
 
     try {
+      if (!workspaceSession) throw new Error(ui('importNeedsProject'));
       let selectedPaths = droppedPaths;
       if (!selectedPaths) {
-        const selected = await openDialog({
-          multiple: true,
-          directory: false,
-          title: ui('importMedia'),
-          filters: [
-            {
-              name: ui('allMedia'),
-              extensions: [
-                ...VIDEO_EXTENSIONS,
-                ...AUDIO_EXTENSIONS,
-                ...IMAGE_EXTENSIONS,
-              ],
-            },
-          ],
-        });
-
-        if (!selected) return;
-        selectedPaths = Array.isArray(selected) ? selected : [selected];
+        selectedPaths = await pickSessionMedia(workspaceSession.session_id, ui('importMedia'), ui('allMedia'),
+          [...VIDEO_EXTENSIONS, ...AUDIO_EXTENSIONS, ...IMAGE_EXTENSIONS], true);
+        if (!selectedPaths.length) return;
       }
 
       if (!project) {
@@ -1054,7 +1041,7 @@ const EditorScreen = ({
       }
 
       const importProjectId = project.id;
-      const prepared = await createMediaReferences(supportedPaths);
+      const prepared = await createMediaReferences(supportedPaths, workspaceSession.session_id, locale);
       const currentProject = recoveryCurrentRef.current.project;
       if (closingRef.current || !currentProject || currentProject.id !== importProjectId) {
         throw new Error(ui('importProjectChanged'));
@@ -1334,7 +1321,7 @@ const EditorScreen = ({
       const normalizePath = (value: string) => value.replace(/\\/g, '/').toLowerCase();
       if (session && normalizePath(path) === normalizePath(session.path)) return;
 
-      const opened = await openProjectAtPath(path);
+      const opened = await openProjectAtPath(path, locale);
       await onProjectOpened(opened);
       markProjectSaved(opened.document);
       clearRecoveryBinding();
@@ -1772,7 +1759,7 @@ const EditorScreen = ({
     setAnalysisTask(`proxy:${item.id}`, { kind: 'proxy', label: ui('proxyProgress', { value: item.name }),
       cancel: () => cancelProxyGeneration(item.id, item.name) });
     try {
-      const source = await allowVideoPreview(item.path, session.path);
+      const source = await allowVideoPreview(item.path, sessionId);
       if (proxySessionRef.current !== sessionId || cancelledProxyRequests.current.has(requestId)) return;
       const path = await generateProxyVideo(source, sessionId, requestId);
       if (proxySessionRef.current !== sessionId || cancelledProxyRequests.current.has(requestId)) return;
@@ -1944,7 +1931,7 @@ const EditorScreen = ({
     setVideoResolution(null);
     setPreviewNavigation(resetPreviewNavigation());
 
-    if (item.missing) {
+    if (item.missing || !session) {
       setPreviewLoading(false);
       setPreviewError(ui('missingPreviewMedia'));
       return;
@@ -1952,11 +1939,11 @@ const EditorScreen = ({
 
     try {
       const canonicalPath = item.media_type === 'video'
-        ? await allowVideoPreview(item.path, session?.path)
+        ? await allowVideoPreview(item.path, session.session_id)
         : item.media_type === 'audio'
-          ? await allowAudioPreview(item.path, session?.path)
-          : await allowImagePreview(item.path, session?.path);
-      const url = item.media_type === 'image' ? convertFileSrc(canonicalPath) : await playableMediaUrl(canonicalPath);
+          ? await allowAudioPreview(item.path, session.session_id)
+          : await allowImagePreview(item.path, session.session_id);
+      const url = await playableMediaUrl(canonicalPath, session.session_id);
       if (previewRequestRef.current === requestId) setPreviewUrl(url);
     } catch (cause) {
       if (previewRequestRef.current !== requestId) return;
@@ -2554,7 +2541,7 @@ const EditorScreen = ({
         }
       }
       const result = await exportTimelineMp4(
-        project, session.path, exportPath, requestId, exportEncoder,
+        project, session.path, session.session_id, exportPath, requestId, exportEncoder,
         exportDimensions.width, exportDimensions.height, exportQuality, customVideoBitrate,
         {
           frameRate: exportCadence || undefined,
@@ -3101,10 +3088,10 @@ const EditorScreen = ({
                         title={item.media_type === 'video' ? ui('showInPreview') : ui('selectItem', { value: item.media_type === 'audio' ? ui('thisAudio') : ui('thisImage') })}
                       >
                         {mediaView === 'grid' && (
-                          <MediaThumbnail media={item} projectPath={session?.path ?? null} view="grid" />
+                          <MediaThumbnail media={item} sessionId={session?.session_id} view="grid" />
                         )}
                         {mediaView === 'list' && (
-                          <MediaThumbnail media={item} projectPath={session?.path ?? null} view="list" />
+                          <MediaThumbnail media={item} sessionId={session?.session_id} view="list" />
                         )}
                         <span className={mediaView === 'grid' ? 'media-item-info' : 'media-item-copy'}>
                           <span className="media-item-name">{item.name}</span>
@@ -3190,7 +3177,7 @@ const EditorScreen = ({
                   project ? <MontageMonitor
                     key={`${project.id}:${session?.session_id ?? ''}`}
                     project={project}
-                    projectPath={session?.path}
+                    sessionId={session?.session_id}
                     timeClock={montageMonitorClock}
                     playing={montagePlaying && !montageScrubbing}
                     seekRevision={montageSeekRevision}
@@ -3503,10 +3490,10 @@ const EditorScreen = ({
           ref={timelineSectionRef}
           style={{ height: `${timelineHeight}px` }}
         >
-          {project && <ProjectTimeline
-            key={project.id}
+          {project && session && <ProjectTimeline
+            key={session.session_id}
             project={project}
-            projectPath={session?.path ?? undefined}
+            sessionId={session.session_id}
             controlsRef={projectTimelineRef}
             onProjectChanged={onProjectChanged}
             onSelectMedia={(item) => { setTimelineSourceMediaId(item.id); if (!(previewMode === 'montage' ? montagePlaying : previewPlaying)) void handleSelectMedia(item); }}
@@ -3525,7 +3512,7 @@ const EditorScreen = ({
 
       {montageAgentVisible && <div className="amv-agent-dock" ref={setMontageAgentHost} />}
       </div>
-      {workspaceSession && project && <AnalysisWorkspace key={project.id}
+      {workspaceSession && project && <AnalysisWorkspace key={workspaceSession.session_id}
         mode={analysisMode} sessionId={workspaceSession.session_id} projectPath={session?.path} media={media} fps={project.fps}
         mediaDependencies={mediaDependencies}
         direction={project.studio_direction} onDirection={(direction) => {

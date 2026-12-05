@@ -5,6 +5,7 @@ import ts from 'typescript';
 import { createLocalizer, languagePreference, readLanguagePreference, resolveLocale, writeLanguagePreference } from '../../node_modules/.cache/amv-ui-tests/localization.js';
 import { homeMessages } from '../../node_modules/.cache/amv-ui-tests/homeMessages.js';
 import { settingsMessages } from '../../node_modules/.cache/amv-ui-tests/settingsMessages.js';
+import { updateMessages } from '../../node_modules/.cache/amv-ui-tests/updateMessages.js';
 import { searchMessages } from '../../node_modules/.cache/amv-ui-tests/searchMessages.js';
 import { exportMessages } from '../../node_modules/.cache/amv-ui-tests/exportMessages.js';
 import { analysisMessages } from '../../node_modules/.cache/amv-ui-tests/analysisMessages.js';
@@ -29,7 +30,7 @@ test('system and stored preferences use released languages only', () => {
 
 test('catalogs have matching placeholders in both languages', () => {
   const tokens = (text) => (text.match(/\{\w+\}/g) ?? []).sort();
-  for (const catalog of [homeMessages, settingsMessages, searchMessages, exportMessages, analysisMessages, studioMessages, agentMessages, interfaceMessages, operationMessages]) {
+  for (const catalog of [homeMessages, settingsMessages, updateMessages, searchMessages, exportMessages, analysisMessages, studioMessages, agentMessages, interfaceMessages, operationMessages]) {
     for (const [key, [fr, en]] of Object.entries(catalog)) {
       assert.ok(fr.trim() && en.trim(), key);
       assert.deepEqual(tokens(fr), tokens(en), key);

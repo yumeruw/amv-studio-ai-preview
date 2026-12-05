@@ -14,10 +14,10 @@ import { studioTimestamp } from './studioMessages';
 const outcomes = { applied: 'applied', draft: 'draftReady', discarded: 'discarded',
   paused: 'paused', cancelled: 'cancelled', failed: 'failed', readOnly: 'readOnly' } as const;
 
-export default function AgentPanel({ host, projectPath, studio, busy, blocked, phase, turns, usage, compacted, canCompact, canReset,
+export default function AgentPanel({ host, sessionId, studio, busy, blocked, phase, turns, usage, compacted, canCompact, canReset,
   error, review, canLocate, locate, locateChange, brief, changeBrief, close, stop, start, resume, apply, discard, clearVisible, compact, reset }: {
   host: HTMLElement;
-  projectPath: string;
+  sessionId: string;
   studio: boolean;
   busy: boolean;
   blocked: boolean;
@@ -92,7 +92,7 @@ export default function AgentPanel({ host, projectPath, studio, busy, blocked, p
       follow.current = area.scrollHeight - area.clientHeight - area.scrollTop < 28;
     }}>
       {!turns.length && <p>{t(studio ? 'studioHint' : 'montageHint')}</p>}
-      {review?.turn === -1 && <AgentDraftPreview projectPath={projectPath} changes={review.changes}
+      {review?.turn === -1 && <AgentDraftPreview sessionId={sessionId} changes={review.changes}
         directionChanged={review.directionChanged} draftReview={review.draftReview} locate={locateChange} />}
       {turns.map((turn, index) => <article key={index} className="amv-agent-turn">
         <p className="amv-agent-request">{turn.request}</p>
@@ -114,7 +114,7 @@ export default function AgentPanel({ host, projectPath, studio, busy, blocked, p
         })}</ul>}
         {turn.status && (turn.status !== 'readOnly' || turn.events.length > 0) && <p className="amv-agent-outcome">{t(outcomes[turn.status])}</p>}
         {turn.diagnostic && <small>{t('inferenceDiagnostic', { code: turn.diagnostic })}</small>}
-        {review?.turn === index && <AgentDraftPreview projectPath={projectPath} changes={review.changes}
+        {review?.turn === index && <AgentDraftPreview sessionId={sessionId} changes={review.changes}
           directionChanged={review.directionChanged} draftReview={review.draftReview} locate={locateChange} />}
       </article>)}
       {!selected && !localCommand && <p role="status">{t(failure ? 'failed' : packs ? 'notInstalled' : 'checking')}</p>}

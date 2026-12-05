@@ -15,14 +15,16 @@ use uuid::Uuid;
 
 mod ai_torch_runtime;
 mod analysis_worker;
+mod app_updates;
+mod derush_consent;
 mod export_process;
 mod external_process;
 mod intelligence_settings;
-#[cfg(target_os = "linux")]
-mod linux_media;
 mod local_agent;
 mod media_dependencies;
+mod media_server;
 mod music_analysis;
+mod owned_storage;
 mod pack_download;
 mod semantic_model;
 mod semantic_search;
@@ -325,6 +327,7 @@ struct ProjectSession {
     last_saved_content: Vec<u8>,
     proxies: HashSet<PathBuf>,
     proxy_access: HashSet<PathBuf>,
+    media_paths: HashSet<PathBuf>,
 }
 
 #[derive(Debug, Serialize)]
@@ -592,7 +595,7 @@ fn validate_document(document: &ProjectDocument) -> Result<(), String> {
         if !ids.insert(media.id.to_ascii_lowercase()) {
             return Err("Duplicate media identifier".into());
         }
-        if !paths.insert(normalized_path_key(Path::new(&media.path))) {
+        if !paths.insert(path_key(Path::new(&media.path))) {
             return Err("Duplicate media path".into());
         }
     }
@@ -727,7 +730,11 @@ fn valid_project_id(id: &str) -> bool {
 
 fn normalized_path_key(path: &Path) -> String {
     let normalized = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let value = normalized.to_string_lossy();
+    path_key(&normalized)
+}
+
+fn path_key(path: &Path) -> String {
+    let value = path.to_string_lossy();
     if cfg!(windows) || is_windows_style_path(&value) {
         value.replace('/', "\\").to_lowercase()
     } else {
@@ -859,7 +866,9 @@ fn register_project_session(
         .map_err(|error| format!("Project file is not valid UTF-8: {error}"))
         .and_then(decode_project)?;
     let project_id = document.id.clone();
-    update_media_missing(&mut document, &path);
+    for media in &mut document.media {
+        media.missing = true;
+    }
 
     let session_id = Uuid::new_v4().to_string();
     sessions
@@ -874,6 +883,7 @@ fn register_project_session(
                 last_saved_content,
                 proxies: HashSet::new(),
                 proxy_access: HashSet::new(),
+                media_paths: HashSet::new(),
             },
         );
 
@@ -886,9 +896,11 @@ fn register_project_session(
 
 #[tauri::command]
 fn create_draft_session(
+    app: tauri::AppHandle,
     document: ProjectDocument,
     sessions: State<'_, ProjectSessions>,
 ) -> Result<ProjectSessionResponse, String> {
+    let _work = app_updates::AppUpdates::begin_work(&app)?;
     register_draft_session(sessions.inner(), document)
 }
 
@@ -908,6 +920,7 @@ fn register_draft_session(
             last_saved_content: Vec::new(),
             proxies: HashSet::new(),
             proxy_access: HashSet::new(),
+            media_paths: HashSet::new(),
         },
     );
     Ok(ProjectSessionResponse {
@@ -1893,7 +1906,6 @@ fn restore_recovery_snapshot(
             {
                 session_id = Some(opened.session_id);
                 result_path = Some(opened.path);
-                update_media_missing(&mut document, source_path);
             } else {
                 let _ = remove_project_session(sessions, &opened.session_id);
                 source_changed = true;
@@ -1902,9 +1914,11 @@ fn restore_recovery_snapshot(
             source_changed = true;
         }
         if result_path.is_none() {
-            update_media_missing(&mut document, source_path);
             absolutize_project_media(&mut document, source_path);
         }
+    }
+    for media in &mut document.media {
+        media.missing = true;
     }
     Ok(RecoveryRestoreResponse {
         recovery_id: snapshot.recovery_id,
@@ -1921,15 +1935,20 @@ fn load_project_from_path(path: &Path) -> Result<ProjectDocument, String> {
     load_project_from_content(&content, path)
 }
 
+#[cfg(test)]
 fn load_project_from_content(
     content: &[u8],
     project_path: &Path,
 ) -> Result<ProjectDocument, String> {
-    let json = std::str::from_utf8(content)
-        .map_err(|error| format!("Project file is not valid UTF-8: {error}"))?;
-    let mut document = decode_project(json)?;
+    let mut document = decode_project_content(content)?;
     update_media_missing(&mut document, project_path);
     Ok(document)
+}
+
+fn decode_project_content(content: &[u8]) -> Result<ProjectDocument, String> {
+    let json = std::str::from_utf8(content)
+        .map_err(|error| format!("Project file is not valid UTF-8: {error}"))?;
+    decode_project(json)
 }
 
 fn resolve_media_path(media_path: &str, project_path: &Path) -> PathBuf {
@@ -1967,8 +1986,226 @@ fn absolutize_project_media(document: &mut ProjectDocument, project_path: &Path)
 
 fn update_media_missing(document: &mut ProjectDocument, project_path: &Path) {
     for media in &mut document.media {
-        media.missing = !resolve_media_path(&media.path, project_path).is_file();
+        let path = resolve_media_path(&media.path, project_path);
+        media.missing = !canonical_local_media_path(&path).is_ok_and(|path| path.is_file());
     }
+}
+
+fn project_media_paths(document: &ProjectDocument, project_path: &Path) -> HashSet<PathBuf> {
+    document
+        .media
+        .iter()
+        .map(|media| media.path.as_str())
+        .chain(document.studio_sources.iter().flatten().map(String::as_str))
+        .chain(
+            document
+                .studio_direction
+                .iter()
+                .map(|direction| direction.music.as_str()),
+        )
+        .filter(|path| !path.is_empty())
+        .map(|path| resolve_media_path(path, project_path))
+        .collect()
+}
+
+fn refresh_approved_media(
+    document: &mut ProjectDocument,
+    project_path: &Path,
+    approved: &HashSet<PathBuf>,
+) {
+    for media in &mut document.media {
+        let path = resolve_media_path(&media.path, project_path);
+        media.missing = !approved.contains(&path)
+            || !canonical_local_media_path(&path).is_ok_and(|path| path.is_file());
+    }
+}
+
+fn media_approval_file(app: &tauri::AppHandle, project: &Path) -> Result<PathBuf, String> {
+    use sha2::{Digest, Sha256};
+    let key = serde_json::to_vec(project).map_err(|error| error.to_string())?;
+    Ok(test_paths::dir(app, "config")?
+        .join("media-approvals-v1")
+        .join(format!("{:x}", Sha256::digest(key))))
+}
+
+fn media_approval_fingerprint(
+    document: &ProjectDocument,
+    project: &Path,
+) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let mut paths: Vec<_> = project_media_paths(document, project).into_iter().collect();
+    paths.sort_unstable();
+    let key =
+        serde_json::to_vec(&(project, &document.id, paths)).map_err(|error| error.to_string())?;
+    Ok(format!("{:x}", Sha256::digest(key)))
+}
+
+fn remember_media_approval(
+    app: &tauri::AppHandle,
+    document: &ProjectDocument,
+    project: &Path,
+) -> Result<(), String> {
+    let file = media_approval_file(app, project)?;
+    fs::create_dir_all(file.parent().ok_or("mediaPreviewDenied")?).map_err(|e| e.to_string())?;
+    write_atomic_bytes(
+        &file,
+        media_approval_fingerprint(document, project)?.as_bytes(),
+    )
+}
+
+fn has_media_approval(app: &tauri::AppHandle, document: &ProjectDocument, project: &Path) -> bool {
+    let Ok(fingerprint) = media_approval_fingerprint(document, project) else {
+        return false;
+    };
+    media_approval_file(app, project)
+        .ok()
+        .and_then(|path| read_limited_file(&path, 64).ok())
+        .is_some_and(|content| content == fingerprint.as_bytes())
+}
+
+fn confirm_media(app: &tauri::AppHandle, french: bool, selected: Option<&[PathBuf]>) -> bool {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+    let (message, allow, decline) = match (french, selected.is_none()) {
+        (true, true) => (
+            "Autoriser les références médias de ce projet ? Certains chemins peuvent accéder à un emplacement réseau.",
+            "Autoriser les médias",
+            "Ouvrir sans les médias",
+        ),
+        (false, true) => (
+            "Allow this project's media references? Some paths may access a network location.",
+            "Allow media",
+            "Open without media",
+        ),
+        (true, false) => (
+            "Autoriser l’accès aux médias sélectionnés pour cette session ?",
+            "Autoriser",
+            "Annuler",
+        ),
+        (false, false) => (
+            "Allow access to the selected media for this session?",
+            "Allow",
+            "Cancel",
+        ),
+    };
+    let mut message = message.to_owned();
+    if let Some(paths) = selected {
+        for path in paths {
+            message.push_str("\n");
+            message.push_str(&path.to_string_lossy().escape_debug().to_string());
+        }
+    }
+    app.dialog()
+        .message(message)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            allow.into(),
+            decline.into(),
+        ))
+        .blocking_show()
+}
+
+fn authorize_opened_media(
+    app: &tauri::AppHandle,
+    response: &mut ProjectSessionResponse,
+    french: bool,
+) -> Result<(), String> {
+    let path = Path::new(&response.path);
+    let paths = project_media_paths(&response.document, path);
+    if paths.is_empty()
+        || (!has_media_approval(app, &response.document, path) && !confirm_media(app, french, None))
+    {
+        return Ok(());
+    }
+    if !path.as_os_str().is_empty() {
+        if let Err(error) = remember_media_approval(app, &response.document, path) {
+            eprintln!("Could not remember media approval: {error}");
+        }
+    }
+    let sessions = app.state::<ProjectSessions>();
+    apply_media_approval(&sessions, response, paths)
+}
+
+fn apply_media_approval(
+    sessions: &ProjectSessions,
+    response: &mut ProjectSessionResponse,
+    paths: HashSet<PathBuf>,
+) -> Result<(), String> {
+    let mut active = sessions.sessions.lock().map_err(|e| e.to_string())?;
+    active
+        .get_mut(&response.session_id)
+        .ok_or("mediaPreviewDenied")?
+        .media_paths = paths.clone();
+    drop(active);
+    refresh_approved_media(&mut response.document, Path::new(&response.path), &paths);
+    Ok(())
+}
+
+fn canonical_local_media_path(path: &Path) -> io::Result<PathBuf> {
+    #[cfg(windows)]
+    let path = windows_local_media_path(path, 32)?;
+    fs::canonicalize(path)
+}
+
+#[cfg(windows)]
+fn windows_media_drive(parts: &mut std::path::Components<'_>) -> Option<u8> {
+    use std::path::{Component, Prefix};
+
+    let Component::Prefix(prefix) = parts.next()? else {
+        return None;
+    };
+    match (prefix.kind(), parts.next()) {
+        (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive), Some(Component::RootDir)) => {
+            Some(drive)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+fn windows_local_media_path(path: &Path, links_left: u8) -> io::Result<PathBuf> {
+    use std::{os::windows::fs::MetadataExt, path::Component};
+    use windows::{Win32::Storage::FileSystem::GetDriveTypeW, core::PCWSTR};
+
+    let denied = || io::Error::from(io::ErrorKind::PermissionDenied);
+    let mut parts = path.components();
+    let drive = windows_media_drive(&mut parts).ok_or_else(denied)?;
+    let root = [u16::from(drive), u16::from(b':'), u16::from(b'\\'), 0];
+    // GetDriveTypeW classifies the drive root without opening the media path.
+    if !matches!(
+        unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) },
+        2 | 3 | 5 | 6
+    ) {
+        return Err(denied());
+    }
+
+    let mut resolved = path.ancestors().last().ok_or_else(denied)?.to_path_buf();
+    while let Some(part) = parts.next() {
+        match part {
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::CurDir => {}
+            Component::Normal(name) => {
+                resolved.push(name);
+                // Inspect reparse points without following them, including directory junctions.
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                let metadata = fs::symlink_metadata(&resolved)?;
+                if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    if links_left == 0 {
+                        return Err(denied());
+                    }
+                    let target = fs::read_link(&resolved)?;
+                    resolved.pop();
+                    let mut target = resolved.join(target);
+                    if !parts.as_path().as_os_str().is_empty() {
+                        target.push(parts.as_path());
+                    }
+                    return windows_local_media_path(&target, links_left - 1);
+                }
+            }
+            _ => return Err(denied()),
+        }
+    }
+    Ok(resolved)
 }
 
 fn migrate_project_content_if_needed(
@@ -2113,7 +2350,7 @@ fn save_project_in_session(
     }
     let next_saved_content =
         save_project_to_path_if_unchanged(&document, &session.path, &session.last_saved_content)?;
-    update_media_missing(&mut document, &session.path);
+    refresh_approved_media(&mut document, &session.path, &session.media_paths);
 
     let mut registry = sessions
         .sessions
@@ -2317,6 +2554,7 @@ fn create_project_at_path(
     req: CreateRequest,
     sessions: State<'_, ProjectSessions>,
 ) -> Result<ProjectSessionResponse, String> {
+    let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
     let response = create_project_file(sessions.inner(), Path::new(&path), req)?;
     match recent_projects_file(&app).and_then(|index_path| {
         remember_recent_project(sessions.inner(), &index_path, Path::new(&response.path))
@@ -2338,12 +2576,33 @@ fn create_project_from_document_at_path(
     source_session_id: Option<String>,
     sessions: State<'_, ProjectSessions>,
 ) -> Result<ProjectSessionResponse, String> {
-    let response = create_project_from_document_file(
+    let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
+    let mut response = create_project_from_document_file(
         sessions.inner(),
         Path::new(&path),
         document,
         source_session_id.as_deref(),
     )?;
+    if let Some(source_session_id) = source_session_id {
+        let paths = sessions
+            .sessions
+            .lock()
+            .map_err(|e| e.to_string())?
+            .get(&source_session_id)
+            .ok_or("mediaPreviewDenied")?
+            .media_paths
+            .clone();
+        let path = Path::new(&response.path);
+        refresh_approved_media(&mut response.document, path, &paths);
+        sessions
+            .sessions
+            .lock()
+            .map_err(|e| e.to_string())?
+            .get_mut(&response.session_id)
+            .ok_or("mediaPreviewDenied")?
+            .media_paths = paths;
+        remember_approved_project(&app, &response)?;
+    }
     if let Ok(dir) = recovery_dir(&app) {
         clear_matching_recovery_after_save(
             &dir,
@@ -2366,21 +2625,28 @@ fn create_project_from_document_at_path(
 }
 
 #[tauri::command]
-fn open_project_at_path(
+async fn open_project_at_path(
     app: tauri::AppHandle,
     path: String,
-    sessions: State<'_, ProjectSessions>,
+    locale: Option<String>,
 ) -> Result<ProjectSessionResponse, String> {
-    let response = open_project_file(sessions.inner(), Path::new(&path))?;
-    match recent_projects_file(&app).and_then(|index_path| {
-        remember_recent_project(sessions.inner(), &index_path, Path::new(&response.path))
-    }) {
-        Ok(()) => {}
-        Err(error) => {
-            eprintln!("Warning: project was opened but could not be added to recents: {error}")
+    let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let sessions = app.state::<ProjectSessions>();
+        let mut response = open_project_file(sessions.inner(), Path::new(&path))?;
+        authorize_opened_media(&app, &mut response, locale.as_deref() == Some("fr"))?;
+        match recent_projects_file(&app).and_then(|index_path| {
+            remember_recent_project(sessions.inner(), &index_path, Path::new(&response.path))
+        }) {
+            Ok(()) => {}
+            Err(error) => {
+                eprintln!("Warning: project was opened but could not be added to recents: {error}")
+            }
         }
-    }
-    Ok(response)
+        Ok(response)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -2390,7 +2656,9 @@ fn save_project_session(
     document: ProjectDocument,
     sessions: State<'_, ProjectSessions>,
 ) -> Result<ProjectSessionResponse, String> {
+    let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
     let response = save_project_in_session(sessions.inner(), &session_id, document)?;
+    remember_approved_project(&app, &response)?;
     if let Ok(dir) = recovery_dir(&app) {
         clear_matching_recovery_after_save(
             &dir,
@@ -2411,6 +2679,25 @@ fn save_project_session(
     Ok(response)
 }
 
+fn remember_approved_project(
+    app: &tauri::AppHandle,
+    response: &ProjectSessionResponse,
+) -> Result<(), String> {
+    let path = Path::new(&response.path);
+    let references = project_media_paths(&response.document, path);
+    let sessions = app.state::<ProjectSessions>();
+    let active = sessions.sessions.lock().map_err(|e| e.to_string())?;
+    if active
+        .get(&response.session_id)
+        .is_some_and(|session| references.is_subset(&session.media_paths))
+    {
+        if let Err(error) = remember_media_approval(app, &response.document, path) {
+            eprintln!("Could not remember media approval: {error}");
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn save_project_recovery(
     app: tauri::AppHandle,
@@ -2419,6 +2706,7 @@ fn save_project_recovery(
     document: ProjectDocument,
     sessions: State<'_, ProjectSessions>,
 ) -> Result<Option<RecoverySnapshotResponse>, String> {
+    let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
     let dir = recovery_dir(&app)?;
     save_recovery_snapshot(
         sessions.inner(),
@@ -2444,26 +2732,49 @@ async fn list_project_recoveries(app: tauri::AppHandle) -> Result<RecoveryListRe
 }
 
 #[tauri::command]
-fn restore_project_recovery(
+async fn restore_project_recovery(
     app: tauri::AppHandle,
     recovery_id: String,
-    sessions: State<'_, ProjectSessions>,
+    locale: Option<String>,
 ) -> Result<RecoveryRestoreResponse, String> {
-    let response = restore_recovery_snapshot(sessions.inner(), &recovery_dir(&app)?, &recovery_id)?;
-    if let Some(path) = &response.path {
-        if let Ok(index_path) = recent_projects_file(&app) {
-            if let Err(error) =
-                remember_recent_project(sessions.inner(), &index_path, Path::new(path))
-            {
-                eprintln!("Warning: recovered project could not be added to recents: {error}");
+    let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let sessions = app.state::<ProjectSessions>();
+        let mut response =
+            restore_recovery_snapshot(sessions.inner(), &recovery_dir(&app)?, &recovery_id)?;
+        let mut session = if let Some(session_id) = response.session_id.take() {
+            ProjectSessionResponse {
+                session_id,
+                path: response.path.clone().unwrap_or_default(),
+                document: response.document,
+            }
+        } else {
+            register_draft_session(sessions.inner(), response.document)?
+        };
+        for media in &mut session.document.media {
+            media.missing = true;
+        }
+        authorize_opened_media(&app, &mut session, locale.as_deref() == Some("fr"))?;
+        response.document = session.document;
+        response.session_id = Some(session.session_id);
+        if let Some(path) = &response.path {
+            if let Ok(index_path) = recent_projects_file(&app) {
+                if let Err(error) =
+                    remember_recent_project(sessions.inner(), &index_path, Path::new(path))
+                {
+                    eprintln!("Warning: recovered project could not be added to recents: {error}");
+                }
             }
         }
-    }
-    Ok(response)
+        Ok(response)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 fn discard_project_recovery(app: tauri::AppHandle, recovery_id: String) -> Result<(), String> {
+    let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
     remove_recovery_snapshot_file(&recovery_dir(&app)?, &recovery_id)
 }
 
@@ -2474,6 +2785,7 @@ fn close_project_session(
     sessions: State<'_, ProjectSessions>,
     proxies: State<'_, ProxyJobs>,
 ) -> Result<(), String> {
+    let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
     proxies.cancel_session(&session_id);
     let _save_guard = sessions.save_lock.lock().map_err(|e| e.to_string())?;
     let mut active = sessions.sessions.lock().map_err(|e| e.to_string())?;
@@ -2482,15 +2794,15 @@ fn close_project_session(
         .ok_or("Unknown project session")?
         .proxy_access
         .clone();
-    for path in &access {
-        app.asset_protocol_scope()
-            .forbid_file(path)
-            .map_err(|e| format!("Impossible de révoquer l'accès au proxy : {e}"))?;
+    if let Some(server) = app.try_state::<Arc<media_server::MediaServer>>() {
+        server.revoke(&session_id);
     }
     active.remove(&session_id);
     drop(active);
     app.state::<local_agent::AgentState>()
         .cancel_project(&session_id);
+    app.state::<semantic_search::SemanticJobs>()
+        .release_session_frames(&session_id);
     analysis_worker::CUTS.retire();
     analysis_worker::SEMANTIC.retire();
     analysis_worker::TAGGER.retire();
@@ -2574,6 +2886,7 @@ fn remove_recent_project(
     sessions: State<'_, ProjectSessions>,
     path: String,
 ) -> Result<(), String> {
+    let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
     let index_path = recent_projects_file(&app)?;
     let _guard = sessions
         .recent_projects_lock
@@ -2583,8 +2896,94 @@ fn remove_recent_project(
     Ok(())
 }
 
+fn exclusive_project_files(
+    project: &Path,
+    recoveries: &Path,
+    approvals: &Path,
+    id: &str,
+) -> Vec<PathBuf> {
+    let mut files: Vec<_> = fs::read_dir(recoveries)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|file| {
+            owned_storage::file_size(file).is_some()
+                && read_recovery_snapshot(file).is_ok_and(|snapshot| {
+                    snapshot.project_id == id
+                        && snapshot.source_path.as_deref() == Some(project)
+                        && recovery_snapshot_file(recoveries, &snapshot.recovery_id)
+                            .ok()
+                            .as_ref()
+                            == Some(file)
+                })
+        })
+        .collect();
+    if owned_storage::file_size(approvals).is_some() {
+        files.push(approvals.to_path_buf());
+    }
+    files.sort_unstable();
+    files
+}
+
+#[tauri::command]
+async fn trash_recent_project(
+    app: tauri::AppHandle,
+    path: String,
+    locale: String,
+) -> Result<bool, String> {
+    let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = PathBuf::from(path);
+        validate_project_extension(&path)?;
+        let recent = recent_projects_file(&app)?;
+        let sessions = app.state::<ProjectSessions>();
+        let recoveries = recovery_dir(&app)?;
+        let approval = media_approval_file(&app, &path)?;
+        let plan = || -> Result<_, String> {
+            if canonical_local_media_path(&path).ok().as_ref() != Some(&path)
+                || !read_recent_project_paths(&recent)?.contains(&path) {
+                return Err("storageFileUnavailable".into());
+            }
+            if sessions.sessions.lock().map_err(|e| e.to_string())?.values().any(|session| session.path == path) {
+                return Err("storageProjectOpen".into());
+            }
+            let project_bytes = read_project_file(&path).map_err(|e| e.to_string())?;
+            let project = decode_project_content(&project_bytes)?;
+            let exclusive = exclusive_project_files(&path, &recoveries, &approval, &project.id)
+                .into_iter().filter_map(|file| {
+                    let metadata = fs::symlink_metadata(&file).ok()?;
+                    let modified = metadata.modified().ok()?;
+                    Some((file, metadata.len(), modified))
+                }).collect::<Vec<_>>();
+            Ok((project.name, project_bytes, exclusive))
+        };
+        let first = {
+            let _guard = sessions.recent_projects_lock.lock().map_err(|e| e.to_string())?;
+            plan()?
+        };
+        let bytes = first.2.iter().fold(first.1.len() as u64, |sum, (_, size, _)| sum.saturating_add(*size));
+        let french = locale == "fr";
+        let name = first.0.escape_debug();
+        let description = if french {
+            format!("Mettre le projet « {name} » et ses récupérations à la corbeille ? Les médias et les analyses partagées sont conservés.")
+        } else {
+            format!("Move the project “{name}” and its recovery copies to the trash? Media and shared analyses are kept.")
+        };
+        if !owned_storage::confirm_trash(&app, &description, bytes, french) { return Ok(false); }
+        let _save = sessions.save_lock.lock().map_err(|e| e.to_string())?;
+        let _recent = sessions.recent_projects_lock.lock().map_err(|e| e.to_string())?;
+        if plan()? != first { return Err("storagePlanChanged".into()); }
+        owned_storage::trash(&path)?;
+        remove_recent_project_at(&recent, &path)?;
+        for (file, _, _) in first.2 { owned_storage::trash(&file)?; }
+        Ok(true)
+    }).await.map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn create_project(app: tauri::AppHandle, req: CreateRequest) -> Result<ProjectDocument, String> {
+    let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
     let document = new_project_document(req)?;
     save_project_to_dir(&document, &projects_dir(&app)?)?;
     Ok(document)
@@ -2669,7 +3068,7 @@ fn list_projects_blocking(
                 continue;
             }
         };
-        let document = match load_project_from_content(&content, &canonical_path) {
+        let document = match decode_project_content(&content) {
             Ok(document) => document,
             Err(error) => {
                 eprintln!(
@@ -2743,7 +3142,7 @@ fn list_projects_in_dir(dir: &Path) -> Result<Vec<ProjectSummary>, String> {
                 continue;
             }
         };
-        let mut document = match load_project_from_content(&source_content, &path) {
+        let mut document = match decode_project_content(&source_content) {
             Ok(document) => document,
             Err(error) => {
                 eprintln!(
@@ -2771,7 +3170,6 @@ fn list_projects_in_dir(dir: &Path) -> Result<Vec<ProjectSummary>, String> {
                 );
             }
         }
-        update_media_missing(&mut document, &path);
         let canonical_path = fs::canonicalize(&path).unwrap_or(path);
         projects.push(project_summary(document, &canonical_path));
     }
@@ -2782,12 +3180,15 @@ fn list_projects_in_dir(dir: &Path) -> Result<Vec<ProjectSummary>, String> {
 
 #[tauri::command]
 fn open_project(app: tauri::AppHandle, id: String) -> Result<ProjectDocument, String> {
+    let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
     let dir = projects_dir(&app)?;
     let path = project_path(&dir, &id)?;
     let source_content =
         read_project_file(&path).map_err(|e| format!("Could not read project: {e}"))?;
     let saved_content = migrate_project_content_if_needed(&path, source_content)?;
-    load_project_from_content(&saved_content, &path)
+    let mut document = decode_project_content(&saved_content)?;
+    refresh_approved_media(&mut document, &path, &HashSet::new());
+    Ok(document)
 }
 
 #[tauri::command]
@@ -2797,20 +3198,61 @@ fn save_project(
     mut document: ProjectDocument,
     sessions: State<'_, ProjectSessions>,
 ) -> Result<ProjectDocument, String> {
+    let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
     document.modified_at = now_millis()?;
     for media in &mut document.media {
         media.missing = false;
     }
     let directory = projects_dir(&app)?;
     save_legacy_project(sessions.inner(), &document, &directory)?;
-    let path = project_path(&directory, &document.id)?;
-    update_media_missing(&mut document, &path);
+    for media in &mut document.media {
+        media.missing = true;
+    }
     Ok(document)
 }
 
 #[derive(Deserialize)]
 struct MediaPathsRequest {
     paths: Vec<String>,
+}
+
+#[tauri::command]
+async fn pick_session_media(
+    window: tauri::WebviewWindow,
+    session_id: String,
+    title: String,
+    filter: String,
+    extensions: Vec<String>,
+    multiple: bool,
+) -> Result<Vec<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    tauri::async_runtime::spawn_blocking(move || {
+        let app = window.app_handle();
+        media_project_path(app, &session_id)?;
+        let extensions: Vec<_> = extensions.iter().map(String::as_str).collect();
+        let dialog = window
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title(title)
+            .add_filter(filter, &extensions);
+        let selected = if multiple {
+            dialog.blocking_pick_files().unwrap_or_default()
+        } else {
+            dialog.blocking_pick_file().into_iter().collect()
+        };
+        let mut paths = Vec::new();
+        for selected in selected {
+            let path = selected.into_path().map_err(|e| e.to_string())?;
+            if path.is_absolute() {
+                add_approved_media_path(app, &session_id, &path)?;
+                paths.push(path.to_string_lossy().into_owned());
+            }
+        }
+        Ok(paths)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[derive(Deserialize)]
@@ -3056,7 +3498,7 @@ fn validate_wave_length(path: &Path) -> Result<(), String> {
 }
 
 fn create_media_reference(path: String) -> Result<MediaReference, String> {
-    let file = fs::canonicalize(&path)
+    let file = canonical_local_media_path(Path::new(&path))
         .map_err(|error| format!("Le fichier média est inaccessible : {error}"))?;
     if !file.is_file() {
         return Err(format!(
@@ -3159,10 +3601,52 @@ fn create_media_references_from_paths(paths: Vec<String>) -> Result<Vec<MediaRef
 }
 
 #[tauri::command]
-async fn create_media_references(req: MediaPathsRequest) -> Result<Vec<MediaReference>, String> {
-    tauri::async_runtime::spawn_blocking(move || create_media_references_from_paths(req.paths))
-        .await
-        .map_err(|error| format!("L'analyse des médias a échoué : {error}"))?
+async fn create_media_references(
+    app: tauri::AppHandle,
+    req: MediaPathsRequest,
+    session_id: String,
+    locale: Option<String>,
+) -> Result<Vec<MediaReference>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let project_path = media_project_path(&app, &session_id)?;
+        let base = Path::new(project_path.as_deref().unwrap_or_default());
+        let paths: Vec<_> = req
+            .paths
+            .iter()
+            .map(|path| resolve_media_path(path, base))
+            .collect();
+        if paths.iter().any(|path| !path.is_absolute()) {
+            return Err("mediaPreviewDenied".into());
+        }
+        if paths.iter().any(|path| {
+            require_media_reference(&app, &session_id, &path.to_string_lossy()).is_err()
+        }) && !confirm_media(&app, locale.as_deref() == Some("fr"), Some(&paths))
+        {
+            return Ok(Vec::new());
+        }
+        let references = create_media_references_from_paths(
+            paths
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
+        )?;
+        let state = app.state::<ProjectSessions>();
+        state
+            .sessions
+            .lock()
+            .map_err(|e| e.to_string())?
+            .get_mut(&session_id)
+            .ok_or("mediaPreviewDenied")?
+            .media_paths
+            .extend(
+                paths
+                    .into_iter()
+                    .chain(references.iter().map(|media| PathBuf::from(&media.path))),
+            );
+        Ok(references)
+    })
+    .await
+    .map_err(|error| format!("L'analyse des médias a échoué : {error}"))?
 }
 
 fn canonical_video_preview_path(path: &Path) -> Result<PathBuf, String> {
@@ -3181,7 +3665,7 @@ fn canonical_video_preview_path(path: &Path) -> Result<PathBuf, String> {
     if !path.is_absolute() {
         return Err("Le chemin de la vidéo doit être absolu.".into());
     }
-    let canonical = fs::canonicalize(path)
+    let canonical = canonical_local_media_path(path)
         .map_err(|error| format!("La vidéo est introuvable ou inaccessible : {error}"))?;
     if !canonical.is_file() {
         return Err("Le chemin sélectionné ne désigne pas un fichier vidéo.".into());
@@ -3210,7 +3694,7 @@ fn canonical_audio_preview_path(
         {
             return Err("Le chemin du projet est invalide pour résoudre cet audio.".into());
         }
-        let project_path = fs::canonicalize(project_path)
+        let project_path = canonical_local_media_path(project_path)
             .map_err(|error| format!("Le projet est introuvable ou inaccessible : {error}"))?;
         if !project_path.is_file() {
             return Err("Le chemin du projet ne désigne pas un fichier.".into());
@@ -3232,7 +3716,7 @@ fn canonical_audio_preview_path(
     if !is_supported_audio {
         return Err("Le média sélectionné n'est pas un audio pris en charge.".into());
     }
-    let canonical = fs::canonicalize(&candidate)
+    let canonical = canonical_local_media_path(&candidate)
         .map_err(|error| format!("L'audio est introuvable ou inaccessible : {error}"))?;
     if !canonical.is_file() {
         return Err("Le chemin sélectionné ne désigne pas un fichier audio.".into());
@@ -3248,49 +3732,137 @@ fn canonical_audio_preview_path(
 fn allow_video_preview(
     app: tauri::AppHandle,
     path: String,
-    project_path: Option<String>,
+    session_id: String,
 ) -> Result<String, String> {
-    authorize_media_preview(
-        &app.asset_protocol_scope(),
-        MediaType::Video,
-        &path,
-        project_path.as_deref(),
-    )
+    authorize_media_preview(&app, MediaType::Video, &path, &session_id)
 }
 
 #[tauri::command]
 fn allow_audio_preview(
     app: tauri::AppHandle,
     path: String,
-    project_path: Option<String>,
+    session_id: String,
 ) -> Result<String, String> {
-    authorize_media_preview(
-        &app.asset_protocol_scope(),
-        MediaType::Audio,
-        &path,
-        project_path.as_deref(),
-    )
+    authorize_media_preview(&app, MediaType::Audio, &path, &session_id)
 }
 
 #[tauri::command]
-fn playable_media_url(app: tauri::AppHandle, path: String) -> Result<Option<String>, String> {
-    #[cfg(target_os = "linux")]
-    return linux_media::playable_media_url(app, path);
-    #[cfg(not(target_os = "linux"))]
+fn playable_media_url(
+    app: tauri::AppHandle,
+    path: String,
+    session_id: String,
+) -> Result<String, String> {
+    media_server(&app)?
+        .authorized_url(Path::new(&path), &session_id)
+        .ok_or_else(|| "mediaPreviewDenied".into())
+}
+
+fn media_server(
+    app: &tauri::AppHandle,
+) -> Result<State<'_, Arc<media_server::MediaServer>>, String> {
+    app.try_state()
+        .ok_or_else(|| "mediaStreamUnavailable".into())
+}
+
+fn media_is_authorized(app: &tauri::AppHandle, path: &Path, session: &str) -> bool {
+    media_server(app).is_ok_and(|server| server.authorized_url(path, session).is_some())
+}
+
+fn media_project_path(app: &tauri::AppHandle, session: &str) -> Result<Option<String>, String> {
+    let sessions = app.state::<ProjectSessions>();
+    let active = sessions
+        .sessions
+        .lock()
+        .map_err(|error| error.to_string())?;
+    let path = &active.get(session).ok_or("mediaPreviewDenied")?.path;
+    Ok((!path.as_os_str().is_empty()).then(|| path.to_string_lossy().into_owned()))
+}
+
+fn add_approved_media_path(
+    app: &tauri::AppHandle,
+    session: &str,
+    path: &Path,
+) -> Result<(), String> {
+    let sessions = app.state::<ProjectSessions>();
+    let mut active = sessions.sessions.lock().map_err(|e| e.to_string())?;
+    active
+        .get_mut(session)
+        .ok_or("mediaPreviewDenied")?
+        .media_paths
+        .insert(path.into());
+    Ok(())
+}
+
+fn require_media_reference(
+    app: &tauri::AppHandle,
+    session: &str,
+    path: &str,
+) -> Result<Option<String>, String> {
+    let sessions = app.state::<ProjectSessions>();
+    let active = sessions.sessions.lock().map_err(|e| e.to_string())?;
+    let session = active.get(session).ok_or("mediaPreviewDenied")?;
+    if !session
+        .media_paths
+        .contains(&resolve_media_path(path, &session.path))
     {
-        let _ = (app, path);
-        Ok(None)
+        return Err("mediaPreviewDenied".into());
     }
+    Ok((!session.path.as_os_str().is_empty()).then(|| session.path.to_string_lossy().into_owned()))
+}
+
+fn grant_media(app: &tauri::AppHandle, path: &Path, session: &str) -> Result<String, String> {
+    let sessions = app.state::<ProjectSessions>();
+    let active = sessions
+        .sessions
+        .lock()
+        .map_err(|error| error.to_string())?;
+    if !active.contains_key(session) {
+        return Err("mediaPreviewDenied".into());
+    }
+    // Hold the session lock until registration, in the same order as close.
+    media_server(app)?.register(path, Some(session))
+}
+
+fn generated_media_path(path: &Path) -> Result<PathBuf, String> {
+    let parent = path.parent().ok_or("mediaPreviewDenied")?;
+    let name = path.file_name().ok_or("mediaPreviewDenied")?;
+    Ok(parent
+        .canonicalize()
+        .map_err(|error| error.to_string())?
+        .join(name))
+}
+
+fn generated_media_url(
+    app: &tauri::AppHandle,
+    path: &Path,
+    session: &str,
+) -> Result<String, String> {
+    grant_media(app, &generated_media_path(path)?, session)
+}
+
+fn check_original_media_path(app: &tauri::AppHandle, path: &Path) -> Result<(), String> {
+    let proxy_cache = test_paths::dir(app, "cache")?.join("validated-video-proxies");
+    // Proxy aliases and cache files may only be granted by proxy generation.
+    if proxy_cache
+        .canonicalize()
+        .is_ok_and(|root| path.starts_with(root))
+    {
+        return Err("mediaPreviewDenied".into());
+    }
+    Ok(())
 }
 
 fn authorize_media_preview(
-    scope: &tauri::scope::fs::Scope,
+    app: &tauri::AppHandle,
     media_type: MediaType,
     path: &str,
-    project_path: Option<&str>,
+    session: &str,
 ) -> Result<String, String> {
-    resolve_media_preview(media_type, path, project_path, |path| {
-        authorize_preview_file(scope, path)
+    let project_path = require_media_reference(app, session, path)?;
+    resolve_media_preview(media_type, path, project_path.as_deref(), |path| {
+        check_original_media_path(app, path)?;
+        add_approved_media_path(app, session, path)?;
+        grant_media(app, path, session).map(|_| ())
     })
 }
 
@@ -3312,16 +3884,6 @@ fn resolve_media_preview(
     };
     allow(&canonical)?;
     Ok(canonical.to_string_lossy().into_owned())
-}
-
-fn authorize_preview_file(scope: &tauri::scope::fs::Scope, path: &Path) -> Result<(), String> {
-    if !scope.is_forbidden(path) {
-        scope.allow_file(path).map_err(|error| error.to_string())?;
-        if scope.is_allowed(path) {
-            return Ok(());
-        }
-    }
-    Err("L’accès au fichier est refusé pour l’aperçu.".into())
 }
 
 const IMAGE_THUMBNAIL_MAX_SIZE: i32 = 128;
@@ -3463,7 +4025,7 @@ fn canonical_image_thumbnail_source(
         {
             return Err("Le chemin du projet est invalide pour résoudre cette image.".into());
         }
-        let project_path = fs::canonicalize(project_path)
+        let project_path = canonical_local_media_path(project_path)
             .map_err(|error| format!("Le projet est introuvable ou inaccessible : {error}"))?;
         if !project_path.is_file() {
             return Err("Le chemin du projet ne désigne pas un fichier.".into());
@@ -3479,7 +4041,7 @@ fn canonical_image_thumbnail_source(
             "Le format de cette image n’est pas pris en charge pour les miniatures.".into(),
         );
     }
-    let canonical = fs::canonicalize(&candidate)
+    let canonical = canonical_local_media_path(&candidate)
         .map_err(|error| format!("L’image est introuvable ou inaccessible : {error}"))?;
     if !canonical.is_file() {
         return Err("Le chemin de l’image ne désigne pas un fichier.".into());
@@ -3508,7 +4070,7 @@ fn canonical_video_thumbnail_source(
         {
             return Err("Le chemin du projet est invalide pour résoudre cette vidéo.".into());
         }
-        let project_path = fs::canonicalize(project_path)
+        let project_path = canonical_local_media_path(project_path)
             .map_err(|error| format!("Le projet est introuvable ou inaccessible : {error}"))?;
         if !project_path.is_file() {
             return Err("Le chemin du projet ne désigne pas un fichier.".into());
@@ -3524,7 +4086,7 @@ fn canonical_video_thumbnail_source(
             "Le format de cette vidéo n’est pas pris en charge pour les miniatures.".into(),
         );
     }
-    let canonical = fs::canonicalize(&candidate)
+    let canonical = canonical_local_media_path(&candidate)
         .map_err(|error| format!("La vidéo est introuvable ou inaccessible : {error}"))?;
     if !canonical.is_file() {
         return Err("Le chemin de la vidéo ne désigne pas un fichier.".into());
@@ -3730,20 +4292,20 @@ fn create_audio_waveform_cache(path: &Path, cache_dir: &Path) -> Result<PathBuf,
 async fn get_audio_waveform(
     app: tauri::AppHandle,
     path: String,
-    project_path: Option<String>,
+    session_id: String,
 ) -> Result<String, String> {
+    let project_path = require_media_reference(&app, &session_id, &path)?;
     let cache_dir = test_paths::dir(&app, "cache")?.join("audio-waveforms");
+    let owner = app.clone();
     let waveform_path = tauri::async_runtime::spawn_blocking(move || {
         let source =
             canonical_audio_preview_path(Path::new(&path), project_path.as_deref().map(Path::new))?;
+        check_original_media_path(&owner, &source)?;
         create_audio_waveform_cache(&source, &cache_dir)
     })
     .await
     .map_err(|error| format!("L’analyse de la forme d’onde a échoué : {error}"))??;
-    app.asset_protocol_scope()
-        .allow_file(&waveform_path)
-        .map_err(|error| format!("Impossible d’autoriser l’accès à la forme d’onde : {error}"))?;
-    Ok(waveform_path.to_string_lossy().into_owned())
+    generated_media_url(&app, &waveform_path, &session_id)
 }
 
 fn is_valid_cached_thumbnail(path: &Path) -> bool {
@@ -4275,58 +4837,53 @@ fn trim_video_thumbnail_cache(cache_dir: &Path) {
 async fn get_image_thumbnail(
     app: tauri::AppHandle,
     path: String,
-    project_path: Option<String>,
+    session_id: String,
 ) -> Result<String, String> {
+    let project_path = require_media_reference(&app, &session_id, &path)?;
     let cache_dir = test_paths::dir(&app, "cache")?.join("media-thumbnails");
+    let owner = app.clone();
     let thumbnail_path = tauri::async_runtime::spawn_blocking(move || {
         let source = canonical_image_thumbnail_source(
             Path::new(&path),
             project_path.as_deref().map(Path::new),
         )?;
+        check_original_media_path(&owner, &source)?;
         create_image_thumbnail_cache(&source, &cache_dir)
     })
     .await
     .map_err(|error| format!("La création de la miniature a échoué : {error}"))??;
-    app.asset_protocol_scope()
-        .allow_file(&thumbnail_path)
-        .map_err(|error| format!("Impossible d’autoriser l’accès à la miniature : {error}"))?;
-    Ok(thumbnail_path.to_string_lossy().into_owned())
+    generated_media_url(&app, &thumbnail_path, &session_id)
 }
 
 #[tauri::command]
 fn allow_image_preview(
     app: tauri::AppHandle,
     path: String,
-    project_path: Option<String>,
+    session_id: String,
 ) -> Result<String, String> {
-    authorize_media_preview(
-        &app.asset_protocol_scope(),
-        MediaType::Image,
-        &path,
-        project_path.as_deref(),
-    )
+    authorize_media_preview(&app, MediaType::Image, &path, &session_id)
 }
 
 #[tauri::command]
 async fn get_video_thumbnail(
     app: tauri::AppHandle,
     path: String,
-    project_path: Option<String>,
+    session_id: String,
 ) -> Result<String, String> {
+    let project_path = require_media_reference(&app, &session_id, &path)?;
     let cache_dir = test_paths::dir(&app, "cache")?.join("media-thumbnails");
+    let owner = app.clone();
     let thumbnail_path = tauri::async_runtime::spawn_blocking(move || {
         let source = canonical_video_thumbnail_source(
             Path::new(&path),
             project_path.as_deref().map(Path::new),
         )?;
+        check_original_media_path(&owner, &source)?;
         create_video_thumbnail_cache(&source, &cache_dir)
     })
     .await
     .map_err(|error| format!("La création de la miniature a échoué : {error}"))??;
-    app.asset_protocol_scope()
-        .allow_file(&thumbnail_path)
-        .map_err(|error| format!("Impossible d’autoriser l’accès à la miniature : {error}"))?;
-    Ok(thumbnail_path.to_string_lossy().into_owned())
+    generated_media_url(&app, &thumbnail_path, &session_id)
 }
 
 #[cfg(test)]
@@ -4429,11 +4986,12 @@ async fn get_video_thumbnails(
     webview: tauri::Webview,
     path: String,
     times_seconds: Vec<f64>,
-    project_path: Option<String>,
+    session_id: String,
     allow_partial: Option<bool>,
     request_id: Option<String>,
     on_thumbnail: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<Vec<Option<String>>, String> {
+    let project_path = require_media_reference(&app, &session_id, &path)?;
     if times_seconds.is_empty() || times_seconds.len() > VIDEO_THUMBNAIL_BATCH_LIMIT {
         return Err(format!(
             "Une requête de miniatures doit contenir entre 1 et {VIDEO_THUMBNAIL_BATCH_LIMIT} instants."
@@ -4460,9 +5018,7 @@ async fn get_video_thumbnails(
         None
     };
     let on_thumbnail = on_thumbnail.map(|channel| channel.channel_on(webview));
-    let progressive = on_thumbnail.is_some();
-    let owner = app.clone();
-    let thumbnail_paths = tauri::async_runtime::spawn_blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || {
         let _job = job;
         let check = || {
             if cancelled.load(Ordering::Relaxed) {
@@ -4481,6 +5037,8 @@ async fn get_video_thumbnails(
             Path::new(&path),
             project_path.as_deref().map(Path::new),
         )?;
+        check_original_media_path(&app, &source)?;
+        let mut urls = vec![None; times_seconds.len()];
         read_video_thumbnail_batch(
             &source,
             &cache_dir,
@@ -4488,41 +5046,25 @@ async fn get_video_thumbnails(
             allow_partial.unwrap_or(false),
             &check,
             |index, path| {
+                let url = path
+                    .map(|path| generated_media_url(&app, path, &session_id))
+                    .transpose()?;
                 if let Some(channel) = &on_thumbnail {
-                    if let Some(path) = path {
-                        allow_video_thumbnail(&owner, path)?;
-                    }
                     channel
                         .send(VideoThumbnailEvent::Frame {
                             index,
-                            path: path.map(|path| path.to_string_lossy().into_owned()),
+                            path: url.clone(),
                         })
                         .map_err(|error| error.to_string())?;
                 }
+                urls[index] = url;
                 Ok(())
             },
-        )
+        )?;
+        Ok(urls)
     })
     .await
-    .map_err(|error| format!("La création des miniatures a échoué : {error}"))??;
-    if !progressive {
-        for path in thumbnail_paths.iter().flatten() {
-            allow_video_thumbnail(&app, path)?;
-        }
-    }
-    Ok(thumbnail_paths
-        .iter()
-        .map(|path| {
-            path.as_ref()
-                .map(|path| path.to_string_lossy().into_owned())
-        })
-        .collect())
-}
-
-fn allow_video_thumbnail(app: &tauri::AppHandle, path: &Path) -> Result<(), String> {
-    app.asset_protocol_scope()
-        .allow_file(path)
-        .map_err(|error| format!("Impossible d’autoriser l’accès à une miniature : {error}"))
+    .map_err(|error| format!("La création des miniatures a échoué : {error}"))?
 }
 
 #[tauri::command]
@@ -4531,11 +5073,16 @@ async fn get_project_thumbnail(
     path: String,
 ) -> Result<Option<String>, String> {
     let cache_dir = test_paths::dir(&app, "cache")?.join("media-thumbnails");
+    let owner = app.clone();
     let thumbnail_path = tauri::async_runtime::spawn_blocking(move || {
         let project_path = canonical_existing_project_path(Path::new(&path))?;
         let content = read_project_file(&project_path)
             .map_err(|error| format!("Impossible de lire le projet : {error}"))?;
-        let document = load_project_from_content(&content, &project_path)?;
+        let mut document = decode_project_content(&content)?;
+        if !has_media_approval(&owner, &document, &project_path) {
+            return Ok(None);
+        }
+        update_media_missing(&mut document, &project_path);
 
         for media in document.media.iter().filter(|media| !media.missing) {
             let source = Path::new(&media.path);
@@ -4558,19 +5105,18 @@ async fn get_project_thumbnail(
     let Some(thumbnail_path) = thumbnail_path else {
         return Ok(None);
     };
-    app.asset_protocol_scope()
-        .allow_file(&thumbnail_path)
-        .map_err(|error| format!("Impossible d’autoriser l’accès à la miniature : {error}"))?;
-    Ok(Some(thumbnail_path.to_string_lossy().into_owned()))
+    // The home screen can show a derived thumbnail without opening a session.
+    media_server(&app)?
+        .register(&generated_media_path(&thumbnail_path)?, None)
+        .map(Some)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let context = tauri::generate_context!();
-    #[cfg(target_os = "linux")]
     let (context, media_server) = {
         let mut context = context;
-        let server = linux_media::MediaServer::bind().ok();
+        let server = media_server::MediaServer::bind().ok();
         if let Some((server, _)) = &server {
             let security = &mut context.config_mut().app.security;
             server.allow_in_csp(&mut security.csp);
@@ -4579,16 +5125,23 @@ pub fn run() {
         (context, server)
     };
     tauri::Builder::default()
+        .manage(app_updates::AppUpdates::default())
         .manage(ProjectSessions::default())
         .manage(ExportJobs::default())
         .manage(ProxyJobs::default())
         .manage(VideoThumbnailJobs::default())
         .manage(MusicJobs::default())
         .manage(ShotJobs::default())
+        .manage(derush_consent::DerushConsent::default())
         .manage(semantic_search::SemanticJobs::default())
         .manage(semantic_search::LibraryMutation::default())
         .manage(local_agent::AgentState::default())
         .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && window.state::<app_updates::AppUpdates>().installing()
+            {
+                api.prevent_close();
+            }
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 window.state::<ExportJobs>().cancel_owner(window.label());
                 window.state::<ProxyJobs>().cancel_owner(window.label());
@@ -4611,19 +5164,25 @@ pub fn run() {
             }
         })
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
+            if let Some(window) = app.get_webview_window("main") {
+                app_updates::AppUpdates::register_profile(&window);
+            }
             #[cfg(windows)]
             external_process::set_managed_media_root(test_paths::dir(app.handle(), "local-data")?);
-            #[cfg(target_os = "linux")]
             if let Some((server, listener)) = media_server {
-                server.serve(listener, app.asset_protocol_scope());
+                server.serve(listener);
                 app.manage(server);
             }
-            #[cfg(not(any(windows, target_os = "linux")))]
-            let _ = app;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            app_updates::app_update_status,
+            app_updates::check_app_update,
+            app_updates::download_app_update,
+            app_updates::cancel_app_update,
+            app_updates::apply_app_update,
             create_draft_session,
             create_project_at_path,
             create_project_from_document_at_path,
@@ -4637,11 +5196,13 @@ pub fn run() {
             open_project_folder,
             open_recent_project_folder,
             remove_recent_project,
+            trash_recent_project,
             create_project,
             list_projects,
             open_project,
             save_project,
             create_media_references,
+            pick_session_media,
             allow_video_preview,
             allow_audio_preview,
             playable_media_url,
@@ -4661,6 +5222,11 @@ pub fn run() {
             intelligence_settings::read_intelligence_settings,
             analyze_video_shots,
             shot_analysis::list_indexed_sources,
+            shot_analysis::authorize_derush_sources,
+            derush_consent::read_derush_consent,
+            derush_consent::resolve_derush_consent,
+            shot_analysis::set_derush_retired,
+            shot_analysis::relink_derush_source,
             shot_analysis::remove_indexed_sources,
             semantic_search::semantic_model_status,
             wd_tagger::wd_tagger_status,
@@ -4698,12 +5264,16 @@ pub fn run() {
                 app.state::<MusicJobs>().cancel_all();
                 app.state::<ShotJobs>().cancel_all();
                 app.state::<semantic_search::SemanticJobs>().cancel_all();
-                analysis_worker::SEMANTIC.retire();
-                analysis_worker::TAGGER.retire();
-                analysis_worker::CUTS.retire();
-                app.state::<local_agent::AgentState>().stop(None);
+                retire_idle_workers(app);
             }
         });
+}
+
+fn retire_idle_workers(app: &tauri::AppHandle) {
+    analysis_worker::SEMANTIC.retire();
+    analysis_worker::TAGGER.retire();
+    analysis_worker::CUTS.retire();
+    app.state::<local_agent::AgentState>().stop(None);
 }
 
 #[cfg(test)]
@@ -5545,6 +6115,42 @@ mod tests {
     }
 
     #[test]
+    fn project_trash_plan_excludes_recovery_of_a_copy_with_the_same_id() {
+        let dir = temp_dir();
+        let sessions = ProjectSessions::default();
+        let document = sample();
+        let recoveries = dir.join("recoveries");
+        let approval = dir.join("approval");
+        fs::write(&approval, b"owned approval").unwrap();
+        let mut fixtures = Vec::new();
+        for name in ["original.amvproj", "copy.amvproj"] {
+            let path = dir.join(name);
+            save_project_to_path(&document, &path, ProjectWriteMode::CreateNew).unwrap();
+            let opened = open_project_file(&sessions, &path).unwrap();
+            let mut unsaved = opened.document.clone();
+            unsaved.name = "Unsaved name".into();
+            let recovery = save_recovery_snapshot(
+                &sessions,
+                &recoveries,
+                Some(&opened.session_id),
+                None,
+                unsaved,
+            )
+            .unwrap()
+            .unwrap();
+            fixtures.push((
+                canonical_existing_project_path(&path).unwrap(),
+                recovery_snapshot_file(&recoveries, &recovery.recovery_id).unwrap(),
+            ));
+        }
+        let plan = exclusive_project_files(&fixtures[0].0, &recoveries, &approval, &document.id);
+        assert_eq!(plan.len(), 2);
+        assert!(plan.contains(&approval) && plan.contains(&fixtures[0].1));
+        assert!(!plan.contains(&fixtures[1].1));
+        cleanup(&dir);
+    }
+
+    #[test]
     fn confirmed_recovery_discard_removes_only_the_selected_snapshot() {
         let dir = temp_dir();
         let recovery_dir = dir.join("recovery");
@@ -5581,6 +6187,133 @@ mod tests {
             .unwrap()
             .media[0]
             .missing
+    }
+
+    #[test]
+    fn project_media_approval_tracks_references_and_skips_unapproved_media() {
+        let dir = temp_dir();
+        let project_path = dir.join("project.amvproj");
+        fs::write(dir.join("clip.mp4"), b"fixture").unwrap();
+        let mut document = document_with_media_path("clip.mp4");
+        let original = media_approval_fingerprint(&document, &project_path).unwrap();
+        document.name.push_str(" renamed");
+        assert_eq!(
+            media_approval_fingerprint(&document, &project_path).unwrap(),
+            original
+        );
+        refresh_approved_media(&mut document, &project_path, &HashSet::new());
+        assert!(document.media[0].missing);
+        let approved = project_media_paths(&document, &project_path);
+        refresh_approved_media(&mut document, &project_path, &approved);
+        assert!(!document.media[0].missing);
+        document.studio_sources = Some(vec!["other.mp4".into()]);
+        assert_ne!(
+            media_approval_fingerprint(&document, &project_path).unwrap(),
+            original
+        );
+        document.studio_sources = None;
+        document.media[0].path = "replacement.mp4".into();
+        assert_ne!(
+            media_approval_fingerprint(&document, &project_path).unwrap(),
+            original
+        );
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn project_media_approval_cannot_be_granted_by_project_json() {
+        let dir = temp_dir();
+        let project_path = dir.join("project.amvproj");
+        fs::write(dir.join("clip.mp4"), b"fixture").unwrap();
+        let mut document = serde_json::to_value(document_with_media_path("clip.mp4")).unwrap();
+        document["media_approved"] = serde_json::json!(true);
+        document["media_paths"] = serde_json::json!(["clip.mp4"]);
+        document["media_authorizations"] = serde_json::json!({"approved": true});
+        let sessions = ProjectSessions::default();
+        let opened = register_project_session(
+            &sessions,
+            project_path,
+            serde_json::to_vec(&document).unwrap(),
+        )
+        .unwrap();
+        assert!(opened.document.media[0].missing);
+        assert!(
+            sessions.sessions.lock().unwrap()[&opened.session_id]
+                .media_paths
+                .is_empty()
+        );
+        cleanup(&dir);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn project_media_rejects_non_local_windows_namespaces_before_drive_lookup() {
+        for path in [
+            r"\\media.invalid\library\clip.mp4",
+            r"\\?\UNC\media.invalid\library\clip.mp4",
+            "//media.invalid/library/clip.mp4",
+            r"\\.\C:\clip.mp4",
+            r"C:clip.mp4",
+        ] {
+            assert_eq!(windows_media_drive(&mut Path::new(path).components()), None);
+        }
+        for path in [
+            r"C:\media\clip.mp4",
+            r"\\?\C:\media\clip.mp4",
+            "C:/media/clip.mp4",
+        ] {
+            assert_eq!(
+                windows_media_drive(&mut Path::new(path).components()),
+                Some(b'C')
+            );
+        }
+    }
+
+    #[test]
+    fn project_media_local_link_resolves_to_its_target_for_preview() {
+        let dir = temp_dir();
+        let project_path = dir.join("project.amvproj");
+        let originals = dir.join("originals");
+        let video = originals.join("clip.mp4");
+        let link = dir.join("linked");
+        fs::create_dir(&originals).unwrap();
+        fs::write(&project_path, b"project fixture").unwrap();
+        fs::write(&video, b"video fixture").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("originals", &link).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+
+            // Directory junctions exercise reparse-point resolution without symlink privileges.
+            let result = Command::new("cmd.exe")
+                .args(["/D", "/C"])
+                .raw_arg(r#"mklink /J "%AMV_TEST_MEDIA_LINK%" "%AMV_TEST_MEDIA_TARGET%""#)
+                .env("AMV_TEST_MEDIA_LINK", &link)
+                .env("AMV_TEST_MEDIA_TARGET", &originals)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+
+        assert!(!load_media_missing(&project_path, "linked/clip.mp4"));
+        let target = fs::canonicalize(video).unwrap();
+        let preview = resolve_media_preview(
+            MediaType::Video,
+            "linked/clip.mp4",
+            project_path.to_str(),
+            |allowed| {
+                assert_eq!(allowed, target);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(Path::new(&preview), target);
+        cleanup(&dir);
     }
 
     #[test]
@@ -7370,23 +8103,31 @@ mod tests {
         let restarted = ProjectSessions::default();
         let restored =
             restore_recovery_snapshot(&restarted, &recoveries, &snapshot.recovery_id).unwrap();
-        assert_preview(&restored.document, restored.path.as_deref().unwrap());
-        let saved = save_project_in_session(
-            &restarted,
-            restored.session_id.as_deref().unwrap(),
-            restored.document,
-        )
-        .unwrap();
+        let approve = |sessions: &ProjectSessions, response: &mut ProjectSessionResponse| {
+            assert!(response.document.media.iter().all(|media| media.missing));
+            let paths = project_media_paths(&response.document, Path::new(&response.path));
+            apply_media_approval(sessions, response, paths).unwrap();
+        };
+        let mut restored = ProjectSessionResponse {
+            document: restored.document,
+            path: restored.path.unwrap(),
+            session_id: restored.session_id.unwrap(),
+        };
+        approve(&restarted, &mut restored);
+        assert_preview(&restored.document, &restored.path);
+        let saved =
+            save_project_in_session(&restarted, &restored.session_id, restored.document).unwrap();
         assert_preview(&saved.document, &saved.path);
         drop(restarted);
 
         let reopened_sessions = ProjectSessions::default();
-        let reopened = open_project_file(&reopened_sessions, &path).unwrap();
+        let mut reopened = open_project_file(&reopened_sessions, &path).unwrap();
+        approve(&reopened_sessions, &mut reopened);
         assert_preview(&reopened.document, &reopened.path);
 
         let destination = dir.join("copies");
         fs::create_dir(&destination).unwrap();
-        let copied = create_project_from_document_file(
+        let mut copied = create_project_from_document_file(
             &reopened_sessions,
             &destination.join("Save as.amvproj"),
             reopened.document,
@@ -7400,6 +8141,7 @@ mod tests {
                 .iter()
                 .all(|media| Path::new(&media.path).is_absolute())
         );
+        approve(&reopened_sessions, &mut copied);
         assert_preview(&copied.document, &copied.path);
 
         let detached =
@@ -7414,13 +8156,14 @@ mod tests {
                 .iter()
                 .all(|media| Path::new(&media.path).is_absolute())
         );
-        let copied = create_project_from_document_file(
+        let mut copied = create_project_from_document_file(
             &reopened_sessions,
             &destination.join("Restored.amvproj"),
             detached.document,
             None,
         )
         .unwrap();
+        approve(&reopened_sessions, &mut copied);
         assert_preview(&copied.document, &copied.path);
         clear_recovery_id_after_save(&recoveries, &snapshot.recovery_id, &copied.document);
         assert!(find_recovery_snapshot_file(&recoveries, &snapshot.recovery_id).is_err());

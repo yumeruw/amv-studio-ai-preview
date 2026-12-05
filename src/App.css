@@ -411,6 +411,33 @@ button:focus-visible { outline: 1px solid #d7b5eb; outline-offset: 1px; }
 .settings-card dd { margin: 0; color: #bfb5c9; overflow-wrap: anywhere; }
 .settings-card details { padding: 5px 0; }
 .settings-card pre { max-height: 180px; overflow: auto; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.app-update-notice, .app-update-actions, .app-update-progress {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.app-update-notice { margin-block: 12px; }
+.app-update-notice button {
+  color: var(--app-text);
+  background: var(--control-bg);
+  border: 1px solid var(--control-border);
+  border-radius: var(--control-radius);
+  padding: 6px 10px;
+}
+.app-update-notice button:hover { background: #3e2a4d; border-color: #a176b8; }
+.app-update-settings .app-update-actions { margin-block: 12px; }
+.app-update-notes { white-space: pre-wrap; overflow-wrap: anywhere; }
+.app-update-settings h2 { margin-top: 20px; }
+.app-update-settings [role="status"], .app-update-settings code { overflow-wrap: anywhere; }
+.app-update-progress progress { max-width: 100%; accent-color: #a176b8; }
+.app-update-dialog {
+  color: var(--app-text);
+  width: min(460px, calc(100vw - 32px));
+  margin: auto;
+  box-sizing: border-box;
+}
+.app-update-dialog::backdrop { background: rgb(9 5 13 / 75%); }
 .settings-operation progress { max-width: 100%; accent-color: #bd84e5; }
 .settings-card [role="alert"] { max-height: 120px; overflow: auto; overflow-wrap: anywhere; }
 

@@ -24,6 +24,8 @@ export const homeMessages = {
   open: ['Ouvrir', 'Open'],
   reveal: ['Afficher dans le dossier', 'Show in folder'],
   remove: ['Retirer des récents', 'Remove from recent projects'],
+  trashProject: ['Mettre le projet à la corbeille…', 'Move project to trash…'],
+  trashProjectError: ['Impossible de mettre le projet à la corbeille.', 'Could not move the project to trash.'],
   changedOn: ['Modifié le {date}', 'Modified {date}'],
   noDate: ['Date inconnue', 'Unknown date'],
   projectOne: ['{count} projet', '{count} project'],

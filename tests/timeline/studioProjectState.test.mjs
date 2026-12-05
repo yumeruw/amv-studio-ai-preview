@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { forgetRemovedAnalysisSources, readDerushState, readStudioProjectState, writeDerushState, writeStudioProjectState } from '../../node_modules/.cache/amv-timeline-tests/studioProjectState.js';
+import { forgetRemovedAnalysisSources, readDerushState, readGlobalDerushState, readStudioProjectState, removeProjectPathPreferences, writeDerushState, writeGlobalDerushState, writeStudioProjectState } from '../../node_modules/.cache/amv-timeline-tests/studioProjectState.js';
 
 const values = new Map();
 globalThis.localStorage = {
@@ -8,6 +8,7 @@ globalThis.localStorage = {
   key(index) { return [...values.keys()][index] ?? null; },
   getItem(key) { return values.get(key) ?? null; },
   setItem(key, value) { values.set(key, value); },
+  removeItem(key) { values.delete(key); },
 };
 
 test('Studio project settings and its proposal restore independently per project', () => {
@@ -48,4 +49,27 @@ test('derush choices restore and invalid persisted values safely fall back', () 
   values.set([...values.keys()].find((key) => key.includes('project-a.amvproj') && key.startsWith('amv.derush')),
     JSON.stringify({ sources: [], threshold: 999, selectedSource: '', selectedScene: 0 }));
   assert.equal(readDerushState('project-a.amvproj'), undefined);
+});
+
+test('a free session recovers legacy selections and future choices are shared across projects', () => {
+  values.clear();
+  writeDerushState('first.amvproj', { sources: ['one.mp4'], threshold: 40, selectedSource: 'one.mp4', selectedScene: 3 });
+  writeDerushState('second.amvproj', { sources: ['two.mp4', 'one.mp4'], threshold: 10, selectedSource: 'two.mp4', selectedScene: 1 });
+  const recovered = readGlobalDerushState();
+  assert.deepEqual(recovered?.sources, ['two.mp4', 'one.mp4']);
+  const fromFreeSession = { ...recovered, sources: ['three.mp4'], selectedSource: 'three.mp4', selectedScene: 0 };
+  writeGlobalDerushState(fromFreeSession);
+  assert.deepEqual(readGlobalDerushState('first.amvproj'), fromFreeSession);
+  assert.deepEqual(readDerushState('first.amvproj')?.sources, ['one.mp4']);
+});
+
+test('trashing a project only drops preferences tied to its path', () => {
+  const project = { song: 'song.wav', sources: ['one.mp4'], density: 50, engine: 'rust' };
+  writeStudioProjectState('first.amvproj', project);
+  writeStudioProjectState('copy.amvproj', project);
+  const catalogue = readGlobalDerushState();
+  removeProjectPathPreferences('first.amvproj');
+  assert.equal(readStudioProjectState('first.amvproj', 30), undefined);
+  assert.equal(readStudioProjectState('copy.amvproj', 30)?.song, 'song.wav');
+  assert.deepEqual(readGlobalDerushState(), catalogue);
 });

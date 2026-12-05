@@ -68,8 +68,9 @@ function isPlan(value: unknown): value is MontagePlan {
       && cut.startFrame + cut.frames <= plan.frames);
 }
 
-export function readDerushState(projectPath: string): DerushState | undefined {
-  const value = read<DerushState>(key('amv.derush.v1', projectPath));
+const GLOBAL_DERUSH = 'amv.derush.global.v1';
+
+function parseDerushState(value?: DerushState): DerushState | undefined {
   if (!value || !Array.isArray(value.sources) || !Number.isInteger(value.threshold)
     || value.threshold < 1 || value.threshold > 100 || !Number.isInteger(value.selectedScene)
     || value.selectedScene < 0 || typeof value.selectedSource !== 'string') return undefined;
@@ -77,6 +78,43 @@ export function readDerushState(projectPath: string): DerushState | undefined {
     delete value.engine;
   }
   return { ...value, sources: [...new Set(value.sources.filter((item) => typeof item === 'string'))] };
+}
+
+export function readDerushState(projectPath: string): DerushState | undefined {
+  return parseDerushState(read<DerushState>(key('amv.derush.v1', projectPath)));
+}
+
+export function readGlobalDerushState(projectPath?: string): DerushState | undefined {
+  const global = parseDerushState(read<DerushState>(GLOBAL_DERUSH));
+  if (global) return global;
+  let state = projectPath ? readDerushState(projectPath) : undefined;
+  const sources = new Set(state?.sources);
+  try {
+    for (let index = localStorage.length - 1; index >= 0; index--) {
+      const previousKey = localStorage.key(index);
+      if (!previousKey?.startsWith('amv.derush.v1:')) continue;
+      const previous = parseDerushState(read<DerushState>(previousKey));
+      if (!previous) continue;
+      state ??= previous;
+      for (const source of previous.sources) {
+        if (sources.size >= 4096) break;
+        sources.add(source);
+      }
+    }
+  } catch { /* The starting project still provides its own preferences. */ }
+  return state && { ...state, sources: [...sources] };
+}
+
+export function writeGlobalDerushState(value: DerushState) {
+  write(GLOBAL_DERUSH, value);
+}
+
+export function removeProjectPathPreferences(projectPath: string) {
+  try {
+    localStorage.removeItem(key('amv.derush.v1', projectPath));
+    localStorage.removeItem(key('amv.studio-project.v1', projectPath));
+    localStorage.removeItem(`amv-derush-open-folders:${encodeURIComponent(projectPath)}`);
+  } catch { /* Project data is kept separately from these browser preferences. */ }
 }
 
 export function writeDerushState(projectPath: string, value: DerushState) {

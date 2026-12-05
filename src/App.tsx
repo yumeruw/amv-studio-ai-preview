@@ -3,9 +3,10 @@ import InitialSetup from './InitialSetup';
 import { readSetup } from './setupPreferences';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { convertFileSrc } from '@tauri-apps/api/core';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import SettingsScreen from './SettingsScreen';
+import { AppUpdateNotice } from './AppUpdateSettings';
+import { initializeAppUpdates } from './appUpdates';
 import { MediaDependencyControls, useMediaDependencies } from './DependencySetup';
 import OperationErrorContent from './OperationErrorContent';
 import { useLocale } from './LocaleProvider';
@@ -15,6 +16,7 @@ import { FREE_SESSION_NAME, homeMessages } from './homeMessages';
 import { queueTimelineThumbnailTask } from './timelineThumbnailQueue';
 import welcomeArtwork from './assets/branding/Sakura-home-4k.webp';
 import amvMascotLogo from './assets/branding/amv-studio-mascot-ui.png';
+import { removeProjectPathPreferences } from './studioProjectState';
 import {
   closeProjectSession,
   createDraftSession,
@@ -26,6 +28,7 @@ import {
   openRecentProjectFolder,
   openProjectAtPath,
   removeRecentProject,
+  trashRecentProject,
   restoreProjectRecovery,
 } from './projectApi';
 import type {
@@ -45,6 +48,7 @@ interface RecentProjectCardProps {
   onOpen: () => void;
   onReveal: () => void;
   onRemove: () => void;
+  onTrash: () => void;
 }
 
 const MAX_RECENT_THUMBNAILS = 60;
@@ -58,7 +62,6 @@ function requestProjectThumbnail(path: string, version: number): Promise<string 
     return existing.request;
   }
   const request = queueTimelineThumbnailTask(() => getProjectThumbnail(path), () => -1)
-    .then((thumbnailPath) => thumbnailPath ? convertFileSrc(thumbnailPath) : null)
     .catch(() => null)
     .then((url) => {
       if (!url && projectThumbnailRequests.get(path)?.request === request) projectThumbnailRequests.delete(path);
@@ -85,6 +88,7 @@ function RecentProjectCard({
   onOpen,
   onReveal,
   onRemove,
+  onTrash,
 }: RecentProjectCardProps) {
   const { t, date } = useHomeMessages();
   const cardRef = useRef<HTMLLIElement>(null);
@@ -192,6 +196,7 @@ function RecentProjectCard({
             <button type="button" role="menuitem" disabled={disabled} onClick={() => { setMenuOpen(false); onOpen(); }}>{t('open')}</button>
             <button type="button" role="menuitem" disabled={disabled} onClick={() => { setMenuOpen(false); onReveal(); }}>{t('reveal')}</button>
             <button type="button" role="menuitem" disabled={disabled} onClick={() => { setMenuOpen(false); onRemove(); }}>{t('remove')}</button>
+            <button type="button" role="menuitem" disabled={disabled} onClick={() => { setMenuOpen(false); onTrash(); }}>{t('trashProject')}</button>
           </div>
         )}
       </div>
@@ -216,9 +221,11 @@ const createFreeSessionDocument = (): ProjectDocument => {
 
 function App() {
   const { t, count } = useHomeMessages();
+  const { locale } = useLocale();
   const [view, setView] = useState<'setup' | 'welcome' | 'projects' | 'editor' | 'settings'>(() =>
     readSetup(() => localStorage)?.configured ? 'welcome' : 'setup');
   const [settingsReturnView, setSettingsReturnView] = useState<'welcome' | 'projects'>('welcome');
+  const [updatesFirst, setUpdatesFirst] = useState(false);
   const [startWithProjectDialog, setStartWithProjectDialog] = useState(false);
   const [currentProject, setCurrentProject] = useState<ProjectDocument | null>(null);
   const [activeSession, setActiveSession] = useState<ProjectSessionInfo | null>(null);
@@ -242,6 +249,14 @@ function App() {
   const preloadStarted = useRef(false);
   const setupRequired = view === 'setup';
   const mediaDependencies = useMediaDependencies(!setupRequired);
+
+  useEffect(initializeAppUpdates, []);
+
+  const openUpdateSettings = (returnView: 'welcome' | 'projects') => {
+    setSettingsReturnView(returnView);
+    setUpdatesFirst(true);
+    setView('settings');
+  };
 
   useEffect(() => {
     if (setupRequired || preloadStarted.current) return;
@@ -289,9 +304,9 @@ function App() {
     setRestoringRecoveryId(recoveryId);
     setRecoveryError(null);
     try {
-      const restored = await restoreProjectRecovery(recoveryId);
-      const nextSession = restored.session_id && restored.path
-        ? { session_id: restored.session_id, path: restored.path }
+      const restored = await restoreProjectRecovery(recoveryId, locale);
+      const nextSession = restored.session_id
+        ? { session_id: restored.session_id, path: restored.path ?? '' }
         : await createDraftSession(restored.document);
       activeSessionRef.current = nextSession;
       setActiveSession(nextSession);
@@ -360,7 +375,7 @@ function App() {
     setOpeningProjectId(operationId);
     setOpenError(null);
     try {
-      await activateSession(await openProjectAtPath(path));
+      await activateSession(await openProjectAtPath(path, locale));
     } catch (cause) {
       setOpenError(errorMessage(cause, t('openError')));
       void refreshProjects();
@@ -384,7 +399,7 @@ function App() {
       });
       const path = Array.isArray(selected) ? selected[0] : selected;
       if (typeof path === 'string') {
-        await activateSession(await openProjectAtPath(path));
+        await activateSession(await openProjectAtPath(path, locale));
       }
     } catch (cause) {
       setOpenError(errorMessage(cause, t('openError')));
@@ -412,6 +427,25 @@ function App() {
       setRecentProjects((projects) => projects.filter((item) => item.path !== project.path));
     } catch (cause) {
       setRecentActionError(errorMessage(cause, t('removeError')));
+    }
+  };
+
+  const handleTrashRecentProject = async (project: ProjectSummary) => {
+    if (openingProjectRef.current) return;
+    openingProjectRef.current = true;
+    setOpeningProjectId('trash');
+    setRecentActionError(null);
+    try {
+      if (await trashRecentProject(project.path, locale)) {
+        projectThumbnailRequests.delete(project.path);
+        removeProjectPathPreferences(project.path);
+      }
+    } catch (cause) {
+      setRecentActionError(errorMessage(cause, t('trashProjectError')));
+    } finally {
+      openingProjectRef.current = false;
+      setOpeningProjectId(null);
+      void refreshProjects();
     }
   };
 
@@ -491,7 +525,8 @@ function App() {
   }
 
   if (view === 'settings') {
-    return <SettingsScreen mediaDependencies={mediaDependencies} onBack={() => setView(settingsReturnView)} />;
+    return <SettingsScreen initialSection={updatesFirst ? 'updates' : undefined}
+      mediaDependencies={mediaDependencies} onBack={() => setView(settingsReturnView)} />;
   }
 
   if (view === 'welcome') {
@@ -544,6 +579,7 @@ function App() {
             </button>
           </div>
           <MediaDependencyControls status={mediaDependencies} onlyIfNeeded />
+          <AppUpdateNotice open={() => openUpdateSettings('welcome')} />
           {openError && <div className="welcome-error" role="alert"><OperationErrorContent error={openError} fallback={t('openError')} /></div>}
           {listError && <div className="welcome-error" role="alert"><OperationErrorContent error={listError} fallback={t('loadError')} /></div>}
           <nav className="welcome-secondary" aria-label={t('actions')}>
@@ -556,6 +592,7 @@ function App() {
               type="button"
               onClick={() => {
                 setSettingsReturnView('welcome');
+                setUpdatesFirst(false);
                 setView('settings');
               }}
             >
@@ -595,6 +632,7 @@ function App() {
       </header>
 
       <main className="home-main">
+        <AppUpdateNotice open={() => openUpdateSettings('projects')} />
         <section className="home-welcome">
           <div>
             <h1>{t('recent')}</h1>
@@ -649,6 +687,7 @@ function App() {
                   onOpen={() => void handleOpenProject(project.path, project.path)}
                   onReveal={() => void handleRevealRecentProject(project.path)}
                   onRemove={() => void handleRemoveRecentProject(project)}
+                  onTrash={() => void handleTrashRecentProject(project)}
                 />
               ))}
             </ul>

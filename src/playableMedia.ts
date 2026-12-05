@@ -1,22 +1,21 @@
-import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+import { invoke } from '@tauri-apps/api/core';
 import { useEffect, useState } from 'react';
+import { allowVideoPreview } from './projectApi';
 
-// Keep file paths for native media commands. Only HTML media elements use
-// the playback URL, which differs from the asset URL on Linux.
-export async function playableMediaUrl(path: string) {
-  const url = await invoke<string | null>('playable_media_url', { path });
-  return url ?? convertFileSrc(path);
+export function playableMediaUrl(path: string, sessionId: string) {
+  return invoke<string>('playable_media_url', { path, sessionId });
 }
 
-export function usePlayableMediaUrl(source: string) {
-  const [result, setResult] = useState<{ source: string; url?: string; failed?: boolean }>();
+export function usePlayableMediaUrl(source: string, sessionId: string, authorizeVideo = false) {
+  const [result, setResult] = useState<{ source: string; sessionId: string; url?: string; failed?: boolean }>();
   useEffect(() => {
     let active = true;
-    void playableMediaUrl(source).then(
-      (url) => { if (active) setResult({ source, url }); },
-      () => { if (active) setResult({ source, failed: true }); },
+    const authorized = authorizeVideo ? allowVideoPreview(source, sessionId) : Promise.resolve(source);
+    void authorized.then((path) => playableMediaUrl(path, sessionId)).then(
+      (url) => { if (active) setResult({ source, sessionId, url }); },
+      () => { if (active) setResult({ source, sessionId, failed: true }); },
     );
     return () => { active = false; };
-  }, [source]);
-  return result?.source === source ? result : undefined;
+  }, [source, sessionId, authorizeVideo]);
+  return result?.source === source && result.sessionId === sessionId ? result : undefined;
 }

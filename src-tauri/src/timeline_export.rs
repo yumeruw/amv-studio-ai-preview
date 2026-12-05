@@ -16,8 +16,8 @@ use uuid::Uuid;
 
 use super::{
     FrameTime, MediaReference, MediaType, ProjectDocument, TimelineClip, TimelineTrack,
-    canonical_existing_project_path, export_process, project_frame_rate, resolve_media_path,
-    validate_document,
+    canonical_existing_project_path, canonical_local_media_path, export_process,
+    project_frame_rate, resolve_media_path, validate_document,
 };
 
 const EXPORT_CANCELLED: &str = "EXPORT_CANCELLED";
@@ -881,13 +881,15 @@ pub async fn generate_proxy_video(
     session_id: String,
     height: Option<u16>,
 ) -> Result<String, String> {
+    let _work = crate::app_updates::AppUpdates::begin_work(window.app_handle())?;
     let height = height.unwrap_or(720);
     if !matches!(height, 480 | 720) {
         return Err("Invalid preview resolution".into());
     }
     let app = window.app_handle().clone();
+    super::require_media_reference(&app, &session_id, &source)?;
     let canonical_source = super::canonical_video_preview_path(Path::new(&source))?;
-    if !app.asset_protocol_scope().is_allowed(&canonical_source) {
+    if !super::media_is_authorized(&app, &canonical_source, &session_id) {
         return Err("La source vidéo n'est pas autorisée pour l'aperçu.".into());
     }
     let jobs = app.state::<ProxyJobs>();
@@ -945,14 +947,17 @@ pub async fn generate_proxy_video(
             &session_id,
             &destination,
             &directory,
-            app.asset_protocol_scope().is_allowed(&canonical_source),
+            super::media_is_authorized(&app, &canonical_source, &session_id),
             |path| {
-                app.asset_protocol_scope()
-                    .allow_file(path)
-                    .map_err(|e| format!("Impossible d'autoriser le proxy : {e}"))
+                // create_proxy_access holds the session lock until the alias is registered.
+                super::media_server(&app)?
+                    .register(&super::generated_media_path(path)?, Some(&session_id))
+                    .map(|_| ())
             },
         )?;
-        Ok(alias.to_string_lossy().into_owned())
+        Ok(super::generated_media_path(&alias)?
+            .to_string_lossy()
+            .into_owned())
     })
     .await
     .map_err(|e| format!("Génération du proxy interrompue : {e}"))?
@@ -1571,7 +1576,7 @@ fn media_input(
     control: &ExportControl,
 ) -> Result<(PathBuf, ExportInputKind), String> {
     let candidate = resolve_media_path(&media.path, project_path);
-    let path = fs::canonicalize(&candidate)
+    let path = canonical_local_media_path(&candidate)
         .map_err(|_| format!("Le média « {} » est manquant ou inaccessible.", media.name))?;
     if !path.is_file() {
         return Err(format!(
@@ -2409,6 +2414,7 @@ pub async fn export_timeline_mp4(
     window: tauri::WebviewWindow,
     project: ProjectDocument,
     project_path: String,
+    session_id: String,
     output_path: String,
     request_id: String,
     encoder: Option<H264Encoder>,
@@ -2418,12 +2424,27 @@ pub async fn export_timeline_mp4(
     video_bitrate_mbps: Option<f64>,
     output_options: Option<ExportOutputOptions>,
 ) -> Result<ExportResult, String> {
+    let _work = crate::app_updates::AppUpdates::begin_work(window.app_handle())?;
     let dimensions = match (width, height) {
         (None, None) => None,
         (Some(w), Some(h)) => Some((w, h)),
         _ => return Err("Les deux dimensions doivent être fournies.".into()),
     };
     let app = window.app_handle().clone();
+    if super::media_project_path(&app, &session_id)?.as_deref() != Some(project_path.as_str()) {
+        return Err("mediaPreviewDenied".into());
+    }
+    for media in &project.media {
+        if project
+            .timeline
+            .tracks
+            .iter()
+            .flat_map(|track| &track.clips)
+            .any(|clip| clip.media_id == media.id)
+        {
+            super::require_media_reference(&app, &session_id, &media.path)?;
+        }
+    }
     let control = app
         .state::<ExportJobs>()
         .claim(window.label(), &request_id)?;
@@ -3084,6 +3105,7 @@ mod tests {
                     last_saved_content: Vec::new(),
                     proxies: HashSet::new(),
                     proxy_access: HashSet::new(),
+                    media_paths: HashSet::new(),
                 },
             );
         };

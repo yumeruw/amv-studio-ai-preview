@@ -24,6 +24,13 @@ export const operationMessages = {
   recoveryStorageUnavailable: ["L’espace de récupération est inaccessible.","Recovery storage is inaccessible."],
   wavTruncated: ["Ce WAV est incomplet. Essayez une nouvelle copie du fichier ou récupérez l’audio disponible.","This WAV file is incomplete. Try a fresh copy or recover the available audio."],
   mediaPreviewDenied: ["L’accès à ce média est refusé pour l’aperçu.", "Access to this media file is denied for preview."],
+  derushIndexMissing: ['L’analyse d’origine est introuvable ou illisible.', 'The original analysis is missing or unreadable.'],
+  derushIdentityMismatch: ['Impossible de vérifier que ce fichier est la vidéo d’origine. L’ancienne analyse est conservée.', 'The selected file could not be verified as the original video. The existing analysis is kept.'],
+  derushDestinationIndexed: ['Ce fichier possède déjà une analyse.', 'This file already has an analysis.'],
+  storageFileUnavailable: ['Ce fichier est introuvable ou ne peut pas être mis à la corbeille.', 'This file is missing or cannot be moved to trash.'],
+  storageTrashUnavailable: ['Impossible d’utiliser la corbeille pour ce fichier.', 'The trash is unavailable for this file.'],
+  storageProjectOpen: ['Fermez le projet avant de le mettre à la corbeille.', 'Close the project before moving it to trash.'],
+  storagePlanChanged: ['Les fichiers ont changé. Vérifiez la sélection et réessayez.', 'The files changed. Check the selection and try again.'],
   recoveredWaveLocationInvalid: ["La copie WAV récupérée se trouve dans un emplacement inattendu.", "The recovered WAV copy is in an unexpected location."],
   fileUnavailable: ["Le fichier est introuvable ou inaccessible. Vérifiez son emplacement.","The file is missing or inaccessible. Check its location."],
   ffmpegUnavailable: ["FFmpeg ou FFprobe est indisponible. Vérifiez les composants dans Paramètres.","FFmpeg or FFprobe is unavailable. Check the components in Settings."],
@@ -211,6 +218,9 @@ export function presentOperationError(error: unknown, fallback: string, locale: 
   const details = operationDiagnostic(error);
   if (!details || details === fallback) return { summary: fallback };
   const { t } = createLocalizer(locale, operationMessages);
+  if (/^(?:derush(?:IndexMissing|IdentityMismatch|DestinationIndexed)|storage(?:FileUnavailable|TrashUnavailable|ProjectOpen|PlanChanged))$/.test(details)) {
+    return { summary: t(details as keyof typeof operationMessages) };
+  }
   const known = staticInterfaceErrors.get(details);
   if (known) return { summary: known[locale === 'fr' ? 0 : 1] };
   const interpolated = interpolateEditorError(details, locale);

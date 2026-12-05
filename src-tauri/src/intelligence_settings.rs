@@ -18,6 +18,10 @@ pub(crate) struct IntelligenceSettings {
     local_librosa: bool,
     local_music_bytes: Option<u64>,
     scene_index_bytes: Option<u64>,
+    thumbnail_bytes: Option<u64>,
+    proxy_bytes: Option<u64>,
+    model_bytes: Option<u64>,
+    temporary_bytes: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -94,6 +98,7 @@ pub(crate) async fn read_intelligence_settings(
     scope: Option<InventoryScope>,
 ) -> Result<IntelligenceSettings, String> {
     let data = crate::test_paths::dir(&app, "local-data")?;
+    let cache = crate::test_paths::dir(&app, "cache")?;
     tauri::async_runtime::spawn_blocking(move || {
         let music = data.join("music-python");
         let python = music.join("venv").join(if cfg!(windows) {
@@ -116,14 +121,88 @@ pub(crate) async fn read_intelligence_settings(
             ram_bytes,
             gpus,
             local_librosa: read_music && python.is_file(),
-            local_music_bytes: read_storage.then(|| stored_bytes(&music)).flatten(),
+            local_music_bytes: read_storage
+                .then(|| {
+                    sum_folders([
+                        music,
+                        cache.join("music-analysis-v1"),
+                        cache.join("audio-waveforms"),
+                    ])
+                })
+                .flatten(),
             scene_index_bytes: read_storage
-                .then(|| stored_bytes(&data.join("scene-library")))
+                .then(|| {
+                    sum_folders([
+                        data.join("scene-library"),
+                        data.join("semantic-index"),
+                        cache.join("shot-analysis"),
+                    ])
+                })
+                .flatten(),
+            thumbnail_bytes: read_storage
+                .then(|| stored_bytes(&cache.join("media-thumbnails")))
+                .flatten(),
+            proxy_bytes: read_storage
+                .then(|| stored_bytes(&cache.join("validated-video-proxies")))
+                .flatten(),
+            model_bytes: read_storage
+                .then(|| {
+                    sum_folders(
+                        [
+                            "ai-torch-cpu",
+                            "ai-torch-cu128",
+                            "transnetv2",
+                            "semantic-siglip2",
+                            "visual-python",
+                            "wd-runtime",
+                            "wd-tagger-vit",
+                            "wd-tagger-eva02",
+                            "local-agent",
+                        ]
+                        .map(|name| data.join(name)),
+                    )
+                })
+                .flatten(),
+            temporary_bytes: read_storage
+                .then(|| temporary_bytes(&cache, &data))
                 .flatten(),
         }
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+fn sum_folders(paths: impl IntoIterator<Item = std::path::PathBuf>) -> Option<u64> {
+    paths
+        .into_iter()
+        .try_fold(0u64, |sum, path| sum.checked_add(stored_bytes(&path)?))
+}
+
+fn temporary_bytes(cache: &Path, data: &Path) -> Option<u64> {
+    let mut paths = std::collections::BTreeSet::from([
+        data.join("pack-downloads"),
+        data.join("python-downloads"),
+    ]);
+    for root in [cache, data] {
+        let entries = match fs::read_dir(root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && [".amv-semantic-", ".amv-export-"].iter().any(|prefix| {
+                    name.to_str()
+                        .and_then(|name| name.strip_prefix(prefix))
+                        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+                })
+            {
+                paths.insert(entry.path());
+            }
+        }
+    }
+    sum_folders(paths)
 }
 
 fn stored_bytes(root: &Path) -> Option<u64> {
@@ -143,7 +222,7 @@ fn stored_bytes(root: &Path) -> Option<u64> {
         }
         for entry in fs::read_dir(dir).ok()? {
             visited += 1;
-            if visited > 30_000 {
+            if visited > 120_000 {
                 return None;
             }
             let entry = entry.ok()?;

@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from 'react';
-import { convertFileSrc } from '@tauri-apps/api/core';
 import { agentMessages } from './agentMessages';
 import type { DraftChange, DraftExcerpt } from './agentDraft';
 import type { AgentResult } from './localEditingAgent';
@@ -11,7 +10,7 @@ import { queueTimelineThumbnailTask } from './timelineThumbnailQueue';
 import SourceExcerpt from './SourceExcerpt';
 import { studioTimestamp } from './studioMessages';
 
-function Excerpt({ excerpt, label, projectPath }: { excerpt: DraftExcerpt; label: string; projectPath: string }) {
+function Excerpt({ excerpt, label, sessionId }: { excerpt: DraftExcerpt; label: string; sessionId: string }) {
   const { locale } = useLocale();
   const { t } = useMemo(() => createLocalizer(locale, agentMessages), [locale]);
   const [authorized, setAuthorized] = useState<string>();
@@ -21,22 +20,22 @@ function Excerpt({ excerpt, label, projectPath }: { excerpt: DraftExcerpt; label
   const sourceDuration = excerpt.duration * (excerpt.playbackRate ?? 1);
   useEffect(() => {
     let active = true;
-    void allowVideoPreview(excerpt.source, projectPath).then(async (path) => {
+    void allowVideoPreview(excerpt.source, sessionId).then(async (path) => {
       if (!active) return;
       setAuthorized(path);
       const [image] = await queueTimelineThumbnailTask(() => active
-        ? getAvailableVideoThumbnails(path, [excerpt.sourceIn + sourceDuration / 2]) : Promise.resolve([]));
+        ? getAvailableVideoThumbnails(path, [excerpt.sourceIn + sourceDuration / 2], sessionId) : Promise.resolve([]));
       if (active) { if (image) setThumbnail(image); else setUnavailable(true); }
     }).catch(() => { if (active) setUnavailable(true); });
     return () => { active = false; };
-  }, [excerpt.source, excerpt.sourceIn, sourceDuration, projectPath]);
+  }, [excerpt.source, excerpt.sourceIn, sourceDuration, sessionId]);
   return <section className="amv-agent-excerpt">
     <strong>{label}</strong>
     <small title={excerpt.source}>{t('draftSource', { name: excerpt.source.split(/[\\/]/).pop() ?? excerpt.source,
       time: studioTimestamp(excerpt.sourceIn, true) })}</small>
-    {playing && authorized ? <SourceExcerpt source={authorized} start={excerpt.sourceIn} end={excerpt.sourceIn + sourceDuration} playbackRate={excerpt.playbackRate}
+    {playing && authorized ? <SourceExcerpt source={authorized} sessionId={sessionId} start={excerpt.sourceIn} end={excerpt.sourceIn + sourceDuration} playbackRate={excerpt.playbackRate}
       error={t('draftPreviewUnavailable')} label={label} muted />
-      : thumbnail ? <img src={convertFileSrc(thumbnail)} alt={label} /> : <small>{t(unavailable ? 'draftPreviewUnavailable' : 'draftThumbnailPending')}</small>}
+      : thumbnail ? <img src={thumbnail} alt={label} /> : <small>{t(unavailable ? 'draftPreviewUnavailable' : 'draftThumbnailPending')}</small>}
     {authorized && <button type="button" onClick={() => setPlaying(!playing)}>{t(playing ? 'draftCloseExcerpt' : 'draftOpenExcerpt')}</button>}
   </section>;
 }
@@ -45,8 +44,8 @@ const findings = { artifact: 'draftArtifact', excluded: 'draftExcluded', repetit
   subjectChange: 'draftSubjectChange', intensityJump: 'draftIntensityJump', visualJump: 'draftVisualJump',
   chronology: 'draftChronology', musicSync: 'draftMusicSync' } as const;
 
-export default function AgentDraftPreview({ changes, directionChanged, draftReview, projectPath, locate }: {
-  changes: DraftChange[]; directionChanged: boolean; draftReview?: AgentResult['draftReview']; projectPath: string;
+export default function AgentDraftPreview({ changes, directionChanged, draftReview, sessionId, locate }: {
+  changes: DraftChange[]; directionChanged: boolean; draftReview?: AgentResult['draftReview']; sessionId: string;
   locate: (change: DraftChange) => void;
 }) {
   const { locale } = useLocale();
@@ -66,8 +65,8 @@ export default function AgentDraftPreview({ changes, directionChanged, draftRevi
       </label>
       {change?.before?.excerpt && <button type="button" onClick={() => locate(change)}>{t('locateShot')}</button>}
       <div className="amv-agent-draft-media" key={selected}>
-        {change?.before?.excerpt && <Excerpt projectPath={projectPath} excerpt={change.before.excerpt} label={t('draftBefore')} />}
-        {change?.after?.excerpt && <Excerpt projectPath={projectPath} excerpt={change.after.excerpt} label={t('draftAfter')} />}
+        {change?.before?.excerpt && <Excerpt sessionId={sessionId} excerpt={change.before.excerpt} label={t('draftBefore')} />}
+        {change?.after?.excerpt && <Excerpt sessionId={sessionId} excerpt={change.after.excerpt} label={t('draftAfter')} />}
       </div>
     </>}
     {directionChanged && <p>{t('draftDirection')}</p>}

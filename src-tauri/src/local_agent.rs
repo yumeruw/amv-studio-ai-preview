@@ -418,6 +418,7 @@ pub(crate) async fn install_agent_pack(
     progress: Channel<InstallProgress>,
     verify_runtime: Option<bool>,
 ) -> Result<(), String> {
+    let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
     let root = root(&app)?;
     let list = assets(&device)?;
     let cancel = app.state::<AgentState>().begin(&id, None)?;
@@ -561,6 +562,7 @@ pub(crate) async fn install_agent_pack(
 
 #[tauri::command]
 pub(crate) async fn remove_agent_pack(app: tauri::AppHandle) -> Result<(), String> {
+    let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
     let root = root(&app)?;
     let result = tauri::async_runtime::spawn_blocking(move || {
         let id = uuid::Uuid::new_v4().to_string();
@@ -823,6 +825,7 @@ pub(crate) async fn start_agent(
     sources: Vec<String>,
     resources: Option<AgentResources>,
 ) -> Result<u32, String> {
+    let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
     let sessions = app.state::<crate::ProjectSessions>();
     crate::resolve_project_session(&sessions, &session_id, &document_id)?;
     let access = ProjectAccess {
@@ -840,6 +843,7 @@ pub(crate) async fn preload_agent(
     device: String,
     resources: Option<AgentResources>,
 ) -> Result<(), String> {
+    let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
     load_runtime(app.clone(), id.clone(), device, resources, None, Vec::new()).await?;
     finish_agent(app, id).await
 }
@@ -874,6 +878,7 @@ async fn load_runtime(
         return Err("invalidContext".into());
     }
     let state = app.state::<AgentState>();
+    let media_session = project.as_ref().map(|access| access.session_id.clone());
     let cancel = state.begin(&id, project)?;
     state.waiting_for_memory.store(false, Ordering::Relaxed);
     let result = async {
@@ -881,10 +886,16 @@ async fn load_runtime(
             operation.loading = true;
         }
         let source_cancel = Arc::clone(&cancel);
+        let media_app = app.clone();
         let sources = tauri::async_runtime::spawn_blocking(move || {
             let mut allowed_sources = HashSet::new();
             for source in sources {
                 check(&source_cancel)?;
+                if media_session.as_deref().is_none_or(|session| {
+                    crate::require_media_reference(&media_app, session, &source).is_err()
+                }) {
+                    continue;
+                }
                 let source = PathBuf::from(source);
                 if let Ok(path) = crate::canonical_video_preview_path(&source) {
                     allowed_sources.insert(source);
@@ -1139,6 +1150,7 @@ pub(crate) async fn agent_completion(
     tools: Vec<Value>,
     schema: Option<Value>,
 ) -> Result<AgentCompletion, String> {
+    let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
     let state = app.state::<AgentState>();
     state.authorize_project(&id, &session_id, &document_id, None)?;
     let (port, key, cuda) = {
@@ -1275,6 +1287,7 @@ pub(crate) async fn agent_frames(
     source: String,
     timestamps_us: Vec<i64>,
 ) -> Result<AgentFrameBatch, String> {
+    let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
     if timestamps_us.len() > 6 {
         return Err("invalidRequest".into());
     }
@@ -1286,9 +1299,10 @@ pub(crate) async fn agent_frames(
         &session_id,
         &document_id,
     )?;
+    crate::require_media_reference(&app, &session_id, &source.to_string_lossy())?;
     let source = crate::canonical_video_preview_path(source)?;
     let cancel = state.authorize_project(&id, &session_id, &document_id, Some(&source))?;
-    if !app.asset_protocol_scope().is_allowed(&source) {
+    if !crate::media_is_authorized(&app, &source, &session_id) {
         return Err("sourceUnavailable".into());
     }
     tauri::async_runtime::spawn_blocking(move || {

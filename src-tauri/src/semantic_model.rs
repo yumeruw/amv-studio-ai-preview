@@ -394,6 +394,30 @@ pub(crate) fn infer(
     check: &impl Fn() -> Result<(), String>,
     report: Channel<Progress>,
 ) -> Result<Vec<Vec<f32>>, String> {
+    let mut vectors = Vec::new();
+    infer_into(
+        root,
+        scratch,
+        operation,
+        request,
+        count,
+        check,
+        report,
+        &mut vectors,
+    )?;
+    Ok(vectors)
+}
+
+pub(crate) fn infer_into(
+    root: &Path,
+    scratch: &Path,
+    operation: &str,
+    request: &impl Serialize,
+    count: usize,
+    check: &impl Fn() -> Result<(), String>,
+    report: Channel<Progress>,
+    vectors: &mut Vec<Vec<f32>>,
+) -> Result<(), String> {
     let _runtime = runtime::reserve()?;
     crate::analysis_worker::TAGGER.retire();
     if !status(root).installed {
@@ -437,7 +461,7 @@ pub(crate) fn infer(
         Duration::from_secs(3600),
         check,
         |pipe| {
-            let mut vectors = Vec::with_capacity(count);
+            vectors.reserve(count);
             let mut buffer = [0_u8; DIMENSIONS * 4];
             for offset in 0..count {
                 pipe.read_exact(&mut buffer)?;
@@ -451,7 +475,7 @@ pub(crate) fn infer(
                     });
                 }
             }
-            Ok(vectors)
+            Ok(())
         },
     )
 }

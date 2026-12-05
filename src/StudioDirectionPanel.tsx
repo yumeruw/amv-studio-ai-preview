@@ -12,6 +12,7 @@ import { MAX_STUDIO_EXCLUSIONS, sourceWindowUs, studioRangeOverlaps,
 import { sectionKind, studioMessages, studioSectionColor, studioTimestamp } from './studioMessages';
 
 type Props = {
+  sessionId: string;
   direction: StudioDirection;
   selection?: StudioTarget;
   sections: NamedStudioSection[];
@@ -32,7 +33,7 @@ type Props = {
   onAudition: (content?: CutContent) => void;
 };
 
-export default function StudioDirectionPanel({ direction, selection, sections, panel, plan, fps, disabled, enabled,
+export default function StudioDirectionPanel({ direction, selection, sections, panel, plan, fps, disabled, enabled, sessionId,
   onDirection, onSelect, onEdit, swapping, onSwap, onRegenerate, alternatives, onFind, audition, onAudition }: Props) {
   const modeName = useId();
   const [eventDescription, setEventDescription] = useState('');
@@ -157,7 +158,7 @@ export default function StudioDirectionPanel({ direction, selection, sections, p
           </li>)}
         </ul>}
         {enabled && audition && <SourceExcerpt className="studio-alternative-preview" key={`${audition.source}:${audition.sourceInUs}`}
-          muted source={audition.source} label={t('audition')} error={t('previewError')}
+          muted source={audition.source} sessionId={sessionId} label={t('audition')} error={t('previewError')}
           playbackRate={audition.playbackRate}
           start={audition.sourceInUs / 1e6} end={audition.sourceInUs / 1e6 + projectFramesToSeconds(cut.frames, fps) * (audition.playbackRate ?? 1)}
           renderControls={(player) => <StudioTransport player={player} start={audition.sourceInUs / 1e6}

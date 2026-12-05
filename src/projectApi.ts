@@ -182,6 +182,10 @@ export interface IntelligenceSettings {
   local_librosa: boolean;
   local_music_bytes: number | null;
   scene_index_bytes: number | null;
+  thumbnail_bytes: number | null;
+  proxy_bytes: number | null;
+  model_bytes: number | null;
+  temporary_bytes: number | null;
 }
 
 export type IntelligenceSettingsScope = 'music' | 'hardware' | 'storage';
@@ -192,8 +196,8 @@ export const listProjects = () => invoke<ProjectSummary[]>('list_projects');
 export const createDraftSession = (document: ProjectDocument) =>
   invoke<ProjectSessionResponse>('create_draft_session', { document });
 
-export const openProjectAtPath = (path: string) =>
-  invoke<ProjectSessionResponse>('open_project_at_path', { path });
+export const openProjectAtPath = (path: string, locale: string) =>
+  invoke<ProjectSessionResponse>('open_project_at_path', { path, locale });
 
 export const createProjectAtPath = (path: string, req: CreateProjectRequest) =>
   invoke<ProjectSessionResponse>('create_project_at_path', { path, req });
@@ -232,8 +236,8 @@ export const saveProjectRecovery = (
 export const listProjectRecoveries = () =>
   invoke<ProjectRecoveryList>('list_project_recoveries');
 
-export const restoreProjectRecovery = (recoveryId: string) =>
-  invoke<ProjectRecoveryRestoreResponse>('restore_project_recovery', { recoveryId });
+export const restoreProjectRecovery = (recoveryId: string, locale: string) =>
+  invoke<ProjectRecoveryRestoreResponse>('restore_project_recovery', { recoveryId, locale });
 
 export const discardProjectRecovery = (recoveryId: string) =>
   invoke<void>('discard_project_recovery', { recoveryId });
@@ -246,34 +250,39 @@ export const openRecentProjectFolder = (path: string) =>
 
 export const removeRecentProject = (path: string) =>
   invoke<void>('remove_recent_project', { path });
+export const trashRecentProject = (path: string, locale: string) =>
+  invoke<boolean>('trash_recent_project', { path, locale });
 
-export const createMediaReferences = (paths: string[]) =>
-  invoke<MediaReference[]>('create_media_references', { req: { paths } });
+export const createMediaReferences = (paths: string[], sessionId: string, locale: string) =>
+  invoke<MediaReference[]>('create_media_references', { req: { paths }, sessionId, locale });
 
-export const allowVideoPreview = (path: string, projectPath?: string) =>
-  invoke<string>('allow_video_preview', { path, projectPath });
+export const pickSessionMedia = (sessionId: string, title: string, filter: string, extensions: string[], multiple: boolean) =>
+  invoke<string[]>('pick_session_media', { sessionId, title, filter, extensions, multiple });
 
-export const allowAudioPreview = (path: string, projectPath?: string) =>
-  invoke<string>('allow_audio_preview', { path, projectPath });
+export const allowVideoPreview = (path: string, sessionId: string) =>
+  invoke<string>('allow_video_preview', { path, sessionId });
 
-export const allowImagePreview = (path: string, projectPath?: string) =>
-  invoke<string>('allow_image_preview', { path, projectPath });
+export const allowAudioPreview = (path: string, sessionId: string) =>
+  invoke<string>('allow_audio_preview', { path, sessionId });
 
-export const getImageThumbnail = (path: string, projectPath?: string) =>
-  invoke<string>('get_image_thumbnail', { path, projectPath });
+export const allowImagePreview = (path: string, sessionId: string) =>
+  invoke<string>('allow_image_preview', { path, sessionId });
 
-export const getVideoThumbnail = (path: string, projectPath?: string) =>
-  invoke<string>('get_video_thumbnail', { path, projectPath });
+export const getImageThumbnail = (path: string, sessionId: string) =>
+  invoke<string>('get_image_thumbnail', { path, sessionId });
 
-export const getVideoThumbnails = (path: string, timesSeconds: number[], projectPath?: string) =>
-  invoke<string[]>('get_video_thumbnails', { path, timesSeconds, projectPath });
+export const getVideoThumbnail = (path: string, sessionId: string) =>
+  invoke<string>('get_video_thumbnail', { path, sessionId });
 
-export const getAvailableVideoThumbnails = (path: string, timesSeconds: number[], projectPath?: string) =>
-  invoke<Array<string | null>>('get_video_thumbnails', { path, timesSeconds, projectPath, allowPartial: true });
+export const getVideoThumbnails = (path: string, timesSeconds: number[], sessionId: string) =>
+  invoke<string[]>('get_video_thumbnails', { path, timesSeconds, sessionId });
+
+export const getAvailableVideoThumbnails = (path: string, timesSeconds: number[], sessionId: string) =>
+  invoke<Array<string | null>>('get_video_thumbnails', { path, timesSeconds, sessionId, allowPartial: true });
 
 type VideoThumbnailEvent = { kind: 'started' } | { kind: 'frame'; index: number; path: string | null };
 
-export async function streamVideoThumbnails(path: string, timesSeconds: number[], projectPath: string | undefined,
+export async function streamVideoThumbnails(path: string, timesSeconds: number[], sessionId: string,
   onFrame: (index: number, path: string | null) => void, signal: AbortSignal) {
   if (signal.aborted) return [];
   const requestId = crypto.randomUUID();
@@ -292,15 +301,15 @@ export async function streamVideoThumbnails(path: string, timesSeconds: number[]
   signal.addEventListener('abort', cancel, { once: true });
   try {
     return await invoke<Array<string | null>>('get_video_thumbnails', {
-      path, timesSeconds, projectPath, allowPartial: true, requestId, onThumbnail: channel,
+      path, timesSeconds, sessionId, allowPartial: true, requestId, onThumbnail: channel,
     });
   } finally {
     signal.removeEventListener('abort', cancel);
   }
 }
 
-export const getAudioWaveform = (path: string, projectPath?: string) =>
-  invoke<string>('get_audio_waveform', { path, projectPath });
+export const getAudioWaveform = (path: string, sessionId: string) =>
+  invoke<string>('get_audio_waveform', { path, sessionId });
 
 export interface MusicAnalysis {
   duration_seconds: number;
@@ -395,7 +404,7 @@ export function analyzeVideoShots(
   });
 }
 
-export const pickShotFolder = (title: string) => invoke<string[]>('pick_shot_folder', { title });
+export const pickShotFolder = (title: string, sessionId: string) => invoke<string[]>('pick_shot_folder', { title, sessionId });
 export interface IndexedVideoSource {
   source: string;
   threshold: number;
@@ -405,9 +414,19 @@ export interface IndexedVideoSource {
   wd_count?: number;
   visual_ready: boolean;
   status: 'ready' | 'stale' | 'missing';
+  authorized: boolean;
+  retired: boolean;
 }
-export const listIndexedSources = () => invoke<IndexedVideoSource[]>('list_indexed_sources');
-export const removeIndexedSources = (sources: string[]) => invoke<{ removed: number; skipped: number; removed_sources: string[] }>('remove_indexed_sources', { sources });
+export const listIndexedSources = (sessionId: string, global = false) =>
+  invoke<IndexedVideoSource[]>('list_indexed_sources', { sessionId, global });
+export const authorizeDerushSources = (sessionId: string, sources: string[], locale: string) =>
+  invoke<boolean>('authorize_derush_sources', { sessionId, sources, locale });
+export const setDerushRetired = (sources: string[], retired: boolean) =>
+  invoke<void>('set_derush_retired', { sources, retired });
+export const relinkDerushSource = (sessionId: string, source: string, replacement: string) =>
+  invoke<void>('relink_derush_source', { sessionId, source, replacement });
+export const removeIndexedSources = (sources: string[], locale: string) =>
+  invoke<{ removed: number; skipped: number; removed_sources: string[] }>('remove_indexed_sources', { sources, locale });
 
 export type SemanticModelStatus = { supported: boolean; installed: boolean; cuda_installed: boolean; model_bytes: number; revision: string };
 export type VisualToolsStatus = {
@@ -443,12 +462,14 @@ export type SemanticOperation = { kind: 'install' | 'uninstall' | 'install_cuda'
   | { kind: 'install_wd'; variant: WdVariant; activate_if_unset?: boolean }
   | { kind: 'uninstall_wd'; variant: WdVariant }
   | { kind: 'select_wd'; variant: WdVariant | null }
-  | { kind: 'index_wd'; source: string; variant: WdVariant }
-  | { kind: 'index'; source: string }
+  | { kind: 'index_wd'; source: string; variant: WdVariant; frame_batch?: string }
+  | { kind: 'index'; source: string; frame_batch?: string }
+  | { kind: 'release_frames'; frame_batch: string }
   | { kind: 'text'; query: string; sources?: string[]; filters?: SemanticFilters; with_content?: boolean }
   | { kind: 'similar'; source: string; start_us: number; filters?: SemanticFilters };
 type SemanticOutput = { kind: 'model'; status: SemanticModelStatus }
   | { kind: 'dependencies' }
+  | { kind: 'frames_released' }
   | { kind: 'wd'; status: WdStatus }
   | { kind: 'cuts'; status: VisualToolsStatus }
   | { kind: 'indexed'; count: number; cached: boolean }
@@ -462,10 +483,10 @@ export function runSemanticJob(requestId: string, operation: SemanticOperation, 
     requestId, operation, sessionId, onProgress: new Channel<SemanticProgress>(onProgress),
   });
 }
-export const recoverWaveCopy = (source: string) =>
-  invoke<{ path: string; missing_seconds: number } | null>('recover_wave_copy', { source });
-export const findRecoveredWaveCopy = (source: string) =>
-  invoke<{ path: string; missing_seconds: number } | null>('find_recovered_wave_copy', { source });
+export const recoverWaveCopy = (source: string, sessionId: string) =>
+  invoke<{ path: string; missing_seconds: number } | null>('recover_wave_copy', { source, sessionId });
+export const findRecoveredWaveCopy = (source: string, sessionId: string) =>
+  invoke<{ path: string; missing_seconds: number } | null>('find_recovered_wave_copy', { source, sessionId });
 
 export const cancelVideoShots = (requestId: string) =>
   invoke<boolean>('cancel_video_shots', { requestId });
@@ -488,6 +509,7 @@ export const cancelProxyVideo = (requestId: string) =>
 export const exportTimelineMp4 = (
   project: ProjectDocument,
   projectPath: string,
+  sessionId: string,
   outputPath: string,
   requestId: string,
   encoder: H264EncoderChoice,
@@ -499,6 +521,7 @@ export const exportTimelineMp4 = (
 ) => invoke<TimelineExportResult>('export_timeline_mp4', {
   project,
   projectPath,
+  sessionId,
   outputPath,
   requestId,
   encoder,

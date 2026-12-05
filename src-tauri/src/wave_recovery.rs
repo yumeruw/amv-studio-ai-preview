@@ -221,34 +221,41 @@ fn canonical_recovered_copy(path: &Path, root: &Path) -> Result<PathBuf, String>
 pub(crate) async fn find_recovered_wave_copy(
     app: tauri::AppHandle,
     source: String,
+    session_id: String,
 ) -> Result<Option<RecoveredWave>, String> {
-    recovered_wave_for_preview(&app, source, false).await
+    recovered_wave_for_preview(&app, source, session_id, false).await
 }
 
 #[tauri::command]
 pub(crate) async fn recover_wave_copy(
     app: tauri::AppHandle,
     source: String,
+    session_id: String,
 ) -> Result<Option<RecoveredWave>, String> {
-    recovered_wave_for_preview(&app, source, true).await
+    let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
+    recovered_wave_for_preview(&app, source, session_id, true).await
 }
 
 async fn recovered_wave_for_preview(
     app: &tauri::AppHandle,
     source: String,
+    session_id: String,
     create: bool,
 ) -> Result<Option<RecoveredWave>, String> {
-    use tauri::Manager;
-    let scope = app.asset_protocol_scope();
     // Projects reference this copy directly. Store it outside evictable caches.
     let root = crate::test_paths::dir(app, "local-data")?.join("recovered-audio");
+    let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        crate::require_media_reference(&app, &session_id, &source)?;
         resolve_recovered_wave_for_preview(
             Path::new(&source),
             &root,
             create,
-            |path| scope.is_allowed(path),
-            |path| crate::authorize_preview_file(&scope, path),
+            |path| crate::media_is_authorized(&app, path, &session_id),
+            |path| {
+                crate::add_approved_media_path(&app, &session_id, path)?;
+                crate::grant_media(&app, path, &session_id).map(|_| ())
+            },
         )
     })
     .await
@@ -270,7 +277,7 @@ fn resolve_recovered_wave_for_preview(
     {
         return Err("Le WAV source n’est pas autorisé.".into());
     }
-    let copy = match existing_recovered_copy(&source, root) {
+    let mut copy = match existing_recovered_copy(&source, root) {
         Ok(Some(copy)) => copy,
         Ok(None) if create => {
             fs::create_dir_all(root).map_err(|e| e.to_string())?;
@@ -284,6 +291,7 @@ fn resolve_recovered_wave_for_preview(
     };
     let canonical = canonical_recovered_copy(Path::new(&copy.path), root)?;
     allow(&canonical)?;
+    copy.path = canonical.to_string_lossy().into_owned();
     Ok(Some(copy))
 }
 
@@ -367,7 +375,7 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(Path::new(&cached.path), target);
+            assert_eq!(Path::new(&cached.path), canonical_target);
             assert!(allowed.contains(&canonical_target));
             assert!(!allowed.contains(&canonical_sibling));
             assert!(
@@ -410,8 +418,8 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        assert_eq!(Path::new(&recovered.path), output);
-        assert_eq!(granted, Some(output.canonicalize().unwrap()));
+        assert_eq!(Path::new(&recovered.path), output.canonicalize().unwrap());
+        assert_eq!(granted.as_deref(), Some(Path::new(&recovered.path)));
         let compared = (|| {
             crate::validate_wave_length(&output)?;
             assert_eq!(recovered.missing_seconds, tail.missing_seconds);

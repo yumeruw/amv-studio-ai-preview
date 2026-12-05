@@ -20,8 +20,9 @@ import { getSettingsInstallResult, getSettingsInstallTask, subscribeSettingsInst
 import { cancelSettingsInstall, runSettingsInstall } from './runSettingsInstall';
 import InitialSetup from './InitialSetup';
 import InstallProgress from './InstallProgress';
+import AppUpdateSettings from './AppUpdateSettings';
 
-const sections = ['general', 'setup', 'agent', 'music', 'cuts', 'motion', 'images', 'hardware', 'storage', 'credits'] as const;
+const sections = ['general', 'updates', 'setup', 'agent', 'music', 'cuts', 'motion', 'images', 'hardware', 'storage', 'credits'] as const;
 const wdNames: Record<WdVariant, string> = { vit: 'ViT v3', eva02: 'EVA02 Large v3' };
 type Section = typeof sections[number];
 type Query<T> = { value: T } | { details: string };
@@ -29,7 +30,7 @@ type Localizer = ReturnType<typeof createLocalizer<keyof typeof settingsMessages
 
 interface SettingsScreenProps {
   variant?: 'page' | 'overlay';
-  initialSection?: 'cuts';
+  initialSection?: 'cuts' | 'updates';
   mediaDependencies: MediaDependencyState;
   onBack: () => void;
 }
@@ -268,6 +269,7 @@ export default function SettingsScreen({ variant = 'page', initialSection, media
           </div>}
         </section>}
         {section === 'setup' && <InitialSetup />}
+        {section === 'updates' && <AppUpdateSettings editing={variant === 'overlay'} onBack={onBack} />}
         {section === 'agent' && <section className="settings-card">
           <h2>{agentText('pack')}</h2>
           <p>{agentText('packPurpose')}</p><p>{agentText('packVersion')}</p><p>{agentText('packHardware')}</p>
@@ -537,6 +539,10 @@ export default function SettingsScreen({ variant = 'page', initialSection, media
           {pending(inventory.storage, t('checkingStorage'))}
           {storage && <dl>
             <dt>{t('sceneStorage')}</dt><dd>{size(storage.scene_index_bytes)}</dd>
+            <dt>{t('thumbnailStorage')}</dt><dd>{size(storage.thumbnail_bytes)}</dd>
+            <dt>{t('proxyStorage')}</dt><dd>{size(storage.proxy_bytes)}</dd>
+            <dt>{t('modelStorage')}</dt><dd>{size(storage.model_bytes)}</dd>
+            <dt>{t('temporaryStorage')}</dt><dd>{size(storage.temporary_bytes)}</dd>
             <dt>{t('musicStorage')}</dt><dd>{size(storage.local_music_bytes)}</dd>
           </dl>}
         </section>}

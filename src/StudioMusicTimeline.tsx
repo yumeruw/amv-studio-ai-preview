@@ -1,5 +1,4 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { convertFileSrc } from '@tauri-apps/api/core';
 import { playableMediaUrl, usePlayableMediaUrl } from './playableMedia';
 import { allowVideoPreview, cancelProxyVideo, generateProxyVideo, getAudioWaveform, streamVideoThumbnails, type MusicAnalysis } from './projectApi';
 import { projectFramesToSeconds, secondsToProjectFrames } from './frameRate';
@@ -62,16 +61,16 @@ export default function StudioMusicTimeline({ enabled, source, projectPath, sess
   const { t, count, preciseNumber } = useMemo(() => createLocalizer(locale, analysisMessages), [locale]);
   const { t: studioText, seconds: formatSeconds } = useMemo(() => createLocalizer(locale, studioMessages), [locale]);
   const audio = useRef<HTMLAudioElement>(null);
-  const audioPlayback = usePlayableMediaUrl(source);
+  const audioPlayback = usePlayableMediaUrl(source, sessionId);
   const canvas = useRef<HTMLCanvasElement>(null);
   const playhead = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const firstVideo = useRef<HTMLVideoElement>(null);
   const secondVideo = useRef<HTMLVideoElement>(null);
   const thumbnails = useMemo(() => createStudioThumbnailCache(
-    (path, instants, onFrame, signal) => streamVideoThumbnails(path, instants, projectPath, onFrame, signal)), [projectPath, sessionId]);
+    (path, instants, onFrame, signal) => streamVideoThumbnails(path, instants, sessionId, onFrame, signal)), [sessionId]);
   const observeShot = useMemo(() => stripVisibility(() => scroller.current), []);
-  const previewUrls = useMemo(() => new Map<string, Promise<string>>(), [projectPath]);
+  const previewUrls = useMemo(() => new Map<string, Promise<string>>(), [projectPath, sessionId]);
   const appliedSeek = useRef<typeof seekRequest>(undefined);
   const [preview, setPreview] = useState(false);
   const [quality, setQuality] = useState<PreviewQuality>(() => {
@@ -196,12 +195,11 @@ export default function StudioMusicTimeline({ enabled, source, projectPath, sess
     setWaveformFallback('');
     if (analysis.waveform.length > 0) return;
     let current = true;
-    void getAudioWaveform(source, projectPath)
-      .then((path) => convertFileSrc(path))
+    void getAudioWaveform(source, sessionId)
       .then((url) => { if (current) setWaveformFallback(url); })
       .catch(() => { if (current) setWaveformFallback(''); });
     return () => { current = false; };
-  }, [source, projectPath, analysis.waveform.length]);
+  }, [source, sessionId, analysis.waveform.length]);
 
   useEffect(() => {
     const music = audio.current;
@@ -262,7 +260,7 @@ export default function StudioMusicTimeline({ enabled, source, projectPath, sess
     const original = (path: string) => {
       const cached = previewUrls.get(path);
       if (cached) return cached;
-      const request = allowVideoPreview(path, projectPath);
+      const request = allowVideoPreview(path, sessionId);
       previewUrls.set(path, request);
       void request.catch(() => previewUrls.delete(path));
       return request;
@@ -279,13 +277,13 @@ export default function StudioMusicTimeline({ enabled, source, projectPath, sess
         void original(path).then(async (source) => {
           if (!cancelled) {
             const proxy = await generateProxyVideo(source, sessionId, id, quality === '480' ? 480 : 720);
-            if (!cancelled) proxies.set(path, await playableMediaUrl(proxy));
+            if (!cancelled) proxies.set(path, await playableMediaUrl(proxy, sessionId));
           }
         }).catch(() => undefined).finally(() => { proxyJob = undefined; });
       }
       return proxies.get(path);
     };
-    const stop = startStudioPreview(music, [first, second], plan, (path) => original(path).then(playableMediaUrl),
+    const stop = startStudioPreview(music, [first, second], plan, (path) => original(path).then((source) => playableMediaUrl(source, sessionId)),
       setCutIndex, setPreviewError, proxyFor);
     return () => {
       cancelled = true;
@@ -423,7 +421,7 @@ const StripShot = memo(function StripShot({ cut, enabled, thumbnails, observeSho
       active = request;
       void thumbnails.get(cut.source, cut.sourceInUs / 1e6, request.signal, priority).then((path) => {
         if (request.signal.aborted) return;
-        if (path) setThumbnail(convertFileSrc(path));
+        if (path) setThumbnail(path);
         else setFailed(true);
       });
     };

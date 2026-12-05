@@ -224,7 +224,7 @@
 .derush-source-row { padding-left: 14px; }
 .derush-source-menu-trigger { width: 26px !important; height: 26px; padding: 0 !important; margin: 0 !important; text-align: center !important; }
 .derush-selection-count { color: #d8b9ff; font-size: .82rem; }
-.derush-library-context-menu { position: fixed; z-index: 1200; display: grid; gap: 4px; width: min(238px, calc(100vw - 16px)); padding: 7px; background: #211a2a; border: 1px solid #8061a1; border-radius: 7px; box-shadow: 0 8px 24px #0009; }
+.derush-library-context-menu { position: fixed; z-index: 1200; display: grid; gap: 4px; width: min(238px, calc(100vw - 16px)); max-height: min(225px, calc(100vh - 16px)); overflow: auto; padding: 7px; background: #211a2a; border: 1px solid #8061a1; border-radius: 7px; box-shadow: 0 8px 24px #0009; }
 .derush-library-context-menu p { margin: 2px 6px 4px; color: #c9b9d2; font-size: .8rem; }
 .derush-library-context-menu button { margin: 0 !important; padding: 7px 8px; border: 0; border-radius: 4px; background: transparent; color: inherit; text-align: left; white-space: normal; }
 .derush-library-context-menu button:hover:not(:disabled) { background: #4b315d; }

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.1-alpha.1
+
+Windows and Linux package version `0.2.1`. Install this version once with the package matching your current installation to enable future checks from **Settings → Updates**.
+
+- **New.** Check the alpha channel from the app. Review release notes, follow download progress, and choose when to install. You can turn off checks at startup.
+- **Fixes.** A cancelled or failed download leaves the installed app usable. On AppImage, Tauri prepares the new image before the app replaces the running file atomically.
+- **Performance.** The persistent media library reuses Shot Analysis indexes and caches when their sources are unchanged. Storage settings show the space used by the app’s components.
+- **Security.** Update signatures bind each package to its announced version. The app rejects downgrades and waits for projects to close and ongoing work to finish before restarting. Windows updates keep the existing installer type. The Debian package is verified in the app and installed through the system package manager.
+
+### Français
+
+Version des paquets Windows et Linux `0.2.1`. Installez cette version une première fois avec le paquet correspondant à votre installation pour activer les prochaines vérifications depuis **Paramètres → Mises à jour**.
+
+- **Nouveautés.** Consultez le canal alpha depuis l’application, lisez les notes de version, suivez le téléchargement et choisissez quand installer. La vérification au démarrage peut être désactivée.
+- **Corrections.** Un téléchargement annulé ou interrompu laisse l’application installée utilisable. Pour l’AppImage, Tauri prépare la nouvelle image avant le remplacement atomique du fichier en cours d’utilisation.
+- **Optimisations.** La bibliothèque persistante réutilise les index du Dérushage et les caches lorsque leurs sources sont inchangées. Les réglages de stockage indiquent l’espace occupé par les composants.
+- **Sécurité.** La signature lie chaque paquet à la version annoncée. L’application refuse les rétrogradations et attend la fermeture des projets et la fin des tâches en cours avant de redémarrer. Sous Windows, elle conserve le format d’installation existant. Le paquet Debian est vérifié dans l’application et s’installe avec le gestionnaire de paquets.
+
 ## 0.2.0-alpha.1
 
 Windows and Linux package version `0.2.0`.
@@ -10,7 +28,6 @@ Windows and Linux package version `0.2.0`.
 - The local agent combines available music and visual evidence, renders Markdown replies, and can inspect shots and compare before-and-after previews. It searches within authorized project sources and prepares edits for confirmation. Locked shots stay protected.
 - Thumbnail generation and caching reduce repeat work. The release includes improvements to project recovery and reopening, and to preview and MP4 export on longer timelines.
 - The agent remains experimental. Its creative judgment and autonomy vary by task. Windows installers are unsigned. The Linux packages target Ubuntu 24.04 x64. Native Linux audio, FUSE and hardware acceleration still need broader validation.
-- The Linux GTK stack still includes GLib 0.18.5, which is covered by [GHSA-wrw7-89jp-8q8g](https://github.com/advisories/GHSA-wrw7-89jp-8q8g). AMV Studio AI has no direct calls to the affected iterator.
 
 ### Français
 
@@ -22,7 +39,6 @@ Version des paquets Windows et Linux `0.2.0`.
 - L’agent local combine les analyses musicales et visuelles disponibles, affiche ses réponses en Markdown et peut inspecter les plans et comparer les aperçus avant et après. Il cherche dans les sources autorisées et prépare des retouches à confirmer. Les plans verrouillés restent protégés.
 - La génération et le cache des miniatures réduisent le travail répété. Cette version améliore aussi la récupération et la réouverture des projets, ainsi que l’aperçu et l’export MP4 sur les longues timelines.
 - L’agent reste expérimental. La pertinence de ses choix et son autonomie varient selon la demande. Les installateurs Windows sont non signés. Les paquets Linux ciblent Ubuntu 24.04 x64. L’audio sous Linux natif, FUSE et l’accélération matérielle restent à qualifier plus largement.
-- La pile GTK sous Linux inclut toujours GLib 0.18.5, concerné par l’[avis GHSA-wrw7-89jp-8q8g](https://github.com/advisories/GHSA-wrw7-89jp-8q8g). AMV Studio AI ne fait aucun appel direct à l’itérateur visé.
 
 ## 0.1.0-alpha.1
 

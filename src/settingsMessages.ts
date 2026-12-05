@@ -1,6 +1,7 @@
 import type { MessageCatalog } from './localization';
 
 export const settingsMessages = {
+  updates: ['Mises à jour', 'Updates'],
   mediaTools: ['Outils multimédias', 'Media tools'],
   mediaReady: ['FFmpeg et FFprobe sont prêts ({version}).', 'FFmpeg and FFprobe are ready ({version}).'],
   mediaMissing: ['FFmpeg et FFprobe sont nécessaires pour importer des médias et exporter.', 'FFmpeg and FFprobe are needed to import and export media.'],
@@ -104,9 +105,13 @@ export const settingsMessages = {
   retestEncoders: ['Relancer le test H.264', 'Run the H.264 test again'],
   encoderError: ['Le test des encodeurs H.264 a échoué.', 'The H.264 encoder test failed.'],
   cpuOnlyEncoder: ['Export H.264 sur CPU uniquement', 'CPU encoding only for H.264 export'],
-  sceneStorage: ['Bibliothèque de plans', 'Shot library'],
+  sceneStorage: ['Analyses du Dérushage', 'Shot analyses'],
+  thumbnailStorage: ['Miniatures', 'Thumbnails'],
+  proxyStorage: ['Proxys vidéo', 'Video proxies'],
+  modelStorage: ['Modèles IA et moteurs', 'AI models and runtimes'],
+  temporaryStorage: ['Travail temporaire et téléchargements', 'Temporary files and downloads'],
   musicStorage: ['Environnement musical et fichiers de travail', 'Music runtime and working files'],
-  storageScope: ["Ce relevé couvre la bibliothèque de plans et les outils d’analyse musicale. Les médias, les modèles visuels et les autres caches sont comptés à part.", "This covers the shot library and music analysis tools. Media files, visual models and other caches are outside this total."],
+  storageScope: ["Espace utilisé par AMV Studio AI. Les fichiers d’origine de vos projets sont exclus du relevé.", "Storage used by AMV Studio AI. Your original project media is excluded."],
   cancel: ['Annuler', 'Cancel'],
   cancelling: ['Annulation demandée…', 'Cancellation requested…'],
   packBusy: ["Installation et vérification…", "Installing and checking files…"],

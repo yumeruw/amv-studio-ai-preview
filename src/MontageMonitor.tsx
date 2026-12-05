@@ -1,6 +1,5 @@
 import { useInterfaceText } from './LocaleProvider';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { convertFileSrc } from '@tauri-apps/api/core';
 import { playableMediaUrl } from './playableMedia';
 import { allowAudioPreview, allowImagePreview, allowVideoPreview, errorMessage } from './projectApi';
 import type { ActiveTimelineMedia } from './timelinePlayback';
@@ -13,7 +12,7 @@ import type { TimelineMonitorClock } from './timelineMonitorClock';
 
 interface MontageMonitorProps {
   project: ProjectDocument;
-  projectPath?: string;
+  sessionId?: string;
   timeClock: TimelineMonitorClock;
   playing: boolean;
   seekRevision: number;
@@ -265,7 +264,7 @@ function MontageImageElement({ entry, src, zIndex, preparing, onReady, onNotRead
 
 const noProxySources: Record<string, string> = {};
 
-function MontageMonitor({ project, projectPath, timeClock, playing, seekRevision, volume, playbackRate, muted, onPlaybackReady, onError, proxySources = noProxySources, onProxyFailure }: MontageMonitorProps) {
+function MontageMonitor({ project, sessionId, timeClock, playing, seekRevision, volume, playbackRate, muted, onPlaybackReady, onError, proxySources = noProxySources, onProxyFailure }: MontageMonitorProps) {
   const ui = useInterfaceText();
   const time = useSyncExternalStore(timeClock.subscribe, timeClock.getSnapshot, timeClock.getSnapshot);
   const monitorProject = useMemo(() => ({ ...project, media: project.media.map((media) => { const path = proxySources[media.id]; return path ? { ...media, path } : media; }) }), [project, proxySources]);
@@ -309,7 +308,7 @@ function MontageMonitor({ project, projectPath, timeClock, playing, seekRevision
     setUnsupportedSources(new Set());
     cacheRef.current.clear();
     setUrls({});
-  }, [project.id, projectPath]);
+  }, [project.id, sessionId]);
 
   useEffect(() => {
     for (const entry of entries) {
@@ -348,12 +347,15 @@ function MontageMonitor({ project, projectPath, timeClock, playing, seekRevision
         if (!media || media.missing) continue;
         const key = sourceKey(entry);
         if (!key || cacheRef.current.has(key)) continue;
-        const request = media.media_type === 'video'
-          ? allowVideoPreview(media.path, projectPath)
-          : media.media_type === 'audio'
-            ? allowAudioPreview(media.path, projectPath)
-            : allowImagePreview(media.path, projectPath);
-        const cached = request.then((path) => media.media_type === 'image' ? convertFileSrc(path) : playableMediaUrl(path));
+        if (!sessionId) continue;
+        const request = proxySources[media.id] === media.path
+          ? Promise.resolve(media.path)
+          : media.media_type === 'video'
+            ? allowVideoPreview(media.path, sessionId)
+            : media.media_type === 'audio'
+              ? allowAudioPreview(media.path, sessionId)
+              : allowImagePreview(media.path, sessionId);
+        const cached = request.then((path) => playableMediaUrl(path, sessionId));
         cacheRef.current.set(key, cached);
         void cached.then((url) => {
           if (mountedRef.current && cacheRef.current.get(key) === cached) {
@@ -376,7 +378,7 @@ function MontageMonitor({ project, projectPath, timeClock, playing, seekRevision
     return () => window.clearTimeout(timer);
     // The joined key avoids re-running for every timeline clock tick while a clip remains active.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requestedKey, project.id, projectPath, playing, markPlaybackReady]);
+  }, [requestedKey, project.id, sessionId, playing, markPlaybackReady, proxySources]);
 
   const renderMedia = (entry: ActiveTimelineMedia, kind: PlaybackSourceKind, visualStackIndex = 0, preparing = false) => {
     const media = entry.media;

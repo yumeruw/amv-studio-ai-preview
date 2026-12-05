@@ -118,7 +118,8 @@ jobs:
           packages=(src-tauri/target/release/bundle/deb/*.deb)
           if (( ${#packages[@]} != 1 )); then echo "Expected exactly one Debian package." >&2; exit 1; fi
           bash scripts/build-linux-appimage.sh "${packages[0]}" \
-            "src-tauri/target/release/bundle/appimage/$(basename "${packages[0]}" .deb).AppImage"
+            "src-tauri/target/release/bundle/appimage/$(basename "${packages[0]}" .deb).AppImage" \
+            src-tauri/target/release/amv-studio-ai
 
       - name: Verify packages and FFmpeg dependency
         shell: bash

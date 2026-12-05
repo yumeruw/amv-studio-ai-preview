@@ -15,9 +15,9 @@ Les commandes utilisent les noms vérifiés de l’alpha publique. Choisissez `e
 These commands use the verified public alpha filenames. Choose `exe` or `msi`. For another release, update the tag and filenames to match its download assets.
 
 ```powershell
-$release = 'https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.0-alpha.1'
+$release = 'https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.1.0-alpha.1'
 $format = 'exe'
-$asset = if ($format -eq 'msi') { 'amv-studio-ai_0.2.0_x64_en-US.msi' } else { 'amv-studio-ai_0.2.0_x64-setup.exe' }
+$asset = if ($format -eq 'msi') { 'amv-studio-ai_0.1.0_x64_en-US.msi' } else { 'amv-studio-ai_0.1.0_x64-setup.exe' }
 $installer = Join-Path (Get-Location) $asset
 Invoke-WebRequest "$release/$asset" -OutFile $installer
 Invoke-WebRequest "$release/SHA256SUMS.txt" -OutFile 'SHA256SUMS.txt'
@@ -55,9 +55,9 @@ Choose a format and verify the download before opening it. Both formats target U
 
 ```bash
 set -e
-release=https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.0-alpha.1
+release=https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.1.0-alpha.1
 format=deb # Or AppImage / ou AppImage
-asset=amv-studio-ai_0.2.0_amd64.$format
+asset=amv-studio-ai_0.1.0_amd64.$format
 curl -fLO "$release/$asset"
 curl -fLo SHA256SUMS.txt "$release/SHA256SUMS.txt"
 tr -d '\r' < SHA256SUMS.txt | awk -v file="$asset" '$2 == file || $2 == "*" file { print; found=1 } END { if (!found) exit 1 }' > AMV-SHA256SUM.txt
@@ -157,15 +157,16 @@ Installeurs Linux / Linux packages
 npm run tauri -- build --bundles deb -- --locked
 deb=(src-tauri/target/release/bundle/deb/*.deb)
 bash scripts/build-linux-appimage.sh "${deb[0]}" \
-  "src-tauri/target/release/bundle/appimage/$(basename "${deb[0]}" .deb).AppImage"
+  "src-tauri/target/release/bundle/appimage/$(basename "${deb[0]}" .deb).AppImage" \
+  src-tauri/target/release/amv-studio-ai
 ```
 
 ## Mise à niveau et dépannage · Updates and troubleshooting
 
-- **Mise à niveau / Upgrade.** Fermez AMV Studio AI et ouvrez l’installateur plus récent du même format. Pour un DEB, passez le nouveau fichier à `apt install`. Remplacez le fichier AppImage à l’emplacement de votre choix. Vérifiez la réouverture d’un fichier `.amvproj` et l’accès à ses sources.
+- **Mise à niveau / Upgrade.** Allez dans **Paramètres → Mises à jour** quand votre installation prend en charge les mises à jour signées. Le DEB vérifié est enregistré dans Téléchargements et s’installe avec `apt` après la fermeture d’AMV Studio AI. Pour mettre à niveau manuellement une ancienne installation, fermez l’application et utilisez un nouvel installateur du même format. / Open **Settings → Updates** when your installation supports signed updates. For DEB, close AMV Studio AI and install the verified package from Downloads with `apt`. To upgrade an older installation manually, close the app and use a newer installer of the same format.
 - **Désinstallation / Removal.** Utilisez **Applications installées** pour Windows, `sudo apt remove amv-studio-ai` pour le DEB ou supprimez le fichier AppImage. Conservez vos `.amvproj`, les médias originaux et les dossiers applicatifs si vous souhaitez réutiliser les modules, caches et index.
 - **Image ou son absent / Preview unavailable.** Comparez avec un MP4 H.264/AAC ou MP3 dont la lecture fonctionne sur le système. Sous Linux, vérifiez les plugins GStreamer, le périphérique de sortie et le volume. Une VM qui n’expose que `auto_null` et aucune carte dans `/proc/asound/cards` ne permet pas de valider la sortie audio.
 - **Échec d’un téléchargement / Download failed.** Vérifiez l’espace disque, la connexion et les certificats. Relancez l’installation dans Paramètres. Les détails techniques du résultat aident à identifier la cause.
 - **Signaler un bug / Report a bug.** Joignez la version, le format d’installateur, le système, les étapes et les détails techniques utiles. Retirez les chemins personnels et les données de projet avant l’envoi. [Signalement / Issue tracker](https://github.com/yumeruw/amv-studio-ai-preview/issues)
 
-Sources de distribution / Distribution sources: [alpha publique](https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.2.0-alpha.1) · [Gyan FFmpeg 9.1 et empreintes](https://github.com/GyanD/codexffmpeg/releases/expanded_assets/9.1) · [code source FFmpeg correspondant](https://github.com/FFmpeg/FFmpeg/tree/74e4393595) · [conditions des composants](../THIRD_PARTY_NOTICES.md).
+Sources de distribution / Distribution sources: [alpha publique](https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.1.0-alpha.1) · [Gyan FFmpeg 9.1 et empreintes](https://github.com/GyanD/codexffmpeg/releases/expanded_assets/9.1) · [code source FFmpeg correspondant](https://github.com/FFmpeg/FFmpeg/tree/74e4393595) · [conditions des composants](../THIRD_PARTY_NOTICES.md).

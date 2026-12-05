@@ -5,8 +5,8 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::Command,
-    sync::OnceLock,
-    time::Duration,
+    sync::{Mutex, OnceLock},
+    time::{Duration, SystemTime},
 };
 
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,9 @@ use crate::{
     analysis_worker::{PROTOCOL, TAGGER},
     export_process::run,
     semantic_model::{self, Model, Progress, Scratch},
-    semantic_search::{MAX_SCENES, extract_frames, extraction_batch_size},
+    semantic_search::{
+        FrameReuse, MAX_SCENES, SharedFrames, extract_frames, extraction_batch_size,
+    },
     shot_analysis::SemanticLayout,
 };
 
@@ -37,7 +39,7 @@ pub(crate) enum Variant {
 }
 
 impl Variant {
-    const ALL: [Self; 2] = [Self::Vit, Self::Eva02];
+    pub(crate) const ALL: [Self; 2] = [Self::Vit, Self::Eva02];
 
     fn id(self) -> &'static str {
         match self {
@@ -132,7 +134,7 @@ pub(crate) fn search_words(text: &str) -> String {
         .join(" ")
 }
 
-type Rows = Vec<Option<Content>>;
+pub(crate) type Rows = Vec<Option<Content>>;
 
 #[derive(Serialize, Deserialize)]
 struct Header {
@@ -322,7 +324,7 @@ pub(crate) fn uninstall(root: &Path, variant: Variant) -> Result<(), String> {
     Ok(())
 }
 
-fn index_path(library: &Path, source: &Path, variant: Variant) -> PathBuf {
+pub(crate) fn index_path(library: &Path, source: &Path, variant: Variant) -> PathBuf {
     let key = Sha256::digest(source.as_os_str().as_encoded_bytes());
     library.join(format!("{key:x}-{}.amvwd", variant.id()))
 }
@@ -331,6 +333,7 @@ pub(crate) fn has_index(library: &Path, source: &Path, variant: Variant) -> bool
     index_path(library, source, variant).is_file()
 }
 
+#[cfg(test)]
 pub(crate) fn remove(library: &Path, source: &Path) -> Result<(), String> {
     for variant in Variant::ALL {
         match fs::remove_file(index_path(library, source, variant)) {
@@ -368,7 +371,44 @@ fn open_index(
 }
 
 pub(crate) fn count(library: &Path, layout: &SemanticLayout, variant: Variant) -> usize {
-    read(library, layout, variant).map_or(0, |rows| rows.iter().flatten().count())
+    struct Count {
+        version: (u64, SystemTime),
+        signature: String,
+        shots: usize,
+    }
+    static COUNTS: OnceLock<Mutex<HashMap<PathBuf, Count>>> = OnceLock::new();
+    let path = index_path(library, &layout.source, variant);
+    let Ok(metadata) = fs::symlink_metadata(&path) else {
+        return 0;
+    };
+    let Ok(modified) = metadata.modified() else {
+        return 0;
+    };
+    let version = (metadata.len(), modified);
+    let cache = COUNTS.get_or_init(Default::default);
+    if let Some(shots) = cache.lock().ok().and_then(|counts| {
+        counts
+            .get(&path)
+            .filter(|entry| entry.version == version && entry.signature == layout.signature)
+            .map(|entry| entry.shots)
+    }) {
+        return shots;
+    }
+    let shots = read(library, layout, variant).map_or(0, |rows| rows.iter().flatten().count());
+    if let Ok(mut counts) = cache.lock() {
+        if counts.len() >= 4096 {
+            counts.clear();
+        }
+        counts.insert(
+            path,
+            Count {
+                version,
+                signature: layout.signature.clone(),
+                shots,
+            },
+        );
+    }
+    shots
 }
 
 pub(crate) fn read(library: &Path, layout: &SemanticLayout, variant: Variant) -> Option<Rows> {
@@ -427,6 +467,8 @@ pub(crate) fn analyze(
     variant: Variant,
     check: &(impl Fn() -> Result<(), String> + Sync),
     progress: &Channel<Progress>,
+    shared: Option<&mut SharedFrames>,
+    checkpoint: Option<&dyn Fn(&Rows) -> Result<(), String>>,
 ) -> Result<(Rows, bool), String> {
     let started = std::time::Instant::now();
     let mut cached =
@@ -455,6 +497,7 @@ pub(crate) fn analyze(
         check,
         progress,
         extraction_batch_size(),
+        shared.map_or(FrameReuse::None, FrameReuse::Save),
         |index, scene| {
             if cached[index].is_none() {
                 sample_times(scene)
@@ -484,7 +527,8 @@ pub(crate) fn analyze(
         let meta = fs::symlink_metadata(model_dir.join(&file.name)).map_err(|e| e.to_string())?;
         key.push(format!("{:?}", meta.modified().map_err(|e| e.to_string())?).into());
     }
-    let rows = TAGGER.request(
+    let mut rows = Vec::with_capacity(groups.len());
+    let result = TAGGER.request(
         key,
         || {
             for file in &model.files {
@@ -513,7 +557,6 @@ pub(crate) fn analyze(
                 _ => return Err(io::Error::other("Périphérique WD Tagger invalide.")),
             };
             let total = groups.len() as u64;
-            let mut rows = Vec::with_capacity(groups.len());
             for (index, group) in groups.iter().enumerate() {
                 let row: Option<Content> = read_row(&mut reader)?;
                 if row.as_ref().map_or(0, |row| usize::from(row.samples)) != group.len()
@@ -532,14 +575,22 @@ pub(crate) fn analyze(
             if !reader.fill_buf()?.is_empty() {
                 return Err(io::Error::other("Résultats WD Tagger surnuméraires."));
             }
-            Ok(rows)
+            Ok(())
         },
-    )?;
+    );
+    let changed = rows.iter().any(Option::is_some);
     for (previous, row) in cached.iter_mut().zip(rows) {
         if row.is_some() {
             *previous = row;
         }
     }
+    if result.is_err()
+        && changed
+        && let Some(checkpoint) = checkpoint
+    {
+        checkpoint(&cached)?;
+    }
+    result?;
     Ok((cached, false))
 }
 
@@ -614,6 +665,7 @@ mod tests {
         let mut layout = SemanticLayout {
             source: directory.0.join("episode.mp4"),
             signature: "indexed-cuts".into(),
+            prefer_nvdec: false,
             scenes: vec![SemanticScene {
                 start_us: 0,
                 end_us: 900_000,
@@ -665,6 +717,7 @@ mod tests {
         let layout = SemanticLayout {
             source,
             signature: "wd-integration-test".into(),
+            prefer_nvdec: false,
             scenes: (0..3)
                 .map(|index| SemanticScene {
                     start_us: index * 1_000_000,
@@ -684,6 +737,8 @@ mod tests {
             Variant::Vit,
             &|| Ok(()),
             &report,
+            None,
+            None,
         )
         .unwrap();
         assert!(!cached);
@@ -704,6 +759,8 @@ mod tests {
             Variant::Vit,
             &|| Ok(()),
             &report,
+            None,
+            None,
         )
         .unwrap();
         assert!(cached);

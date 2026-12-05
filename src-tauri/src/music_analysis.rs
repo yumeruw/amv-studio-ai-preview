@@ -300,6 +300,7 @@ pub(crate) async fn analyze_music(
     options: Option<MusicOptions>,
     on_progress: tauri::ipc::Channel<MusicProgress>,
 ) -> Result<MusicAnalysis, String> {
+    let _work = crate::app_updates::AppUpdates::begin_work(window.app_handle())?;
     let id = uuid::Uuid::parse_str(&request_id).map_err(|_| "Identifiant d’analyse invalide.")?;
     let app = window.app_handle().clone();
     let cancelled = std::sync::Arc::new(AtomicBool::new(false));
@@ -335,8 +336,9 @@ pub(crate) async fn analyze_music(
         check()?;
         let project_path = session_path()?.ok_or(CANCELLED)?;
         let project_path = (!project_path.as_os_str().is_empty()).then_some(project_path.as_path());
+        crate::require_media_reference(&app, &session_id, &source)?;
         let path = super::canonical_audio_preview_path(Path::new(&source), project_path)?;
-        if !app.asset_protocol_scope().is_allowed(&path) {
+        if !crate::media_is_authorized(&app, &path, &session_id) {
             return Err("Le média audio n’est pas autorisé pour l’aperçu.".into());
         }
         let stamp = SourceStamp::read(&path)?;

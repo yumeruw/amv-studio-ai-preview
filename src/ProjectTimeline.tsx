@@ -2,7 +2,6 @@ import { presentOperationError } from './operationErrorPresentation';
 import { useInterfaceLocalizer, useLocale } from './LocaleProvider';
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { convertFileSrc } from '@tauri-apps/api/core';
 import { Timeline } from '@xzdarcy/react-timeline-editor';
 import type { TimelineState } from '@xzdarcy/react-timeline-editor';
 import type { TimelineAction, TimelineEffect, TimelineRow } from '@xzdarcy/timeline-engine';
@@ -78,11 +77,11 @@ const observeTimelinePreview = (element: HTMLElement, listener: (visible: boolea
   };
 };
 
-const requestTimelineImageThumbnail = (path: string, projectPath?: string) => {
-  const key = JSON.stringify([projectPath, path]);
+const requestTimelineImageThumbnail = (path: string, sessionId: string) => {
+  const key = JSON.stringify([sessionId, path]);
   const pending = timelineImageThumbnailRequests.get(key);
   if (pending) return pending;
-  const request = getImageThumbnail(path, projectPath).then(convertFileSrc);
+  const request = getImageThumbnail(path, sessionId);
   timelineImageThumbnailRequests.set(key, request);
   void request.then(
     () => { if (timelineImageThumbnailRequests.get(key) === request) timelineImageThumbnailRequests.delete(key); },
@@ -91,12 +90,11 @@ const requestTimelineImageThumbnail = (path: string, projectPath?: string) => {
   return request;
 };
 
-const requestTimelineVideoThumbnails = (path: string, times: number[], projectPath?: string) => {
-  const key = JSON.stringify([projectPath, path, times.map((time) => Math.round(time * 1000))]);
+const requestTimelineVideoThumbnails = (path: string, times: number[], sessionId: string) => {
+  const key = JSON.stringify([sessionId, path, times.map((time) => Math.round(time * 1000))]);
   const pending = timelineVideoThumbnailRequests.get(key);
   if (pending) return pending;
-  const request = queueTimelineThumbnailTask(() => getVideoThumbnails(path, times, projectPath))
-    .then((paths) => paths.map((thumbnailPath) => convertFileSrc(thumbnailPath)));
+  const request = queueTimelineThumbnailTask(() => getVideoThumbnails(path, times, sessionId));
   timelineVideoThumbnailRequests.set(key, request);
   void request.then(
     () => { if (timelineVideoThumbnailRequests.get(key) === request) timelineVideoThumbnailRequests.delete(key); },
@@ -105,11 +103,11 @@ const requestTimelineVideoThumbnails = (path: string, times: number[], projectPa
   return request;
 };
 
-const requestTimelineAudioWaveform = (path: string, projectPath?: string) => {
-  const key = JSON.stringify([projectPath, path]);
+const requestTimelineAudioWaveform = (path: string, sessionId: string) => {
+  const key = JSON.stringify([sessionId, path]);
   const pending = timelineAudioWaveformRequests.get(key);
   if (pending) return pending;
-  const request = getAudioWaveform(path, projectPath).then(convertFileSrc);
+  const request = getAudioWaveform(path, sessionId);
   timelineAudioWaveformRequests.set(key, request);
   void request.then(
     () => { if (timelineAudioWaveformRequests.get(key) === request) timelineAudioWaveformRequests.delete(key); },
@@ -124,7 +122,7 @@ interface TimelineActionContentProps {
   media?: MediaReference;
   selected: boolean;
   fps: number;
-  projectPath?: string;
+  sessionId: string;
   onSelect: () => void;
 }
 
@@ -134,7 +132,7 @@ interface TimelineVideoThumbnailView {
   url: string;
 }
 
-const TimelineActionContent = ({ action, clip, media, selected, fps, projectPath, onSelect }: TimelineActionContentProps) => {
+const TimelineActionContent = ({ action, clip, media, selected, fps, sessionId, onSelect }: TimelineActionContentProps) => {
   const { t: ui, seconds } = useInterfaceLocalizer();
   const { locale } = useLocale();
   const elementRef = useRef<HTMLDivElement>(null);
@@ -156,15 +154,15 @@ const TimelineActionContent = ({ action, clip, media, selected, fps, projectPath
 
   useEffect(() => {
     setThumbnailUrl(null);
-  }, [media?.id, media?.path, media?.missing, projectPath]);
+  }, [media?.id, media?.path, media?.missing, sessionId]);
   useEffect(() => {
     if (!nearViewport || thumbnailUrl || media?.media_type !== 'image' || media.missing) return;
     let active = true;
-    void requestTimelineImageThumbnail(media.path, projectPath)
+    void requestTimelineImageThumbnail(media.path, sessionId)
       .then((url) => { if (active) setThumbnailUrl(url); })
       .catch(() => { /* Keep the lightweight image placeholder when unavailable. */ });
     return () => { active = false; };
-  }, [nearViewport, thumbnailUrl, media?.id, media?.media_type, media?.missing, media?.path, projectPath]);
+  }, [nearViewport, thumbnailUrl, media?.id, media?.media_type, media?.missing, media?.path, sessionId]);
 
   useEffect(() => {
     if (!nearViewport || media?.media_type !== 'video' || media.missing || !elementRef.current || !clip) return;
@@ -182,7 +180,7 @@ const TimelineActionContent = ({ action, clip, media, selected, fps, projectPath
       if (!samples.length || samples.length === requestedCount) return;
       requestedCount = samples.length;
       const version = ++requestVersion;
-      void requestTimelineVideoThumbnails(media.path, samples.map((sample) => sample.timeSeconds), projectPath)
+      void requestTimelineVideoThumbnails(media.path, samples.map((sample) => sample.timeSeconds), sessionId)
         .then((urls) => {
           if (active && version === requestVersion) {
             setVideoThumbnails(samples.flatMap((sample, index) => urls[index]
@@ -196,20 +194,20 @@ const TimelineActionContent = ({ action, clip, media, selected, fps, projectPath
     const observer = new ResizeObserver(load);
     observer.observe(element);
     return () => { active = false; observer.disconnect(); };
-  }, [nearViewport, clipDuration, clip?.id, clip?.source_in.value, clip?.source_in.timebase_num, clip?.source_in.timebase_den, clip?.playback_rate, media?.id, media?.media_type, media?.missing, media?.path, projectPath]);
+  }, [nearViewport, clipDuration, clip?.id, clip?.source_in.value, clip?.source_in.timebase_num, clip?.source_in.timebase_den, clip?.playback_rate, media?.id, media?.media_type, media?.missing, media?.path, sessionId]);
 
   useEffect(() => {
     setWaveformUrl(null);
-  }, [media?.id, media?.path, media?.missing, projectPath]);
+  }, [media?.id, media?.path, media?.missing, sessionId]);
   useEffect(() => {
     if (!nearViewport || waveformUrl || media?.media_type !== 'audio' || media.missing
       || !Number.isFinite(media.metadata?.duration_seconds) || (media.metadata?.duration_seconds ?? 0) <= 0) return;
     let active = true;
-    void requestTimelineAudioWaveform(media.path, projectPath)
+    void requestTimelineAudioWaveform(media.path, sessionId)
       .then((url) => { if (active) setWaveformUrl(url); })
       .catch(() => { /* Keep the audio clip's lightweight fallback when analysis is unavailable. */ });
     return () => { active = false; };
-  }, [nearViewport, waveformUrl, media?.id, media?.media_type, media?.missing, media?.path, media?.metadata?.duration_seconds, projectPath]);
+  }, [nearViewport, waveformUrl, media?.id, media?.media_type, media?.missing, media?.path, media?.metadata?.duration_seconds, sessionId]);
 
   useEffect(() => {
     if (!nearViewport || !waveformUrl) {
@@ -358,7 +356,7 @@ export interface TimelineCommandState {
 
 interface ProjectTimelineProps {
   project: ProjectDocument;
-  projectPath?: string;
+  sessionId: string;
   onProjectChanged: (project: ProjectDocument) => void;
   onSelectMedia?: (media: MediaReference) => void;
   onSelectClip?: (clip: TimelineClip | null) => void;
@@ -373,7 +371,7 @@ interface ProjectTimelineProps {
   transportPlaying?: boolean;
 }
 
-export default function ProjectTimeline({ project, projectPath, onProjectChanged, onSelectMedia, onSelectClip, onAddTrack, canEdit = () => true, disabled, controlsRef, workspaceMode = 'normal', onWorkspaceModeChange, onPlayheadChange, onScrubbingChange, transportPlaying = false }: ProjectTimelineProps) {
+export default function ProjectTimeline({ project, sessionId, onProjectChanged, onSelectMedia, onSelectClip, onAddTrack, canEdit = () => true, disabled, controlsRef, workspaceMode = 'normal', onWorkspaceModeChange, onPlayheadChange, onScrubbingChange, transportPlaying = false }: ProjectTimelineProps) {
   const { t: ui, count, percent, seconds } = useInterfaceLocalizer();
   const effects = useMemo(() => timelineEffects(ui), [ui]);
   const { locale } = useLocale();
@@ -399,7 +397,7 @@ export default function ProjectTimeline({ project, projectPath, onProjectChanged
   const [timelineNotice, setTimelineNotice] = useState<TimelineNotice | null>(null);
   const noticeControllerRef = useRef<TimelineNoticeController | null>(null);
   if (!noticeControllerRef.current) noticeControllerRef.current = new TimelineNoticeController(setTimelineNotice);
-  const noticeProjectKey = `${project.id}\u0000${projectPath ?? ''}`;
+  const noticeProjectKey = `${project.id}\u0000${sessionId ?? ''}`;
   const setError = (message: string | null) => {
     const controller = noticeControllerRef.current;
     if (!controller) return;
@@ -1624,7 +1622,7 @@ export default function ProjectTimeline({ project, projectPath, onProjectChanged
           media={mediaByClip.get(action.id)}
           selected={selectedIds.includes(action.id)}
           fps={project.fps}
-          projectPath={projectPath}
+          sessionId={sessionId}
           onSelect={() => selectClip(action.id)}
         />}
       />

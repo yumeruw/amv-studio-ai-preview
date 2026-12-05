@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { usePlayableMediaUrl } from './playableMedia';
 
-export default function SourceExcerpt({ source, start, end, error, label, muted, className, renderControls, playbackRate = 1 }: {
-  source: string; start: number; end: number; error: string; label?: string; muted?: boolean; className?: string;
+export default function SourceExcerpt({ source, sessionId, start, end, error, label, muted, className, renderControls, playbackRate = 1 }: {
+  source: string; sessionId: string; start: number; end: number; error: string; label?: string; muted?: boolean; className?: string;
   playbackRate?: number;
   renderControls?: (player: RefObject<HTMLVideoElement | null>) => ReactNode;
 }) {
   const [failed, setFailed] = useState(false);
-  const playback = usePlayableMediaUrl(source);
+  const playback = usePlayableMediaUrl(source, sessionId, true);
   const player = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     const video = player.current;

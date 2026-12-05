@@ -3,12 +3,11 @@ import OperationErrorContent from './OperationErrorContent';
 import { LibrosaControls, MediaDependencyControls, useLibrosa, type MediaDependencyState } from './DependencySetup';
 import type { InterfaceText } from './interfaceMessages';
 import { Component, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ErrorInfo, type MouseEvent, type ReactNode } from 'react';
-import { convertFileSrc } from '@tauri-apps/api/core';
-import { open } from '@tauri-apps/plugin-dialog';
 import {
   allowAudioPreview, allowVideoPreview, analyzeMusic, analyzeVideoShots,
+  authorizeDerushSources, relinkDerushSource, setDerushRetired,
   cancelMusicAnalysis, cancelVideoShots, checkBeatThisInstallation, createMediaReferences, errorMessage, removeIndexedSources,
-  findRecoveredWaveCopy, listIndexedSources, pickShotFolder, recoverWaveCopy, streamVideoThumbnails,
+  findRecoveredWaveCopy, listIndexedSources, pickSessionMedia, pickShotFolder, recoverWaveCopy, streamVideoThumbnails,
   cancelSemanticJob, runSemanticJob, semanticModelStatus, visualToolsStatus, wdTaggerStatus,
 } from './projectApi';
 import type { IndexedVideoSource, MediaReference, MusicAnalysis, ProjectDocument, SemanticMatch, SemanticProgress, ShotAnalysis, ShotProgress, VisualToolsStatus, WdVariant } from './projectApi';
@@ -33,7 +32,7 @@ import { editStudioPlan, numberStudioSections, readStudioDirection, sameStudioCu
 import { studioMessages } from './studioMessages';
 import SemanticSearch from './SemanticSearch';
 import { defaultMusicEngine, readStudioMusicEngine } from './studioPreferences';
-import { forgetRemovedAnalysisSources, readDerushState, readStudioProjectState, recordStudioHistory, stepStudioHistory, writeDerushState, writeStudioProjectState } from './studioProjectState';
+import { readGlobalDerushState, readStudioProjectState, recordStudioHistory, stepStudioHistory, writeGlobalDerushState, writeStudioProjectState } from './studioProjectState';
 import { indexedAgentSources, toggleStudioSources } from './studioSourceSelection';
 import { normalizeMediaPath } from './mediaImport';
 import { estimateBatchTime, estimateStageTime, needsContentAnalysis, needsVideoAnalysis, pathsRequiringShotIndex, shotEngine, shotEngineError, shotMethod, shotSensitivities, shotSourceKey, withoutShotSources, type ShotHardware, type ShotMethod } from './shotIndexProgress';
@@ -63,12 +62,16 @@ async function indexVideoContent(
   job: Job,
   onProgress: (progress: SemanticProgress) => void,
   variant?: WdVariant,
+  frameBatch?: string,
 ) {
   const requestId = crypto.randomUUID();
   job.requestId = requestId;
   job.cancel = cancelSemanticJob;
   try {
-    const output = await runSemanticJob(requestId, variant ? { kind: 'index_wd', source, variant } : { kind: 'index', source }, sessionId, (progress) => {
+    const operation = variant
+      ? { kind: 'index_wd' as const, source, variant, frame_batch: frameBatch }
+      : { kind: 'index' as const, source, frame_batch: frameBatch };
+    const output = await runSemanticJob(requestId, operation, sessionId, (progress) => {
       if (job.requestId === requestId) onProgress(progress);
     });
     if (output.kind !== 'indexed') throw new Error(ui('invalidContentResult'));
@@ -228,7 +231,8 @@ export default function AnalysisWorkspace({ mode, sessionId, projectPath, mediaD
   const [libraryReload, setLibraryReload] = useState(0);
   const [studioAgentHost, setStudioAgentHost] = useState<HTMLDivElement | null>(null);
   const studioAgentVisible = mode === 'automatic' && agentOpen && !settingsOpen;
-  const [lastRemoved, setLastRemoved] = useState<string[]>([]);
+  const globalLibrary = mode === 'shots';
+  const authorizedLibrary = useMemo(() => library.filter((entry) => entry.authorized), [library]);
   const libraryRevision = useRef(0);
   useEffect(() => {
     let current = true;
@@ -236,7 +240,7 @@ export default function AnalysisWorkspace({ mode, sessionId, projectPath, mediaD
     const refresh = async () => {
       try {
         const revision = libraryRevision.current;
-        const sources = await listIndexedSources();
+        const sources = await listIndexedSources(sessionId, globalLibrary);
         if (!current) return;
         if (revision !== libraryRevision.current) {
           void refresh();
@@ -254,7 +258,7 @@ export default function AnalysisWorkspace({ mode, sessionId, projectPath, mediaD
     };
     void refresh();
     return () => { current = false; };
-  }, [sessionId, libraryReload, settingsOpen]);
+  }, [sessionId, globalLibrary, libraryReload, settingsOpen]);
   const remember = (next: IndexedShot) => setShots((current) => [
     ...current.filter((entry) => entry.source !== next.source), next,
   ]);
@@ -265,14 +269,15 @@ export default function AnalysisWorkspace({ mode, sessionId, projectPath, mediaD
       return [...current.filter((entry) => entry.source !== next.source),
         { source: next.source, threshold: next.threshold, engine: next.engine, count: next.scenes.length,
           semantic_count: next.semantic_count, wd_count: next.scenes.filter(({ content }) => content).length,
-          visual_ready: next.visual_ready, status: 'ready' }];
+          visual_ready: next.visual_ready, status: 'ready', authorized: true,
+          retired: current.find((entry) => shotSourceKey(entry.source) === shotSourceKey(next.source))?.retired ?? false }];
     });
   };
   const onSemanticCount = (path: string, count: number) => {
     libraryRevision.current++;
     const key = shotSourceKey(path);
     setLibrary((current) => current.map((entry) => shotSourceKey(entry.source) === key
-      ? { ...entry, semantic_count: count } : entry));
+      ? { ...entry, semantic_count: count, authorized: true } : entry));
     setShots((current) => current.map((entry) => shotSourceKey(entry.source) === key
       ? { ...entry, semantic_count: count } : entry));
   };
@@ -290,17 +295,21 @@ export default function AnalysisWorkspace({ mode, sessionId, projectPath, mediaD
           mediaVersion={mediaDependencies.value?.version}
           onLibraryRemoved={(paths) => {
             const keys = new Set(paths.map(shotSourceKey));
-            forgetRemovedAnalysisSources(paths);
             libraryRevision.current++;
             setLibrary((current) => current.filter((entry) => !keys.has(shotSourceKey(entry.source))));
             setShots((current) => current.filter((entry) => !keys.has(shotSourceKey(entry.source))));
-            setLastRemoved(paths);
+          }}
+          onLibraryAuthorized={(sources) => {
+            const paths = new Set(sources);
+            libraryRevision.current++;
+            setLibrary((current) => current.map((entry) => !entry.authorized && paths.has(entry.source)
+              ? { ...entry, authorized: true } : entry));
           }}
           onSemanticCount={onSemanticCount} onRefreshLibrary={() => setLibraryReload((value) => value + 1)} />
       </div>
       <div className="studio-host" hidden={mode !== 'automatic'}><StudioErrorBoundary ui={ui} onExit={() => onNavigate(null)}>
         <AutomaticWorkspace enabled={mode === 'automatic'} shots={shots} fps={fps} media={media} sessionId={sessionId}
-          projectPath={projectPath} library={library} lastRemoved={lastRemoved} settingsOpen={settingsOpen} onApply={onApply} onAnalyzed={onIndexed}
+          projectPath={projectPath} library={authorizedLibrary} settingsOpen={settingsOpen} onApply={onApply} onAnalyzed={onIndexed}
           projectDirection={direction} onDirection={onDirection} onSave={onSave} project={project}
           agentOpen={agentOpen && mode !== 'shots'} agentSelectedClip={agentSelectedClip} onAgentOpen={onAgentOpen}
           onAgentTimeline={onAgentTimeline} onAgentLocate={onAgentLocate}
@@ -314,7 +323,7 @@ export default function AnalysisWorkspace({ mode, sessionId, projectPath, mediaD
   </section>;
 }
 
-function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, onInsert, onAnalyzed, indexed, library, onLibraryRemoved, onSemanticCount, onRefreshLibrary, onOpenCutsSettings, settingsOpen, mediaVersion }: {
+function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, onInsert, onAnalyzed, indexed, library, onLibraryRemoved, onLibraryAuthorized, onSemanticCount, onRefreshLibrary, onOpenCutsSettings, settingsOpen, mediaVersion }: {
   enabled: boolean; projectPath?: string; sessionId: string; media: MediaReference[]; libraryLoaded: boolean; onInsert: (source: string, scene: ShotRange) => Promise<void>;
   mediaVersion?: string | null;
   onAnalyzed: (result: IndexedShot) => void;
@@ -322,23 +331,26 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
   indexed: IndexedShot[];
   library: IndexedVideoSource[];
   onLibraryRemoved: (sources: string[]) => void;
+  onLibraryAuthorized: (sources: string[]) => void;
   onSemanticCount: (source: string, count: number) => void;
   onOpenCutsSettings: () => void;
   settingsOpen: boolean;
 }) {
   const { t: ui, count: uiCount, duration, number, seconds, percent } = useInterfaceLocalizer();
-  const [saved] = useState(() => projectPath ? readDerushState(projectPath) : undefined);
+  const [saved] = useState(() => readGlobalDerushState(projectPath));
   const { locale } = useLocale();
   const { t, count } = useMemo(() => createLocalizer(locale, analysisMessages), [locale]);
+  const [showRetired, setShowRetired] = useState(false);
+  const visibleLibrary = useMemo(() => library.filter((entry) => entry.retired === showRetired), [library, showRetired]);
   const libraryCounts = useMemo(() => {
     let shots = 0;
     let indexed = 0;
-    for (const entry of library) {
+    for (const entry of visibleLibrary) {
       shots += entry.count;
       indexed += entry.semantic_count;
     }
     return { shots, indexed };
-  }, [library]);
+  }, [visibleLibrary]);
   const [paths, setPaths] = useState<string[]>(saved?.sources ?? []);
   const [batch, setBatch] = useState<string[]>([]);
   const [filter, setFilter] = useState('');
@@ -368,8 +380,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
   const [page, setPage] = useState(0);
   const [selected, setSelected] = useState<number | null>(saved?.selectedScene ?? null);
   const [openFolders, setOpenFolders] = useState<string[]>(() => {
-    if (!projectPath) return [];
-    try { return JSON.parse(localStorage.getItem(`amv-derush-open-folders:${encodeURIComponent(projectPath)}`) ?? '[]'); }
+    try { return JSON.parse(localStorage.getItem('amv-derush-open-folders:global') ?? '[]'); }
     catch { return []; }
   });
   const [thumbs, setThumbs] = useState<Array<string | null>>([]);
@@ -382,9 +393,9 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
   const [inserting, setInserting] = useState(false);
   const job = useAnalysisJob(cancelVideoShots);
   const restoreRequested = useRef(false);
-  useEffect(() => { if (projectPath) writeDerushState(projectPath, {
+  useEffect(() => { writeGlobalDerushState({
     sources: paths, threshold, engine, hardware, selectedSource: source, selectedScene: selected ?? 0,
-  }); }, [projectPath, paths, threshold, engine, hardware, source, selected]);
+  }); }, [paths, threshold, engine, hardware, source, selected]);
   useEffect(() => {
     if (!enabled || settingsOpen) return;
     let current = true;
@@ -397,14 +408,18 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
     && /^(?:[a-z]:[\\/]|[\\/])/i.test(item.path)
     && VIDEO_EXTENSIONS.includes(item.path.split('.').pop()?.toLowerCase() ?? ''));
   const result = indexed.find((entry) => entry.source === source);
-  const pathsToIndex = useMemo(() => pathsRequiringShotIndex(paths, library, threshold, engine), [paths, library, threshold, engine]);
+  const selectedPaths = librarySelection.length ? librarySelection : paths;
+  const pathsToIndex = useMemo(() => pathsRequiringShotIndex(selectedPaths, library, threshold, engine), [selectedPaths, library, threshold, engine]);
   const libraryByKey = useMemo(() => new Map(library.map((entry) => [shotSourceKey(entry.source), entry])), [library]);
+  const relinkTarget = libraryMenu?.paths.length === 1 ? libraryMenu.paths[0] : undefined;
   const cutTargets = useMemo(() => new Set(pathsToIndex), [pathsToIndex]);
-  const analysisTargets = paths.filter((path) => needsVideoAnalysis(
-    libraryByKey.get(shotSourceKey(path)), detectCuts && cutTargets.has(path), enrichVisual, indexContent, indexWd,
-  ));
-  const needsCuts = detectCuts && pathsToIndex.length > 0;
-  const withoutCuts = !detectCuts ? paths.filter((path) => libraryByKey.get(shotSourceKey(path))?.status !== 'ready').length : 0;
+  const analysisTargets = selectedPaths.filter((path) => {
+    const entry = libraryByKey.get(shotSourceKey(path));
+    return entry?.status !== 'missing'
+      && needsVideoAnalysis(entry, detectCuts && cutTargets.has(path), enrichVisual, indexContent, indexWd);
+  });
+  const needsCuts = detectCuts && analysisTargets.some((path) => cutTargets.has(path));
+  const withoutCuts = !detectCuts ? selectedPaths.filter((path) => libraryByKey.get(shotSourceKey(path))?.status !== 'ready').length : 0;
   const visible = useMemo(() => result?.scenes.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE) ?? [], [result, page]);
   const scene = selected === null ? undefined : result?.scenes[selected];
 
@@ -427,20 +442,44 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
     };
   }, [libraryMenu]);
 
+  const authorizeLibrarySelection = async (targets: string[]) => {
+    const registered = [...new Set(targets.map((path) => libraryByKey.get(shotSourceKey(path)))
+      .filter((entry): entry is IndexedVideoSource => !!entry && entry.status !== 'missing')
+      .map((entry) => entry.source))];
+    if (!registered.length) return true;
+    const approved = await authorizeDerushSources(sessionId, registered, locale);
+    if (approved && registered.some((path) => !libraryByKey.get(shotSourceKey(path))?.authorized)) {
+      restoreRequested.current = true;
+      onLibraryAuthorized(registered);
+    }
+    return approved;
+  };
+
   const indexSemanticSources = async (requested: string[]) => {
     if (semanticBatch.current || job.busy) return;
-    const targets = [...new Set(requested)].filter((path) => libraryByKey.get(shotSourceKey(path))?.status === 'ready');
-    if (!targets.length) {
+    const ready = [...new Set(requested)].filter((path) => libraryByKey.get(shotSourceKey(path))?.status === 'ready');
+    if (!ready.length) {
       setSemanticMessage(ui('noValidSources'));
       return;
     }
-    const unavailable = requested.length - targets.length;
+    const targets = ready.filter((path) => needsContentAnalysis(libraryByKey.get(shotSourceKey(path))));
+    if (!targets.length) {
+      setSemanticMessage(t('semanticAlreadyIndexed'));
+      return;
+    }
+    const unavailable = requested.length - ready.length;
     const batch: Job = { cancelled: false };
     semanticBatch.current = batch;
     setSemanticBusy(true);
     setSemanticMessage('');
     const failures: string[] = [];
     let completed = 0;
+    try {
+      if (!await authorizeLibrarySelection(targets)) batch.cancelled = true;
+    } catch (cause) {
+      failures.push(presentOperationError(errorMessage(cause, ''), ui('semanticAnalysisFailed'), locale).summary);
+      batch.cancelled = true;
+    }
     for (const [index, path] of targets.entries()) {
       if (batch.cancelled) break;
       const publishProgress = (progress?: SemanticProgress) => {
@@ -458,7 +497,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
       };
       publishProgress();
       try {
-        const authorized = await allowVideoPreview(path, projectPath);
+        const authorized = await allowVideoPreview(path, sessionId);
         if (batch.cancelled) break;
         const output = await indexVideoContent(ui, authorized, sessionId, batch, publishProgress);
         completed++;
@@ -467,7 +506,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
         if (!batch.cancelled) failures.push(`${nameOf(path)} — ${errorMessage(cause, ui('semanticAnalysisFailed'))}`);
       }
     }
-    const wasCancelled = batch.cancelled;
+    const wasCancelled = batch.cancelled && !failures.length;
     batch.finished = true;
     semanticBatch.current = null;
     setSemanticBusy(false);
@@ -482,31 +521,58 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
     else publishAnalysisNotice({ state: 'completed', message }, 5000);
   };
 
-  const openLibraryMenu = (event: MouseEvent, targets: string[]) => {
+  const openLibraryMenu = (event: MouseEvent, targets: string[], folder = false) => {
     event.preventDefault();
     event.stopPropagation();
-    const selectedTargets = targets.length === 1 && selectedLibraryPaths.has(targets[0] ?? '')
-      ? librarySelection
-      : targets;
-    setLibrarySelection(selectedTargets);
-    setLibraryMenu({ x: Math.max(8, Math.min(event.clientX, window.innerWidth - 250)), y: Math.max(8, Math.min(event.clientY, window.innerHeight - 170)), paths: selectedTargets });
+    const [target] = targets;
+    const selectedTargets = folder ? targets.filter((path) => selectedLibraryPaths.has(path))
+      : target && selectedLibraryPaths.has(target) ? librarySelection : [];
+    setLibraryMenu({ x: Math.max(8, Math.min(event.clientX, window.innerWidth - 250)), y: Math.max(8, Math.min(event.clientY, window.innerHeight - 236)), paths: selectedTargets.length ? selectedTargets : targets });
   };
 
-  const removeLibrarySources = async (targets: string[]) => {
-    const names = targets.slice(0, 3).map(nameOf).join(', ');
-    const suffix = targets.length > 3 ? uiCount('moreSourcesOne', 'moreSourcesOther', targets.length - 3) : '';
-    if (!window.confirm(uiCount('removeIndexedSourceOne', 'removeIndexedSourceOther', targets.length, { sources: names + suffix }))) return;
+  const changeLibrarySources = async (targets: string[], action: 'retire' | 'restore' | 'trash') => {
     setLibraryMenu(undefined);
+    setChoosing(true);
     try {
-      const result = await removeIndexedSources(targets);
-      const removed = [...targets, ...result.removed_sources];
-      onLibraryRemoved(removed);
+      let removed = targets;
+      if (action === 'trash') {
+        const result = await removeIndexedSources(targets, locale);
+        removed = result.removed_sources;
+        if (!removed.length) return;
+        onLibraryRemoved(removed);
+        setSemanticMessage(ui('removedIndexedSummary', { count: result.removed, details: '' }));
+      } else {
+        await setDerushRetired(targets, action === 'retire');
+        setSemanticMessage(ui(action === 'retire' ? 'derushRetiredStatus' : 'derushRestoredStatus'));
+      }
       setLibrarySelection((current) => withoutShotSources(current, removed));
-      setPaths((current) => withoutShotSources(current, removed));
-      if (!withoutShotSources([source], removed).length) { setSource(''); setSelected(null); }
-      setSemanticMessage(ui('removedIndexedSummary', { count: result.removed, details: result.skipped ? ui('alreadyMissingSummary', { value: result.skipped }) : '' }));
+      if (action !== 'restore') {
+        setPaths((current) => withoutShotSources(current, removed));
+        if (!withoutShotSources([source], removed).length) { setSource(''); setSelected(null); }
+      }
     } catch (cause) {
       setErrors((current) => [...current, { message: errorMessage(cause, ''), fallback: ui('removeAnalysisFailed') }]);
+    } finally {
+      setChoosing(false);
+      onRefreshLibrary();
+    }
+  };
+
+  const relinkLibrarySource = async (previous: string) => {
+    setLibraryMenu(undefined);
+    setChoosing(true);
+    try {
+      const [replacement] = await pickSessionMedia(sessionId, ui('derushRelink'), ui('videos'), VIDEO_EXTENSIONS, false);
+      if (!replacement) return;
+      await relinkDerushSource(sessionId, previous, replacement);
+      setPaths((current) => current.map((path) => shotSourceKey(path) === shotSourceKey(previous) ? replacement : path));
+      setLibrarySelection([]);
+      setSemanticMessage(ui('derushRelinkedStatus'));
+    } catch (cause) {
+      setErrors((current) => [...current, { message: errorMessage(cause, ''), fallback: ui('analysisFailed') }]);
+    } finally {
+      setChoosing(false);
+      onRefreshLibrary();
     }
   };
 
@@ -519,7 +585,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
     const timer = window.setTimeout(() => {
       void queueTimelineThumbnailTask(() => streamVideoThumbnails(source,
         visible.map((item) => (item.start_us + (item.end_us - item.start_us) / 2) / 1e6),
-        undefined, (index, path) => setThumbs((images) => {
+        sessionId, (index, path) => setThumbs((images) => {
           if (signal.aborted) return images;
           const next = [...images];
           next[index] = path;
@@ -534,14 +600,19 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
   const choose = async (folder: boolean) => {
     setChoosing(true);
     try {
-      const picked = folder ? await pickShotFolder(ui('pickFolderDialog'))
-        : await open({ title: ui('pickVideosDialog'), multiple: true, filters: [{ name: ui('videos'), extensions: VIDEO_EXTENSIONS }] });
-      if (picked?.length) setPaths((current) => [...new Set([...current, ...(Array.isArray(picked) ? picked : [picked])])]);
+      const picked = folder ? await pickShotFolder(ui('pickFolderDialog'), sessionId)
+        : await pickSessionMedia(sessionId, ui('pickVideosDialog'), ui('videos'), VIDEO_EXTENSIONS, true);
+      if (picked.length) stageSources([...selectedPaths, ...picked]);
     } catch (cause) { setErrors([{ message: errorMessage(cause, ''), fallback: ui('selectionFailed') }]); }
     finally { setChoosing(false); }
   };
 
-  const analyze = async (sources = paths, sensitivity = threshold, libraryOnly = false, startUs?: number, restoreSavedScene = false, force = false, combined = false) => {
+  const stageSources = (sources: string[]) => {
+    setPaths([...new Map(sources.map((path) => [shotSourceKey(path), path])).values()]);
+    setLibrarySelection([]);
+  };
+
+  const analyze = async (sources: string[], sensitivity = threshold, libraryOnly = false, startUs?: number, restoreSavedScene = false, force = false, combined = false) => {
     if (semanticBatch.current) return;
     const task = job.begin();
     if (!task) return;
@@ -558,6 +629,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
     let completed = 0;
     let succeeded = 0;
     let previewSource = source;
+    let frameBatch: string | undefined;
     const reportBatch = (eta?: number) => {
       if (!libraryOnly) setBatchReading({ completed: succeeded, failed: failedSources.size, eta });
     };
@@ -579,9 +651,18 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
       record(path, message, fallback);
     };
     try {
-      if (combined && indexContent) await requireSemanticModel(ui);
+      if (!restoreSavedScene && !await authorizeLibrarySelection(sources)) {
+        task.cancelled = true;
+        return;
+      }
+      const needsNewCuts = (path: string) => detectCuts && cutTargets.has(path);
+      const needsSemanticPass = combined && indexContent && sources.some((path) => needsNewCuts(path)
+        || needsContentAnalysis(libraryByKey.get(shotSourceKey(path))));
+      if (needsSemanticPass) await requireSemanticModel(ui);
       let wdVariant: WdVariant | undefined;
-      if (combined && indexWd) {
+      if (combined && indexWd && sources.some((path) => needsVideoAnalysis(
+        libraryByKey.get(shotSourceKey(path)), needsNewCuts(path), false, false, true,
+      ))) {
         const status = await wdTaggerStatus();
         if (!status.selected || !status.models.some(({ variant, installed }) => variant === status.selected && installed)) {
           throw new Error(ui('wdModelMissing'));
@@ -591,7 +672,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
       for (const [index, path] of sources.entries()) {
         if (task.cancelled) break;
         const videoStarted = performance.now();
-        const newCuts = !combined || (detectCuts && cutTargets.has(path));
+        const newCuts = !combined || needsNewCuts(path);
         const previous = !newCuts || libraryOnly ? libraryByKey.get(shotSourceKey(path)) : undefined;
         const pathThreshold = previous?.threshold ?? sensitivity;
         const detector = previous?.engine ?? engine;
@@ -601,7 +682,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
           ratio: combined ? undefined : batchProgress(index, undefined, sources.length), cancel: job.stop });
         let contentQueued = false;
         try {
-          const authorized = await allowVideoPreview(path, projectPath);
+          const authorized = await allowVideoPreview(path, sessionId);
           if (task.cancelled) break;
           let next: ShotAnalysis | undefined;
           if (newCuts || (enrichVisual && !previous?.visual_ready)) {
@@ -657,6 +738,8 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
 
       // Run each model in a pass so workers can be reused within the existing VRAM policy.
       const needsSemantic = new Set(semanticTargets.map(({ path }) => path));
+      const needsBoth = new Set(wdTargets.map(({ path }) => path).filter((path) => needsSemantic.has(path)));
+      if (needsBoth.size > 0) frameBatch = crypto.randomUUID();
       for (const [targets, variant] of [[wdTargets, wdVariant], [semanticTargets, undefined]] as const) {
         const tags = variant !== undefined;
         for (const [position, { path, authorized, index, count }] of targets.entries()) {
@@ -671,7 +754,8 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
           };
           report();
           try {
-            const output = await indexVideoContent(ui, authorized, sessionId, task, report, variant);
+            const output = await indexVideoContent(ui, authorized, sessionId, task, report, variant,
+              needsBoth.has(path) ? frameBatch : undefined);
             if (task.cancelled) break;
             if (!tags) onSemanticCount(authorized, output.count);
             if (output.count < count) {
@@ -711,6 +795,10 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
     } finally {
       task.requestId = undefined;
       task.finished = true;
+      if (frameBatch) {
+        await runSemanticJob(crypto.randomUUID(), { kind: 'release_frames', frame_batch: frameBatch }, sessionId)
+          .catch(() => undefined);
+      }
       setNotice(task.cancelled ? ui('operationInterrupted') : libraryOnly ? ''
         : failures.length ? ui('analysisFinishedWithErrors') : ui('analysisFinished'));
       if (!libraryOnly && sources.length) {
@@ -734,8 +822,10 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
 
   useEffect(() => {
     if (!enabled || !library.length || restoreRequested.current) return;
-    const ready = library.filter((entry) => entry.status === 'ready');
-    const entry = ready.find((item) => item.source === saved?.selectedSource) ?? ready[0];
+    const ready = library.filter((entry) => entry.status === 'ready' && entry.authorized && !entry.retired);
+    const entry = saved?.selectedSource
+      ? ready.find((item) => shotSourceKey(item.source) === shotSourceKey(saved.selectedSource))
+      : ready[0];
     if (!entry) return;
     restoreRequested.current = true;
     void analyze([entry.source], entry.threshold, true, undefined, true);
@@ -754,7 +844,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
     finally { setInserting(false); }
   };
   const pageCount = Math.max(1, Math.ceil((result?.scenes.length ?? 0) / PAGE_SIZE));
-  const filesPreview = paths.slice(0, 8);
+  const filesPreview = selectedPaths.slice(0, 8);
   const go = (next: number) => { setThumbs([]); setPage(next); setSelected(null); };
   const selectScene = (index: number) => {
     const nextPage = Math.floor(index / PAGE_SIZE);
@@ -765,7 +855,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
   const sortedFolders = useMemo(() => {
     const folders = new Map<string, IndexedVideoSource[]>();
     const query = filter.trim().toLowerCase();
-    for (const entry of library) {
+    for (const entry of visibleLibrary) {
       if (!entry.source.toLowerCase().includes(query)) continue;
       const folder = entry.source.replace(/[\\/][^\\/]*$/, '');
       const group = folders.get(folder);
@@ -774,19 +864,23 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
     }
     for (const entries of folders.values()) entries.sort((a, b) => sourceCollator.compare(nameOf(a.source), nameOf(b.source)));
     return [...folders].sort(([a], [b]) => sourceCollator.compare(nameOf(a), nameOf(b)));
-  }, [filter, library]);
+  }, [filter, visibleLibrary]);
   const setGroupSelection = (paths: string[], checked: boolean) => setLibrarySelection((current) => toggleStudioSources(current, paths, checked));
   const toggleFolder = (folder: string) => setOpenFolders((current) => {
     const next = current.includes(folder) ? current.filter((item) => item !== folder) : [...current, folder];
-    if (projectPath) {
-      try { localStorage.setItem(`amv-derush-open-folders:${encodeURIComponent(projectPath)}`, JSON.stringify(next)); } catch { /* Optional UI preference. */ }
-    }
+    try { localStorage.setItem('amv-derush-open-folders:global', JSON.stringify(next)); } catch { /* Optional UI preference. */ }
     return next;
   });
   return <div className="derush-library">
     <aside aria-label={ui('librarySources')}>
       <h3>{ui('library')}</h3>
-      <p>{count('sourceOne', 'sourceOther', library.length)} · {count('shotOne', 'shotOther', libraryCounts.shots)} · {count('indexedShotOne', 'indexedShotOther', libraryCounts.indexed)}</p>
+      <p>{count('sourceOne', 'sourceOther', visibleLibrary.length)} · {count('shotOne', 'shotOther', libraryCounts.shots)} · {count('indexedShotOne', 'indexedShotOther', libraryCounts.indexed)}</p>
+      <label><input type="checkbox" checked={showRetired} onChange={(event) => {
+        setShowRetired(event.currentTarget.checked);
+        setLibrarySelection([]);
+        setLibraryMenu(undefined);
+      }} /> {ui('derushShowRetired')}</label>
+      {showRetired && !visibleLibrary.length && <p>{ui('derushNoRetired')}</p>}
       <input aria-label={ui('filterSources')} placeholder={ui('searchFolderOrEpisode')}
         value={filter} onChange={(event) => setFilter(event.currentTarget.value)} />
       {!!librarySelection.length && <p className="derush-selection-count" aria-live="polite">{count('selectedSourceOne', 'selectedSourceOther', librarySelection.length)}</p>}
@@ -795,7 +889,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
         const checked = folderSources.every((path) => selectedLibraryPaths.has(path));
         const mixed = !checked && folderSources.some((path) => selectedLibraryPaths.has(path));
         const expanded = Boolean(filter) || openFolders.includes(folder);
-        return <section key={folder} className="derush-source-group" onContextMenu={(event) => openLibraryMenu(event, folderSources)}>
+        return <section key={folder} className="derush-source-group" onContextMenu={(event) => openLibraryMenu(event, folderSources, true)}>
           <div className="derush-source-group-header">
             <input type="checkbox" aria-label={ui('selectFolderSources', { value: nameOf(folder) })} checked={checked}
               ref={(element) => { if (element) element.indeterminate = mixed; }}
@@ -804,7 +898,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
               disabled={Boolean(filter)}
               onClick={() => toggleFolder(folder)}>{expanded ? '▾' : '▸'} {nameOf(folder) || folder} · {count('sourceOne', 'sourceOther', entries.length)} · {count('shotOne', 'shotOther', entries.reduce((sum, entry) => sum + entry.count, 0))}</button>
             <button type="button" className="derush-source-menu-trigger" aria-label={ui('actionsFor', { value: nameOf(folder) })}
-              title={ui('folderActions')} onClick={(event) => openLibraryMenu(event, folderSources)}>⋯</button>
+              title={ui('folderActions')} onClick={(event) => openLibraryMenu(event, folderSources, true)}>⋯</button>
           </div>
           {expanded && entries.map((entry) => <div key={entry.source}
             className="derush-source-row" onContextMenu={(event) => openLibraryMenu(event, [entry.source])}>
@@ -812,7 +906,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
               onChange={(event) => setGroupSelection([entry.source], event.currentTarget.checked)} />
             <button type="button" className="derush-source-open" aria-pressed={entry.source === source}
               title={ui('semanticShotsSummary', { value1: entry.source, value2: entry.semantic_count, value3: entry.count })}
-              disabled={job.busy || choosing || entry.status !== 'ready'} onClick={() => void analyze([entry.source], entry.threshold, true)}>
+              disabled={job.busy || choosing || entry.status !== 'ready' || entry.retired} onClick={() => void analyze([entry.source], entry.threshold, true)}>
               {nameOf(entry.source)} · {entry.status === 'missing' ? ui('sourceMissing') : entry.status === 'stale' ? ui('needsReindex') : `${count('shotOne', 'shotOther', entry.count)} · ${ui('semanticShotCount', { count: entry.semantic_count })}`}
               {entry.status === 'ready' && !!entry.wd_count && ` · ${ui('wdShotCount', { count: entry.wd_count })}`}
             </button>
@@ -824,17 +918,24 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
       {libraryMenu && <div className="derush-library-context-menu" role="menu" style={{ left: libraryMenu.x, top: libraryMenu.y }}
         onPointerDown={(event) => event.stopPropagation()} onContextMenu={(event) => event.preventDefault()}>
         <p>{count('sourceOne', 'sourceOther', libraryMenu.paths.length)}</p>
-        <button type="button" role="menuitem" disabled={semanticBusy || job.busy}
-          onClick={() => { const targets = libraryMenu.paths; setLibraryMenu(undefined); void indexSemanticSources(targets); }}>{ui('analyzeWithSiglip')}</button>
-        <button type="button" role="menuitem" disabled={job.busy || choosing || Boolean(engineError) || !validThreshold || libraryMenu.paths.every((path) => library.find((entry) => entry.source === path)?.status === 'missing')}
-          onClick={() => { const targets = libraryMenu.paths.filter((path) => library.find((entry) => entry.source === path)?.status !== 'missing'); setLibraryMenu(undefined); void analyze(targets, threshold, false, undefined, false, true); }}>{ui('reindexCurrentSettings')}</button>
-        <button type="button" role="menuitem" disabled={job.busy || semanticBusy}
-          onClick={() => void removeLibrarySources(libraryMenu.paths)}>{ui('removeFromLibrary')}</button>
+        {!showRetired && <>
+          <button type="button" role="menuitem" disabled={semanticBusy || job.busy || choosing}
+            onClick={() => { const targets = libraryMenu.paths; setLibraryMenu(undefined); void indexSemanticSources(targets); }}>{ui('analyzeWithSiglip')}</button>
+          <button type="button" role="menuitem" disabled={job.busy || choosing || Boolean(engineError) || !validThreshold || libraryMenu.paths.every((path) => libraryByKey.get(shotSourceKey(path))?.status === 'missing')}
+            onClick={() => { const targets = libraryMenu.paths.filter((path) => libraryByKey.get(shotSourceKey(path))?.status !== 'missing'); setLibraryMenu(undefined); void analyze(targets, threshold, false, undefined, false, true); }}>{ui('reindexCurrentSettings')}</button>
+        </>}
+        {relinkTarget && libraryByKey.get(shotSourceKey(relinkTarget))?.status === 'missing' &&
+          <button type="button" role="menuitem" disabled={job.busy || semanticBusy || choosing}
+            onClick={() => void relinkLibrarySource(relinkTarget)}>{ui('derushRelink')}</button>}
+        <button type="button" role="menuitem" disabled={job.busy || semanticBusy || choosing}
+          onClick={() => void changeLibrarySources(libraryMenu.paths, showRetired ? 'restore' : 'retire')}>{ui(showRetired ? 'derushRestore' : 'derushRetire')}</button>
+        <button type="button" role="menuitem" disabled={job.busy || semanticBusy || choosing}
+          onClick={() => void changeLibrarySources(libraryMenu.paths, 'trash')}>{ui('derushTrash')}</button>
       </div>}
     </aside>
     <div className="derush-content">
     <SemanticSearch sessionId={sessionId} source={result?.source} startUs={scene?.start_us} disabled={job.busy || choosing}
-      indexing={semanticBusy} library={library} onIndexSources={indexSemanticSources}
+      indexing={semanticBusy} library={library.filter((entry) => entry.authorized && !entry.retired)} onIndexSources={indexSemanticSources}
       onSelect={(path, startUs) => {
         if (path === source && result) {
           const index = result.scenes.findIndex((item) => item.start_us === startUs);
@@ -847,15 +948,15 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
     <div className="analysis-controls">
       <button disabled={job.busy || choosing} onClick={() => void choose(false)}>{ui('addVideos')}</button>
       <button disabled={job.busy || choosing} onClick={() => void choose(true)}>{ui('addFolderDialog')}</button>
-      {librarySelection.length > 0 && <button type="button" disabled={job.busy || semanticBusy || choosing}
-        onClick={() => setPaths((current) => [...new Map([...current, ...librarySelection].map((path) => [shotSourceKey(path), path])).values()])}>
-        {ui('addLibrarySelection')}
+      {!showRetired && librarySelection.length > 0 && <button type="button" disabled={job.busy || semanticBusy || choosing}
+        onClick={() => stageSources(librarySelection)}>
+        {ui('useLibrarySelection')}
       </button>}
       {!!projectVideos.length && <button disabled={job.busy || choosing}
-        onClick={() => setPaths((current) => [...new Set([...current, ...projectVideos.map((item) => item.path)])])}>
+        onClick={() => stageSources([...selectedPaths, ...projectVideos.map((item) => item.path)])}>
         {ui('addProjectVideos')}
       </button>}
-      <button disabled={job.busy || choosing || !paths.length} onClick={() => setPaths([])}>{ui('clearSelection')}</button>
+      <button disabled={job.busy || choosing || !selectedPaths.length} onClick={() => { setPaths([]); setLibrarySelection([]); }}>{ui('clearSelection')}</button>
       <button disabled={job.busy || semanticBusy || choosing || !libraryLoaded || !analysisTargets.length || (needsCuts && (Boolean(engineError) || !validThreshold))}
         title={needsCuts && engineError ? presentOperationError(engineError, ui('shotToolsUnavailable'), locale).summary : undefined}
         onClick={() => void analyze(analysisTargets, threshold, false, undefined, false, false, true)}>{ui('startAnalysis')}</button>
@@ -868,7 +969,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
       <label><input type="checkbox" checked={indexContent} onChange={(event) => setIndexContent(event.currentTarget.checked)} />{' '}{ui('contentSiglip')}</label>
       <label><input type="checkbox" checked={indexWd} onChange={(event) => setIndexWd(event.currentTarget.checked)} />{' '}{ui('contentWd')}</label>
     </fieldset>
-    {!job.busy && <p role="status">{count('selectedVideoOne', 'selectedVideoOther', paths.length)} · {libraryLoaded ? t('queued', { count: analysisTargets.length }) : t('libraryChecking')}
+    {!job.busy && <p role="status">{count('selectedVideoOne', 'selectedVideoOther', selectedPaths.length)} · {libraryLoaded ? t('queued', { count: analysisTargets.length }) : t('libraryChecking')}
       {withoutCuts > 0 && ui('missingShotIndex', { value: withoutCuts })}</p>}
     {(toolsError || (tools && engineError)) && <div role="status"><OperationErrorContent error={toolsError || engineError || ''} fallback={ui('shotToolsUnavailable')} /> <button onClick={onOpenCutsSettings}>{ui('openCutsSettings')}</button></div>}
     <details>
@@ -910,7 +1011,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
     {!!filesPreview.length && <details>
       <summary>{ui('selectedFiles')}</summary>
       <ul>{filesPreview.map((path) => <li key={path} title={path}>{nameOf(path)}</li>)}</ul>
-      {paths.length > filesPreview.length && <p>{uiCount('moreFilesOne', 'moreFilesOther', paths.length - filesPreview.length)}</p>}
+      {selectedPaths.length > filesPreview.length && <p>{uiCount('moreFilesOne', 'moreFilesOther', selectedPaths.length - filesPreview.length)}</p>}
     </details>}
     {job.busy && <div role="status" aria-busy="true">
       {job.cancelling ? ui('cancelling') : progress?.restoring ? ui('restoringIndex', { value: nameOf(batch[progress.index] ?? '') })
@@ -945,7 +1046,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
       <button onClick={() => go(page + 1)} disabled={page + 1 >= pageCount}>{ui('nextPage')}</button>
     </div>}
     {scene && <div className="derush-player">
-      <SourceExcerpt key={source} source={source} start={scene.start_us / 1e6} end={scene.end_us / 1e6}
+      <SourceExcerpt key={source} source={source} sessionId={sessionId} start={scene.start_us / 1e6} end={scene.end_us / 1e6}
         error={ui('originalFormatUnsupported')} />
       <div className="analysis-controls">
         <button disabled={!selected} onClick={() => selectScene(selected! - 1)}>{ui('previousShot')}</button>
@@ -966,7 +1067,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
       {visible.map((item, i) => {
         const index = page * PAGE_SIZE + i;
         return <button key={item.start_us} aria-pressed={selected === index} onClick={() => setSelected(index)}>
-          {thumbs[i] ? <img alt="" src={convertFileSrc(thumbs[i])} onError={() => {
+          {thumbs[i] ? <img alt="" src={thumbs[i]} onError={() => {
             const failed = thumbs[i];
             setThumbs((images) => images[i] === failed
               ? images.map((path, index) => index === i ? null : path) : images);
@@ -1004,7 +1105,7 @@ function useAgentConversation() {
     agentChat, agentUsage, setAgentUsage, agentCompacted, setAgentCompacted, agentVisibleFrom, setAgentVisibleFrom };
 }
 
-function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath, projectDirection, onDirection, onSave, onApply, onAnalyzed, onSemanticCount, library, lastRemoved, settingsOpen,
+function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath, projectDirection, onDirection, onSave, onApply, onAnalyzed, onSemanticCount, library, settingsOpen,
   project, agentOpen, agentHost, agentSelectedClip, onAgentOpen, onAgentTimeline, onAgentLocate }: {
   enabled: boolean;
   shots: IndexedShot[]; fps: number; media: MediaReference[];
@@ -1013,7 +1114,6 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
   onAnalyzed: (result: IndexedShot) => void;
   onSemanticCount: (path: string, count: number) => void;
   library: IndexedVideoSource[];
-  lastRemoved: string[];
   settingsOpen: boolean;
   projectDirection?: StudioDirection;
   onDirection: (next: StudioDirection | undefined) => void;
@@ -1068,8 +1168,8 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
   const [selection, setSelection] = useState<StudioTarget>();
   const montageSources = project.studio_sources ?? saved?.sources ?? EMPTY_SOURCE_SELECTION;
   const agentBases: Record<AgentSurface, AgentBase> = {
-    montage: { surface: 'montage', project, sources: montageSources, removed: lastRemoved },
-    studio: { surface: 'studio', project, sources: paths, removed: lastRemoved, plan, song, engine },
+    montage: { surface: 'montage', project, sources: montageSources, removed: EMPTY_SOURCE_SELECTION },
+    studio: { surface: 'studio', project, sources: paths, plan, song, engine, removed: EMPTY_SOURCE_SELECTION },
   };
   const agentBase = agentBases[surface];
   const currentAgentBases = useRef(agentBases);
@@ -1143,12 +1243,6 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
     );
     return () => { active = false; };
   }, [enabled, settingsOpen]);
-  useEffect(() => {
-    if (!lastRemoved.length) return;
-    setPaths((current) => withoutShotSources(current, lastRemoved));
-    setPlan((current) => current && withoutShotSources(current.cuts.map((cut) => cut.source), lastRemoved).length < current.cuts.length
-      ? undefined : current);
-  }, [lastRemoved]);
   useEffect(() => { if (projectPath) writeStudioProjectState(projectPath, {
     song, sources: paths, density, engine, engineAutomatic: selectedEngine === undefined, intent, plan,
     planInputs: plan ? { song, sources: paths, density, engine, fps, intent } : undefined,
@@ -1216,12 +1310,11 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
     setError('');
     setMusicError(kind === 'audio');
     try {
-      if (kind === 'folder') { addSources(await pickShotFolder(ui('pickFolderDialog'))); return; }
-      const picked = await open({ title: ui(kind === 'audio' ? 'pickAudioDialog' : 'pickVideosDialog'), multiple: kind === 'video', filters: [{
-        name: kind === 'audio' ? 'Audio' : ui('videos'), extensions: kind === 'audio' ? AUDIO_EXTENSIONS : VIDEO_EXTENSIONS,
-      }] });
-      if (kind === 'audio' && typeof picked === 'string') selectSong(picked);
-      else if (kind === 'video' && picked) addSources(Array.isArray(picked) ? picked : [picked]);
+      if (kind === 'folder') { addSources(await pickShotFolder(ui('pickFolderDialog'), sessionId)); return; }
+      const picked = await pickSessionMedia(sessionId, ui(kind === 'audio' ? 'pickAudioDialog' : 'pickVideosDialog'),
+        kind === 'audio' ? 'Audio' : ui('videos'), kind === 'audio' ? AUDIO_EXTENSIONS : VIDEO_EXTENSIONS, kind === 'video');
+      if (kind === 'audio' && picked[0]) selectSong(picked[0]);
+      else if (kind === 'video' && picked.length) addSources(picked);
     } catch (cause) { setError(errorMessage(cause, ui('selectionFailed'))); }
     finally { setChoosing(false); }
   };
@@ -1267,9 +1360,9 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
         analysisAttempt.current = { song, engine };
         setAnalysis(undefined);
         setProgress({ label: ui('prepareMusicAnalysis') });
-        let source = await allowAudioPreview(song, projectPath);
+        let source = await allowAudioPreview(song, sessionId);
         if (/\.wav$/i.test(source)) {
-          const approvedCopy = await findRecoveredWaveCopy(source).catch(() => null);
+          const approvedCopy = await findRecoveredWaveCopy(source, sessionId).catch(() => null);
           if (approvedCopy) {
             source = approvedCopy.path;
             setRecoveredLabel(ui('recoveredCopy', { value: nameOf(song) }));
@@ -1322,7 +1415,7 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
           const label = ui('checkingShots', { value: nameOf(path) });
           setProgress({ label, completed: index, total: candidates.length });
           try {
-            const source = await allowVideoPreview(path, projectPath);
+            const source = await allowVideoPreview(path, sessionId);
             signal.throwIfAborted();
             if (indexed.has(source)) {
               readPaths.add(key);
@@ -1551,7 +1644,7 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
           const authorizePreview = (source: string) => {
             if (!agentPaths.some((path) => normalizeMediaPath(path) === normalizeMediaPath(source))) throw new Error('sourceUnavailable');
             let result = previewSources.get(source);
-            if (!result) { result = allowVideoPreview(source, projectPath); previewSources.set(source, result); }
+            if (!result) { result = allowVideoPreview(source, sessionId); previewSources.set(source, result); }
             return result;
           };
           const result = await runLocalEditingAgent(request.brief, {
@@ -1588,7 +1681,7 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
             referenceMedia: async (source) => {
               const path = indexedByPath.get(normalizeMediaPath(source));
               if (!path) throw new Error('sourceUnavailable');
-              const [media] = await createMediaReferences([path]);
+              const [media] = await createMediaReferences([path], sessionId, locale);
               signal.throwIfAborted();
               return media;
             },
@@ -1860,7 +1953,7 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
     {!!visualWarnings.length && <details><summary>{ui('partialVisualAnalysis')}</summary>
       <ul>{visualWarnings.map((warning) => <li key={warning}><OperationErrorContent error={warning} fallback={ui('visualMetricsUnavailable')} /></li>)}</ul>
     </details>}
-    {isIncompleteWav(error) && <WaveRecovery path={song} projectPath={projectPath} onBusy={setChoosing}
+    {isIncompleteWav(error) && <WaveRecovery path={song} sessionId={sessionId} onBusy={setChoosing}
       onRecovered={(next, lost) => {
         if (projectDirection?.music === song) onDirection({ ...direction, music: next });
         setRecoveredLabel(ui('recoveredCopy', { value: nameOf(song) }));
@@ -1926,7 +2019,7 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
       </li>)}</ul></details>}
       {contentTargets.length > 0 && <button type="button" disabled={locked}
         title={studioText('contentHelp')} onClick={() => void run('completeContent')}>{studioText('completeContent')}</button>}
-    </fieldset> : <StudioDirectionPanel panel={inspector} direction={direction} selection={selection} sections={sections} plan={plan} fps={fps} disabled={locked}
+    </fieldset> : <StudioDirectionPanel sessionId={sessionId} panel={inspector} direction={direction} selection={selection} sections={sections} plan={plan} fps={fps} disabled={locked}
       onDirection={commitDirection} onSelect={selectItem} onEdit={editCut} swapping={swapFrom !== undefined}
       onSwap={setSwapFrom} onRegenerate={(target) => void run('regenerate', target)}
       alternatives={alternatives} onFind={(target, exclusion) => {
@@ -1950,7 +2043,7 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
       {saveNotice && <small role="status">{studioText('savedProject')}</small>}
       {plan && <button className="studio-primary" disabled={locked} onClick={() => void run('apply')}>{studioText('transfer')}</button>}
     </div>
-    {projectPath && agentOpen && agentHost && !settingsOpen && <AgentPanel key={surface} host={agentHost} projectPath={projectPath} studio={enabled}
+    {projectPath && agentOpen && agentHost && !settingsOpen && <AgentPanel key={surface} host={agentHost} sessionId={sessionId} studio={enabled}
       busy={agentWork?.surface === surface} phase={agentWork?.surface === surface ? agentWork.phase : undefined}
       blocked={locked} turns={agentTurns.slice(agentVisibleFrom)} usage={agentUsage} compacted={agentCompacted}
       canReset={agentTurns.length > Math.min(agentChat.current.start, agentVisibleFrom)}
@@ -1992,8 +2085,8 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
 }
 
 
-function WaveRecovery({ path, projectPath, onBusy, onRecovered }: {
-  path: string; projectPath?: string;
+function WaveRecovery({ path, sessionId, onBusy, onRecovered }: {
+  path: string; sessionId: string;
   onBusy: (busy: boolean) => void;
   onRecovered: (path: string, lost: number) => void;
 }) {
@@ -2005,8 +2098,8 @@ function WaveRecovery({ path, projectPath, onBusy, onRecovered }: {
     onBusy(true);
     setError('');
     try {
-      const source = await allowAudioPreview(path, projectPath);
-      const copy = await recoverWaveCopy(source);
+      const source = await allowAudioPreview(path, sessionId);
+      const copy = await recoverWaveCopy(source, sessionId);
       if (copy) onRecovered(copy.path, copy.missing_seconds);
     } catch (cause) {
       setError(errorMessage(cause, ui('recoverWavFailed')));
