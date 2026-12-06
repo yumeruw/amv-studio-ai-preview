@@ -27,7 +27,7 @@ Le montage, les analyses et les calculs des modèles s’exécutent sur votre or
 
 [Notes de version](CHANGELOG.md#022-alpha1) · [Empreintes SHA-256](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/SHA256SUMS.txt) · [Notices et sources tierces](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/THIRD-PARTY-NOTICES.zip)
 
-**Note Windows Defender.** D’anciennes définitions Microsoft Defender ont signalé l’exécutable Windows. La détection ne s’est pas reproduite après l’actualisation des définitions. Il s’agit probablement d’un faux positif, mais Microsoft ne l’a pas confirmé officiellement. Les installateurs Windows ne portent pas de signature Authenticode : Windows peut afficher un avertissement indiquant un éditeur inconnu. Séparément, Tauri vérifie la signature cryptographique et la version des mises à jour automatiques ; cette signature ne s’applique pas aux installateurs. [Guide d’installation](docs/INSTALLATION.md).
+**Note Windows Defender.** D’anciennes versions Microsoft Defender ont signalé l’exécutable Windows. La détection ne s’est pas reproduite après l’actualisation des définitions. Il s’agit probablement d’un faux positif, mais Microsoft ne l’a pas confirmé officiellement. Les installateurs Windows ne portent pas de signature Authenticode : Windows peut afficher un avertissement indiquant un éditeur inconnu. Séparément, Tauri vérifie la signature cryptographique et la version des mises à jour automatiques ; cette signature ne s’applique pas aux installateurs. [Guide d’installation](docs/INSTALLATION.md).
 
 ## Fonctionnalités
 
