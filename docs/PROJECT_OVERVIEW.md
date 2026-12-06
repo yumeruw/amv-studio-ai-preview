@@ -1,50 +1,135 @@
-# Project architecture and demonstration
+# Project architecture and demonstration · Architecture et démonstration
 
-AMV STUDIO AI stores edits in the same project document whether they originate on the timeline, in AI Studio, or through an agent request. The React frontend owns the editor state. The Tauri backend validates project and media operations and supervises FFmpeg, Python analysis workers and the local inference process.
+AMV Studio AI brings media review, music analysis, a local editing assistant and a conventional timeline together in one desktop application. The same project document backs manual edits, Studio proposals and agent-assisted changes. The agent can help assemble and revise a cut; the editor remains the place to inspect and decide what belongs in the final AMV.
 
-Montage and AI Studio open with a project. Shot review also runs independently from the home screen. Its own authorisation session lets a batch continue through navigation without keeping a closed project’s session active. The catalogue retains compatible cut, motion, semantic and tagging indexes. AI Studio can list them across projects and requests access to the selected source files when it needs to read them.
+AMV Studio AI réunit le dérushage, l’analyse musicale, un assistant de montage local et une timeline classique dans une application de bureau. Un même document de projet conserve les montages manuels, les propositions du Studio et les retouches de l’agent. Celui-ci aide à construire et à revoir une séquence ; le dernier mot reste à la personne qui monte.
+
+## From media to timeline · Des médias à la timeline
+
+The diagram follows the main runtime paths in the public application. Optional workers and model weights are installed separately; they are not required for manual editing.
+
+Ce diagramme suit les principaux chemins d’exécution de l’application publique. Les processus d’analyse et les poids des modèles facultatifs s’installent séparément ; le montage manuel n’en dépend pas.
 
 ```mermaid
 flowchart LR
-  Brief[Editing brief] --> Agent[Local multimodal agent]
-  Media[Authorized media] --> Analysis[Shot and music analysis]
-  Analysis --> Tools[Typed editor tools]
-  Agent --> Tools
-  Tools --> Draft[Edit draft and review]
-  Draft --> Project[Project timeline and undo history]
-  Manual[Manual editing] --> Project
-  Project --> Export[Local MP4 export]
+  U[Editor · Monteur] --> UI[React + TypeScript<br/>Montage · AI Studio · Shot review]
+  UI -->|Tauri commands / commandes| R[Rust application core<br/>Projects · permissions · task orchestration]
+  R --> P[Project + persistent library<br/>Project file · indexes · caches]
+  R --> F[FFmpeg / FFprobe<br/>Probe · cuts · preview · proxies · MP4 render]
+  R --> M[Rust music analysis<br/>Beats · energy · sections]
+  R --> W[Optional Python workers<br/>OpenCV · Librosa · PyTorch · ONNX]
+  W --> V[Visual and semantic models<br/>Search+ · TransNetV2 · SigLIP 2 · WD Tagger]
+  W --> G[Optional local agent runtime<br/>llama.cpp + Qwen3.5 9B]
+  F --> R
+  M --> R
+  V --> R
+  G --> R
+  P --> UI
+  R --> UI
 ```
 
-The agent can inspect selected frames and neighboring cuts, ask the editor to find candidates, and stage supported edits. The project session limits which media the runtime receives. The editor validates each tool request. A draft can be reviewed and then applied as one undoable edit. Narrative judgments remain sensitive to the footage and the model.
+### What each layer does · Rôle des composants
 
-## Read the implementation
-
-| What to inspect | Source |
+| Layer | Responsibility |
 | --- | --- |
-| Agent loop, tool schemas, draft and approval rules | [localEditingAgent.ts](../src/localEditingAgent.ts) and [agent tests](../tests/timeline/localEditingAgent.test.mjs) |
-| Native API calls, permitted media, local model process and frame extraction | [localAgentApi.ts](../src/localAgentApi.ts) and [local_agent.rs](../src-tauri/src/local_agent.rs) |
-| Automatic shot selection and per-section direction | [automaticMontage.ts](../src/automaticMontage.ts) and [studioDirection.ts](../src/studioDirection.ts) |
-| Shot indexing, visual measurements and text search | [shot_analysis.rs](../src-tauri/src/shot_analysis.rs), [visual_analysis.rs](../src-tauri/src/visual_analysis.rs) and [semantic_search.rs](../src-tauri/src/semantic_search.rs) |
-| Timeline operations and local rendering | [timelineOperations.ts](../src/timelineOperations.ts) and [timeline_export.rs](../src-tauri/src/timeline_export.rs) |
+| **React + TypeScript** | The desktop interface, project timeline, AI Studio direction, shot catalogue, previews and edit review. UI actions call the native application through Tauri’s command bridge. |
+| **Tauri 2 + Rust** | Owns desktop integration and native commands. Rust validates project and media operations, tracks permissions, coordinates background work and manages local child processes. Project edits from the timeline and agent use the same editing model. |
+| **Persistent project data** | `.amvproj` stores the edit and media references. The local library keeps compatible cut indexes, visual measurements, tags and semantic search data for reuse across projects and restarts. Media files remain at their original locations. |
+| **FFmpeg / FFprobe** | Probes media and performs scene-change detection, frame extraction, preview support, proxy workflows and local rendering. Export is MP4; available codecs and hardware paths depend on the FFmpeg build and host system. |
+| **Rust and Python analysis** | Built-in Rust routines provide music timing and energy analysis. Optional local workers add Librosa, OpenCV/Search+, PyTorch model inference and ONNX-based tagging. |
+| **Local model runtimes** | llama.cpp runs the optional Qwen3.5 9B multimodal editing agent. PyTorch powers optional TransNetV2 and SigLIP 2 paths; WD Tagger uses ONNX Runtime. Model files are downloaded on request and run locally. |
 
-With the source available, `npm run test:agent` exercises the editor’s tool and approval logic with test responses and fixtures. Model quality and acceleration are evaluated separately in the recorded runs. [Build instructions](INSTALLATION.md)
+### A local agent with editor tools · Un agent local relié à l’éditeur
 
-## Optional demonstration
+The agent is more than a chat panel: it can read structured evidence from the open project and ask the editor to perform specific operations. The tool set differs between AI Studio and Montage. It includes reading music passages and directions, inspecting the timeline and source indexes, reviewing a draft, examining candidate frames, finding alternatives, regenerating a passage, and proposing or applying supported shot changes. It does not get unrestricted shell access.
 
-The source map and recorded results can be reviewed without a video. If a video is available, the following sequence shows how a request becomes an edit.
+L’agent n’est pas qu’une fenêtre de discussion : il peut consulter les données structurées du projet et demander des opérations précises à l’éditeur. Ses outils varient entre le Studio IA et Montage. Ils permettent notamment de lire des passages musicaux et leur direction, d’examiner la timeline et les index, de revoir un brouillon, d’inspecter des images candidates, de trouver des variantes, de régénérer un passage et de proposer des changements de plans pris en charge. Il ne dispose pas d’un accès libre au terminal.
 
-1. Open a project made with original footage or media whose exact license permits the demonstration. Show the media library and a short working edit.
-2. Run shot detection and music analysis. Find a candidate and set direction for one passage.
-3. Ask the agent to revise a shot. Show the candidate comparison, check the draft, apply it, then undo the change.
+```mermaid
+flowchart TD
+  B[Editing brief + musical direction<br/>Consigne + direction musicale] --> A[Local Qwen3.5 agent<br/>llama.cpp]
+  C[Active project + authorised sources<br/>Projet actif + médias autorisés] --> T[Typed editor tools<br/>Outils déclarés]
+  A -->|Tool request / appel d’outil| T
+  T -->|Read evidence / données lues| A
+  T --> E[Editor validation<br/>Validation par le moteur]
+  E --> D[Reviewable draft<br/>Proposition à vérifier]
+  D --> H[Human review<br/>Relecture par le monteur]
+  H -->|Apply / appliquer| P[Project edit + undo history<br/>Modification + historique d’annulation]
+  H -->|Revise or discard / retoucher ou écarter| A
+```
+
+Media access follows the active project or shot-review session. Catalogue selection alone does not grant read permission. The editor checks tool arguments and only supplies media the current action is allowed to use. Draft review happens before applying a proposed edit; applied changes enter the project’s undo history. Locked plans and timing constraints are respected by the supported editing operations. The agent’s visual and narrative judgments can still be wrong.
+
+L’accès aux médias dépend de la session active du projet ou du Dérushage. Choisir un élément du catalogue ne donne pas, à lui seul, le droit de le lire. Le moteur vérifie les paramètres des outils et ne transmet que les médias autorisés pour l’action en cours. La proposition se vérifie avant son application ; les changements appliqués rejoignent l’historique d’annulation du projet. Les opérations prises en charge respectent les plans verrouillés et leurs contraintes de durée. Les jugements visuels et narratifs de l’agent peuvent néanmoins être erronés.
+
+### GPU acceleration is per component · L’accélération GPU dépend du composant
+
+GPU support is optional and is not one shared switch. FFmpeg hardware decoding/encoding depends on the selected FFmpeg build, GPU and driver. PyTorch CUDA is a separate optional environment used by compatible visual models and TransNetV2. llama.cpp has its own CPU/CUDA runtime for the local agent. The public Linux setup currently offers the agent on CPU; CUDA availability on one model path does not imply support on another. Verify each component from **Settings → Setup**.
+
+L’accélération graphique est facultative et ne repose pas sur un réglage unique. Le décodage et l’encodage matériels de FFmpeg dépendent du build choisi, de la carte et du pilote. PyTorch CUDA est un environnement facultatif séparé, utilisé par les modèles visuels et TransNetV2 compatibles. llama.cpp possède son propre moteur CPU/CUDA pour l’agent. La configuration Linux publique propose actuellement l’agent sur CPU ; CUDA pour un modèle ne garantit pas sa disponibilité pour les autres. Vérifiez chaque composant dans **Paramètres → Configuration**.
+
+## Optimisations that matter in practice · Optimisations utiles au quotidien
+
+- **Reuse before recomputing.** Compatible cut indexes, Search+ measurements, semantic vectors and tags persist in the local library. Reopening a project or selecting an already-indexed source does not automatically mean a fresh full analysis.
+- **Continue independent work.** Shot review has its own permission session, so an authorised batch can continue while the editor navigates or closes a project.
+- **Keep edits reversible.** Agent-assisted changes are reviewed and applied through the same project edit path, with undo support.
+- **Separate optional workloads.** CPU analysis and model packs are installed independently; CUDA runtimes and larger models are not prerequisites for basic editing.
+
+- **Réutiliser les résultats.** Les index compatibles de coupes, mesures Search+, vecteurs sémantiques et étiquettes restent dans la bibliothèque locale. Rouvrir un projet ou sélectionner une source déjà indexée ne relance pas nécessairement toute l’analyse.
+- **Laisser le Dérushage travailler.** Sa session d’autorisation distincte permet à une tâche autorisée de continuer pendant la navigation ou après la fermeture d’un projet.
+- **Garder les retouches réversibles.** Les propositions de l’agent sont relues puis appliquées par le même circuit que les modifications du projet, avec annulation.
+- **Isoler les options coûteuses.** Les analyses CPU et les packs de modèles s’installent séparément ; CUDA et les grands modèles ne sont pas requis pour le montage de base.
+
+## Demonstration · Démonstration
+
+The repository includes an existing public capture of the home screen: [`docs/brand/ubuntu-home.webp`](brand/ubuntu-home.webp). No personal footage, user projects or third-party anime clips are included in this documentation. There is no public demo video in this repository at the moment.
+
+Le dépôt contient une capture publique existante de l’écran d’accueil : [`docs/brand/ubuntu-home.webp`](brand/ubuntu-home.webp). Cette documentation n’inclut aucun média personnel, projet utilisateur ou extrait d’anime tiers. Le dépôt ne contient pas actuellement de vidéo de démonstration publique.
+
+For a reproducible walkthrough, use media you own or are licensed to use:
+
+Pour une démonstration reproductible, utilisez des médias qui vous appartiennent ou dont la licence autorise cet usage :
+
+1. Create a project and import a short video set and a music track. / Créez un projet, puis importez quelques vidéos et un morceau.
+2. Run one of the cut detectors and inspect the resulting source index. / Lancez un détecteur de coupes et examinez l’index obtenu.
+3. In AI Studio, analyse the music, set a direction for a passage and generate a proposal. / Dans le Studio IA, analysez la musique, définissez la direction d’un passage et générez une proposition.
+4. Ask the local agent to explain or revise one section. Review the evidence and draft before applying. / Demandez à l’agent local d’expliquer ou de retoucher une section. Vérifiez les éléments observés et la proposition avant application.
+5. Transfer the cut to Montage, play it through, make a manual adjustment and export an MP4. / Transférez le montage vers Montage, lisez-le, faites une retouche manuelle et exportez un MP4.
 
 ## Recorded measurements
 
-These are individual Windows development runs on a GeForce RTX 4070 Ti SUPER. They describe the recorded project and task.
+**Mesures documentées.**
 
-| Task | Result | Context |
+These are individual Windows **development** runs on a GeForce RTX 4070 Ti SUPER, using Qwen3.5 9B with CUDA and excerpts from *Sintel*. They show what happened in those projects; they are not minimum specifications, a benchmark across machines or a guarantee of edit quality.
+
+Ces essais ponctuels ont été réalisés sous Windows en **développement**, sur une GeForce RTX 4070 Ti SUPER, avec Qwen3.5 9B et CUDA, à partir d’extraits de *Sintel*. Ils décrivent ces projets ; ils ne constituent ni des prérequis minimaux, ni un benchmark comparatif, ni une garantie de qualité.
+
+| Task · Tâche | Observed result · Résultat observé | Context · Contexte |
 | --- | --- | --- |
-| Review and replacement of a shot | 29.4 s, four tool calls | Qwen3.5 9B CUDA examined an original shot and a candidate against the same neighbors. The edit kept the other five shots, two locks, music and timeline duration. Undo restored the edit. Total VRAM measured 2,734 MiB before the task, 8,741 MiB at peak and 2,168 MiB afterward. |
-| Generate a short edit and revise one section | 40.6 s for a 19-shot proposal, 26.6 s for a build-up draft | Qwen3.5 9B CUDA with a 15.9 s guide and three marked passages. The edit kept the 16 shots outside the build-up. Total VRAM measured 3,796 MiB before the task, 10,730 MiB at peak and 4,012 MiB afterward. |
+| Review and replace one shot · Examiner et remplacer un plan | **29.4 s**, four agent tool calls · **29,4 s**, quatre appels d’outils | Compared a source shot and candidate against neighbouring cuts. Kept the other five shots, two locks, music and timeline duration; undo restored the edit. VRAM: 2,734 MiB before, 8,741 MiB peak, 2,168 MiB after. · Comparaison du plan et d’une variante avec les coupes voisines ; les cinq autres plans, deux verrouillages, la musique et la durée sont restés identiques. L’annulation a restauré le montage. VRAM : 2 734 Mio avant, 8 741 Mio au pic, 2 168 Mio après. |
+| Generate a short cut, revise a passage · Générer un montage court, retoucher un passage | **40.6 s** for a 19-shot proposal; **26.6 s** for a build-up revision · **40,6 s** pour une proposition de 19 plans ; **26,6 s** pour retoucher une montée | A 15.9 s music guide with three marked passages; 16 shots outside the revised section were preserved. VRAM: 3,796 MiB before, 10,730 MiB peak, 4,012 MiB after. · Guide musical de 15,9 s et trois passages marqués ; les 16 plans hors de la section retouchée ont été conservés. VRAM : 3 796 Mio avant, 10 730 Mio au pic, 4 012 Mio après. |
 
-Both runs used excerpts from *Sintel*. These measurements do not establish a hardware minimum or a general narrative quality score. The source footage and project are excluded from the source distribution. [Sintel and its credits](https://durian.blender.org/)
+The tests did not establish general model quality or a hardware minimum. The demo media and project are excluded from the public source snapshot. [Sintel credits](https://durian.blender.org/).
+
+Ces essais ne mesurent ni la qualité générale du modèle ni une configuration minimale. Les médias et le projet de démonstration sont absents de l’instantané public des sources. [Crédits de Sintel](https://durian.blender.org/).
+
+## Where to look next · Pour aller plus loin
+
+| Topic · Sujet | Document |
+| --- | --- |
+| Installers, GPU setup, optional packs and source builds · Installateurs, GPU, modules et compilation | [Installation guide · Guide d’installation](INSTALLATION.md) |
+| Local storage and network behaviour · Données locales et réseau | [Privacy · Confidentialité](PRIVACY.md) |
+| Vulnerability reporting and known restrictions · Signalement et limites connues | [Security policy · Politique de sécurité](../SECURITY.md) |
+| Component licenses, model sources and notices · Licences, modèles et notices | [Third-party notices · Notices tierces](../THIRD_PARTY_NOTICES.md) |
+| Release history · Historique des versions | [Changelog · Notes de version](../CHANGELOG.md) |
+
+## Read the implementation · Sources à consulter
+
+| Area · Sujet | Source files · Fichiers |
+| --- | --- |
+| Agent tools, draft and review · Outils agent, proposition et relecture | [`localEditingAgent.ts`](../src/localEditingAgent.ts), [`agentDraft.ts`](../src/agentDraft.ts), [`localAgentApi.ts`](../src/localAgentApi.ts), [`local_agent.rs`](../src-tauri/src/local_agent.rs) |
+| Montage selection and direction · Sélection et direction artistique | [`automaticMontage.ts`](../src/automaticMontage.ts), [`studioDirection.ts`](../src/studioDirection.ts) |
+| Shot indexes and semantic search · Index des plans et recherche sémantique | [`shot_analysis.rs`](../src-tauri/src/shot_analysis.rs), [`visual_analysis.rs`](../src-tauri/src/visual_analysis.rs), [`semantic_search.rs`](../src-tauri/src/semantic_search.rs) |
+| Timeline and export · Timeline et export | [`timelineOperations.ts`](../src/timelineOperations.ts), [`timeline_export.rs`](../src-tauri/src/timeline_export.rs) |
+
+The focused agent logic suite can be run from a source checkout with `npm run test:agent`. It uses fixtures and test responses; it does not measure model quality. [Build and development commands](INSTALLATION.md#from-source--compiler-les-sources).

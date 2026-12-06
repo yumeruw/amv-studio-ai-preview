@@ -2,17 +2,31 @@
 
 # AMV Studio AI
 
+<p>
+  <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.2.2-alpha.1"><img alt="Version v0.2.2-alpha.1" src="https://img.shields.io/badge/version-v0.2.2--alpha.1-orange"></a>
+  <img alt="Windows et Linux" src="https://img.shields.io/badge/systèmes-Windows%20%7C%20Linux-536878">
+  <img alt="Tauri 2" src="https://img.shields.io/badge/application-Tauri%202-24C8DB">
+  <img alt="React et TypeScript" src="https://img.shields.io/badge/interface-React%20%2B%20TypeScript-3178C6">
+  <img alt="Moteur Rust" src="https://img.shields.io/badge/moteur-Rust-B7410E">
+  <img alt="IA locale" src="https://img.shields.io/badge/IA-modèles%20locaux-6B4EFF">
+</p>
+
 [English](README.md) · [Installation](docs/INSTALLATION.md) · [Architecture](docs/PROJECT_OVERVIEW.md) · [Confidentialité](docs/PRIVACY.md)
 
 AMV Studio AI est un éditeur de vidéoclips d’animation. Il réunit une timeline multipiste, le dérushage et un agent de montage local facultatif. Le projet est né d’une passion pour les AMV : l’idée est de simplifier la recherche et l’organisation des plans tout en laissant les choix créatifs et le montage final entre les mains de l’utilisateur.
 
 Le montage, les analyses et les calculs des modèles s’exécutent sur votre ordinateur. Certains composants facultatifs nécessitent une connexion pour leur installation ou leur mise à jour. Le logiciel est en préversion alpha expérimentale ; ses résultats doivent être vérifiés.
 
+<p align="center"><img src="docs/brand/ubuntu-home.webp" alt="Capture existante de l’écran d’accueil d’AMV Studio AI" width="960"></p>
+
+*Capture publique de l’écran d’accueil. Le [guide d’architecture et de démonstration](docs/PROJECT_OVERVIEW.md) explique comment les médias, les analyses et l’agent local alimentent une timeline modifiable.*
+
 ## Sommaire
 
 - [Télécharger la v0.2.2-alpha.1](#télécharger-la-v022-alpha1)
 - [Fonctionnalités](#fonctionnalités)
 - [Analyses et IA locale](#analyses-et-ia-locale)
+- [Architecture et démonstration](docs/PROJECT_OVERVIEW.md)
 - [Configuration et installation](#configuration-et-installation)
 - [Confidentialité et sécurité](#confidentialité-et-sécurité)
 - [Limites et feuille de route](#limites-et-feuille-de-route)

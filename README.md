@@ -2,17 +2,31 @@
 
 # AMV Studio AI
 
+<p>
+  <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.2.2-alpha.1"><img alt="Release v0.2.2-alpha.1" src="https://img.shields.io/badge/release-v0.2.2--alpha.1-orange"></a>
+  <img alt="Windows and Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-536878">
+  <img alt="Tauri 2" src="https://img.shields.io/badge/desktop-Tauri%202-24C8DB">
+  <img alt="React and TypeScript" src="https://img.shields.io/badge/interface-React%20%2B%20TypeScript-3178C6">
+  <img alt="Rust engine" src="https://img.shields.io/badge/engine-Rust-B7410E">
+  <img alt="Local AI" src="https://img.shields.io/badge/AI-local%20models-6B4EFF">
+</p>
+
 [Français](README.fr.md) · [Installation](docs/INSTALLATION.md) · [Architecture](docs/PROJECT_OVERVIEW.md) · [Confidentialité](docs/PRIVACY.md)
 
 AMV Studio AI is a desktop editor for anime music videos. It brings a multitrack timeline, shot analysis and an optional local editing agent into one workflow. The project grew from a love of AMVs: the aim is to make the repetitive work of finding and organising shots easier while leaving creative decisions and the final cut in the editor’s hands.
 
 Editing, media analysis and model inference run on your computer. Some optional components need an internet connection to install or update. The application is an experimental alpha; results need review.
 
+<p align="center"><img src="docs/brand/ubuntu-home.webp" alt="Existing AMV Studio AI home screen capture" width="960"></p>
+
+*The published home-screen capture. See the [architecture and demonstration guide](docs/PROJECT_OVERVIEW.md) for how footage, analysis and the local agent meet in an editable timeline.*
+
 ## Contents
 
 - [Download v0.2.2-alpha.1](#download-v022-alpha1)
 - [What you can do](#what-you-can-do)
 - [Analysis and local AI](#analysis-and-local-ai)
+- [Architecture and demonstration](docs/PROJECT_OVERVIEW.md)
 - [Requirements and installation](#requirements-and-installation)
 - [Privacy and security](#privacy-and-security)
 - [Known limits and roadmap](#known-limits-and-roadmap)
