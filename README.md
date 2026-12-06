@@ -2,9 +2,21 @@
 
 # AMV Studio AI
 
-[Lire en français](README.fr.md)
+[Français](README.fr.md) · [Installation](docs/INSTALLATION.md) · [Architecture](docs/PROJECT_OVERVIEW.md) · [Confidentialité](docs/PRIVACY.md)
 
-Edit an anime music video from footage and music you have permission to use. AMV Studio AI runs on Windows and Linux. Editing, media analysis and AI inference run on your computer.
+AMV Studio AI is a desktop editor for anime music videos. It brings a multitrack timeline, shot analysis and an optional local editing agent into one workflow. The project grew from a love of AMVs: the aim is to make the repetitive work of finding and organising shots easier while leaving creative decisions and the final cut in the editor’s hands.
+
+Editing, media analysis and model inference run on your computer. Some optional components need an internet connection to install or update. The application is an experimental alpha; results need review.
+
+## Contents
+
+- [Download v0.2.2-alpha.1](#download-v022-alpha1)
+- [What you can do](#what-you-can-do)
+- [Analysis and local AI](#analysis-and-local-ai)
+- [Requirements and installation](#requirements-and-installation)
+- [Privacy and security](#privacy-and-security)
+- [Known limits and roadmap](#known-limits-and-roadmap)
+- [Technology, credits and support](#technology-credits-and-support)
 
 ## Download v0.2.2-alpha.1
 
@@ -15,41 +27,91 @@ Edit an anime music video from footage and music you have permission to use. AMV
 
 [Release notes](CHANGELOG.md#022-alpha1) · [SHA-256 checksums](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/SHA256SUMS.txt) · [Third-party notices and source materials](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/THIRD-PARTY-NOTICES.zip)
 
-The Windows installers have no Authenticode signature, so Windows may show an unknown publisher warning. Tauri separately verifies the cryptographic signature of each update and checks that it matches the announced version. [Installation and updates](docs/INSTALLATION.md)
+**Windows security note.** Older Microsoft Defender definitions flagged the Windows executable. The detection was not reproduced after the definitions were updated. A false positive is likely, but Microsoft has not officially confirmed that conclusion. The Windows installers have no Authenticode signature, so Windows may show an unknown publisher warning. Tauri separately verifies the cryptographic signature and version of automatic updates; that is not an Authenticode signature on the installer. [Read the installation guide](docs/INSTALLATION.md).
 
-## Editing
+## What you can do
 
-- **Montage.** Create or open a project, import video, audio and still images, then edit on a multitrack timeline. Split, trim, adjust audio, use proxies and export to MP4 with FFmpeg. Software encoding works on a CPU. Hardware encoding depends on the system.
-- **AI Studio.** Analyse the song, choose footage from the shot library, set the direction for each section and review the proposed montage before transferring it to the timeline. The optional local agent can propose a montage or targeted edits. Review the shots, timing and transitions before applying its proposals.
-- **Shot review.** Open it directly from the home screen or from an open project. An authorised batch can continue while you navigate. The persistent library reuses compatible cut indexes, visual features, tags and semantic search data across projects and restarts. Choosing a source in AI Studio does not grant access to the footage. The app asks for permission when an action needs it.
+### Edit on a multitrack timeline
 
-## Shot detection and analysis
+Create or reopen a `.amvproj` project, bring in video, audio and still images, then arrange and trim clips across tracks. Preview the edit, adjust sound, use lighter proxy files for supported workflows and export a local MP4 through FFmpeg. Software encoding runs on the CPU; supported hardware encoders can be used when the local FFmpeg build and hardware provide them.
 
-| Tool | Purpose |
-| --- | --- |
-| FFmpeg `scdet` | Detects scene changes with the standard media tools. |
-| AMV Tools classic | Detects cuts using the optional visual module and OpenCV. |
-| TransNetV2 hybrid | Adds TransNetV2 to the visual detector. The app can download the official checkpoint on request, verify it and convert it locally. Compatible systems can run it on CPU or NVIDIA CUDA. |
-| Search+, SigLIP 2 and WD Tagger | Search+ measures visual characteristics. SigLIP 2 finds shots from a description and WD Tagger adds visual tags. The two models are optional. |
-| Built-in music analysis and Librosa | Analyse beats and energy locally. Librosa is optional. Beat This! is experimental and requires a compatible local setup. |
-| Qwen3.5 and llama.cpp | Power the optional local editing agent and its review of selected frames. The model and vision projector together require about 6.24 GiB before the runtime. |
+### Build a first cut in AI Studio
 
-## Installation and updates
+AI Studio combines a music guide, selected footage and direction for individual passages into an editable montage proposal. Review the result before transferring it to Montage. It can reuse compatible indexes already in the persistent library rather than analysing the same source again.
 
-1. On Windows x64, run the EXE or MSI. The installer handles WebView2. AMV Studio AI can reuse compatible FFmpeg and FFprobe tools or offer to install them.
-2. On Ubuntu 24.04 x64, install the DEB through a package manager that resolves dependencies, or install the required system libraries and make the AppImage executable.
-3. At first launch, `Essential editing` checks the media tools. You can install or repair optional modules later from Settings. Manual editing and software export work offline once the media tools are installed.
+The optional local agent can propose a complete cut or targeted changes, inspect selected frames and prepare edits for review. Its tools are constrained by the editor and the active media permissions. Changes remain proposals until applied; review shot choices, timing and transitions yourself.
 
-In **Settings → Updates**, enable the check at startup or check manually. Read the notes and choose when to install. Windows keeps the installed format. The app verifies a DEB before saving it for installation with the system package manager. [Step-by-step guide](docs/INSTALLATION.md)
+### Review footage separately from projects
 
-## Technology and limitations
+Shot review (Dérushage) can open from the home screen without a project. An authorised analysis batch can continue while you move between workspaces. The persistent library keeps compatible cut indexes, visual measurements, tags and semantic search data for reuse across projects and restarts. Selecting a catalogue item does not itself grant permission to read the media; the app asks when an action needs access.
 
-Tauri connects the React and TypeScript interface to Rust. Rust manages projects, media permissions, FFmpeg and the local analysis and inference processes. Python modules add music and image analysis. The interface is available in English and French. [Architecture](docs/PROJECT_OVERVIEW.md) · [Privacy and local data](docs/PRIVACY.md)
+## Analysis and local AI
 
-This is an experimental alpha. Shot and AI analysis can miss short actions or propose weak transitions. Check continuity, timing and sound before export. GPU support depends on the driver, runtime and available memory. Ubuntu 24.04 is the Linux packaging target. Desktop integration and GPU acceleration vary across distributions.
+| Component | What it contributes | Availability |
+| --- | --- | --- |
+| FFmpeg `scdet` | Scene-change based cut detection | Included with compatible FFmpeg tools |
+| AMV Tools classic | Visual cut detection and Search+ measurements, built on OpenCV | Optional visual analysis pack |
+| TransNetV2 hybrid | Adds the TransNetV2 model to the visual cut detector | Optional official weights download; verified and converted locally; CPU or supported NVIDIA CUDA |
+| Search+ | Visual measurements that help filter and compare shots | OpenCV pack; not a generative model |
+| SigLIP 2 NaFlex | Semantic search for footage from a text description | Optional model and runtime download; local inference |
+| WD Tagger | Adds visual labels using ViT v3 or EVA02 Large v3 | Optional model download and local inference |
+| Music analysis | Built-in Rust analysis estimates beats and energy; optional Librosa adds analysis methods | Local; Librosa is installed separately |
+| Beat This! | Experimental beat tracking | Separate local setup; the public pack is not yet qualified |
+| Qwen3.5 9B + llama.cpp | Optional multimodal editing agent that can inspect selected frames | Downloaded for local CPU or supported CUDA use; model and projector are about 6.24 GiB before runtime overhead |
 
-The roadmap covers more Windows and Linux hardware and media configurations, better evaluation of continuity and character consistency, and more precise review and replacement of individual shots.
+Model installation downloads weights from their upstream providers when you request an optional component. The application does not need a cloud AI service for editing or inference. CUDA support depends on the specific runtime, driver, GPU and available memory; one CUDA component does not imply that another can use the same setup.
 
-## License and credits
+## Requirements and installation
 
-Created by Yumeruw. The source-available license permits editing and monetising your videos. Commercial redistribution of the software requires permission. AMV Tools components retain their MIT license. [Project license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Feedback](CONTRIBUTING.md) · [Security reporting](SECURITY.md)
+The released installers target **Windows x64** and **Ubuntu 24.04 x64**. There is no confirmed RAM or VRAM minimum for every workload. Manual editing and software export can run on a CPU once compatible FFmpeg and FFprobe are available. Large models and high-resolution footage need more memory; GPU acceleration is optional and configuration-dependent.
+
+**Graphical install:** run the EXE or MSI on Windows. The installer supports WebView2 setup. On Ubuntu, open the DEB with a package manager that resolves dependencies, or install the AppImage’s system libraries and allow the file to run. The DEB is the simpler Linux route for dependency setup.
+
+**Windows terminal (PowerShell):** this downloads the official EXE, checks its SHA-256 against the release checksum file and launches it.
+
+```powershell
+$release = 'https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1'
+$asset = 'amv-studio-ai_0.2.2_x64-setup.exe'
+Invoke-WebRequest "$release/$asset" -OutFile $asset
+Invoke-WebRequest "$release/SHA256SUMS.txt" -OutFile 'SHA256SUMS.txt'
+$row = Get-Content -LiteralPath 'SHA256SUMS.txt' | Where-Object { $_ -match ('^[a-f0-9]{64}\s+\*?' + [regex]::Escape($asset) + '$') }
+if (-not $row -or (Get-FileHash $asset -Algorithm SHA256).Hash -ne $row.Substring(0, 64)) { throw 'SHA-256 mismatch' }
+Start-Process (Join-Path (Get-Location) $asset)
+```
+
+**Ubuntu terminal:** this verifies the DEB before handing it to APT.
+
+```bash
+set -e
+release=https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1
+asset=amv-studio-ai_0.2.2_amd64.deb
+curl -fLO "$release/$asset"
+curl -fLo SHA256SUMS.txt "$release/SHA256SUMS.txt"
+tr -d '\r' < SHA256SUMS.txt | awk -v file="$asset" '$2 == file || $2 == "*" file { print; found=1 } END { if (!found) exit 1 }' > AMV-SHA256SUM.txt
+sha256sum --check AMV-SHA256SUM.txt
+sudo apt install "./$asset"
+```
+
+For AppImage steps, optional modules, troubleshooting or compiling from source, see the bilingual [installation guide](docs/INSTALLATION.md). It documents exact prerequisites and commands. The main technologies are Tauri 2, React, TypeScript, Rust, FFmpeg and optional Python workers; [the architecture overview](docs/PROJECT_OVERVIEW.md) describes their roles and includes measured development runs with their limits.
+
+## Privacy and security
+
+Projects store media references; the original videos and music stay where you keep them. Analyses, indexes, previews, proxies, recovery copies and optional models are stored locally. The agent runs as a local process and receives selected frames from sources authorised for the current session. A local process can still read files with the permissions of your signed-in account.
+
+Optional setup downloads contact upstream services such as GitHub, Hugging Face and Python package indexes. Update checks contact GitHub. These connections carry ordinary request and download metadata. See [Privacy and local data](docs/PRIVACY.md) for details and [Security reporting](SECURITY.md) for known restrictions and residual risks. Read [third-party notices](THIRD_PARTY_NOTICES.md) before redistribution.
+
+## Known limits and roadmap
+
+This is alpha software. Automatic cut detection can miss brief actions; semantic tags and agent suggestions can be wrong; music analysis and transitions need listening and visual review. Playback depends on operating-system codecs. Hardware acceleration varies with the drivers and builds installed on the machine. Linux packages target Ubuntu 24.04; other distributions may need additional libraries. Windows network shares are currently unsupported. See the [security notes](SECURITY.md) for platform-specific path caveats and the open Linux GLib advisory.
+
+The current roadmap is to broaden qualification across Windows and Linux hardware and media setups, improve continuity and character-consistency evaluation, and make individual-shot review and replacement more precise. It is a direction, not a delivery promise.
+
+**Recorded performance examples.** In two Windows development runs on a GeForce RTX 4070 Ti SUPER, Qwen3.5 9B CUDA reviewed and replaced a shot in 29.4 seconds (four agent tool calls). A 19-shot proposal took 40.6 seconds; a later revision of one passage took 26.6 seconds. Peak total VRAM was 8,741 MiB in the first run and 10,730 MiB in the second. Both used *Sintel* excerpts. These are individual examples, not minimum requirements or general performance guarantees. [Measurement context](docs/PROJECT_OVERVIEW.md#recorded-measurements).
+
+## Technology, credits and support
+
+AMV Studio AI was created by Yumeruw as a project for making AMVs. The desktop shell is Tauri 2; React and TypeScript provide the interface, and Rust handles project operations, permissions, media tools and worker processes. FFmpeg powers media probing and rendering. Optional Python components provide visual, semantic and music analysis. See [project architecture](docs/PROJECT_OVERVIEW.md) and [third-party notices](THIRD_PARTY_NOTICES.md).
+
+The source-available project license permits editing and monetising your videos; commercial redistribution of the software requires permission. AMV Tools components retain their MIT license. The project license does not grant rights to anime footage, music, model weights or project marks. See [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).
+
+Report reproducible bugs in the [public issue tracker](https://github.com/yumeruw/amv-studio-ai-preview/issues). For security issues, use the private process in [SECURITY.md](SECURITY.md), not a public issue. Please remove private paths, credentials and personal media from any report.
