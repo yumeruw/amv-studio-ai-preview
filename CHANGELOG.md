@@ -2,9 +2,9 @@
 
 ## 0.2.2-alpha.1
 
-Distribution is temporarily suspended while we investigate a Windows Defender detection that may be a false positive. Downloads and automatic updates currently point to [v0.2.1-alpha.1](https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.2.1-alpha.1).
+Older Microsoft Defender definitions flagged the Windows executable. The detection could not be reproduced after updating them. It was likely a false positive, with no official confirmation from Microsoft.
 
-La distribution est temporairement suspendue pendant l’examen d’une détection Windows Defender qui pourrait être erronée. Les téléchargements et mises à jour automatiques restent sur la [v0.2.1-alpha.1](https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.2.1-alpha.1).
+Avec les anciennes définitions, Windows Defender a signalé le fichier Windows. La détection ne se reproduit plus après mise à jour. Il s’agit probablement d’un faux positif, sans confirmation officielle de Microsoft.
 
 ### English
 

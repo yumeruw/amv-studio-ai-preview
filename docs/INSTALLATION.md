@@ -1,9 +1,5 @@
 # Installer AMV STUDIO AI · Install AMV STUDIO AI
 
-Ce guide d’installation cible la v0.2.1-alpha.1, actuellement disponible. Les changements préparés pour la prochaine version sont décrits dans les [notes de version](../CHANGELOG.md#022-alpha1).
-
-This installation guide covers v0.2.1-alpha.1, the currently available release. See the [release notes](../CHANGELOG.md#022-alpha1) for changes prepared for the next release.
-
 ## Windows desktop installation
 
 **Français.** Sur Windows x64, ouvrez le `-setup.exe` ou le `.msi`. Si WebView2 manque, l’installateur lance le programme Microsoft Evergreen en ligne. Au premier lancement, l’assistant vérifie FFmpeg et FFprobe et peut préparer une copie privée si nécessaire.
@@ -23,9 +19,9 @@ Choisissez `exe` ou `msi`. Pour une autre préversion, utilisez le tag et le nom
 Choose `exe` or `msi`. For another preview, use the tag and filenames listed on its GitHub release page.
 
 ```powershell
-$release = 'https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.1-alpha.1'
+$release = 'https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1'
 $format = 'exe'
-$asset = if ($format -eq 'msi') { 'amv-studio-ai_0.2.1_x64_en-US.msi' } else { 'amv-studio-ai_0.2.1_x64-setup.exe' }
+$asset = if ($format -eq 'msi') { 'amv-studio-ai_0.2.2_x64_en-US.msi' } else { 'amv-studio-ai_0.2.2_x64-setup.exe' }
 $installer = Join-Path (Get-Location) $asset
 Invoke-WebRequest "$release/$asset" -OutFile $installer
 Invoke-WebRequest "$release/SHA256SUMS.txt" -OutFile 'SHA256SUMS.txt'
@@ -63,9 +59,9 @@ Choose a format and verify the download before opening it. Both formats target U
 
 ```bash
 set -e
-release=https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.1-alpha.1
+release=https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1
 format=deb # Or AppImage / ou AppImage
-asset=amv-studio-ai_0.2.1_amd64.$format
+asset=amv-studio-ai_0.2.2_amd64.$format
 curl -fLO "$release/$asset"
 curl -fLo SHA256SUMS.txt "$release/SHA256SUMS.txt"
 tr -d '\r' < SHA256SUMS.txt | awk -v file="$asset" '$2 == file || $2 == "*" file { print; found=1 } END { if (!found) exit 1 }' > AMV-SHA256SUM.txt
@@ -89,11 +85,11 @@ On a minimal system, install `curl` and `ca-certificates` through APT first. To 
 
 **Français.** Choisissez **Montage essentiel** pour vérifier FFmpeg et FFprobe, **Configuration recommandée** pour ajouter Librosa et OpenCV (Search+), ou **Configuration personnalisée** pour choisir chaque outil. SigLIP 2, WD Tagger, CUDA et l’agent conversationnel sont facultatifs. L’application réutilise les installations compatibles et prépare Python, uv et les bibliothèques nécessaires dans ses dossiers locaux. Après une interruption, rouvrez l’assistant ou **Paramètres → Configuration** pour reprendre. Modifier la sélection ne désinstalle aucun pack.
 
-Depuis l’accueil, **Ouvrir le montage** ouvre un brouillon dans l’éditeur, qui donne aussi accès au Dérushage et au Studio IA. Enregistrez le projet avant d’utiliser l’export, les copies de travail allégées ou l’agent local. Le Studio utilise Librosa selon votre préférence et sa disponibilité. L’analyse intégrée en Rust reste accessible.
+Depuis l’accueil, **Créer ou ouvrir un projet** donne accès au Montage et au Studio IA. **Dérushage** s’ouvre aussi sans projet et les traitements autorisés continuent pendant la navigation. Les trois détecteurs sont FFmpeg, AMV Tools classique et TransNetV2 hybride. Le téléchargement des poids TransNetV2 est facultatif dans les paramètres du Dérushage. Le Studio utilise Librosa selon votre préférence et sa disponibilité. L’analyse intégrée en Rust reste accessible.
 
 **English.** Choose **Essential editing** to check FFmpeg and FFprobe, **Recommended setup** to add Librosa and OpenCV (Search+), or **Custom setup** to pick individual tools. SigLIP 2, WD Tagger, CUDA, and the conversational agent are optional. The app reuses compatible installations and sets up Python, uv, and the required libraries in its own folders. After an interruption, reopen the setup screen or go to **Settings → Setup** to resume. Changing your selection keeps installed packs in place.
 
-On the home screen, **Open the editor** starts a draft in the editor, which also gives access to Shot review and AI Studio. Save the project before using export, editor proxies, or the local agent. Studio uses Librosa according to your preference and its availability. Built-in Rust analysis remains available.
+On the home screen, **Create or open a project** gives access to Montage and AI Studio. **Shot review** also works independently, and authorised jobs continue as you navigate. The three detectors are FFmpeg, AMV Tools classic, and TransNetV2 hybrid. The optional TransNetV2 weights are available from the shot review settings. Studio uses Librosa according to your preference and its availability. Built-in Rust analysis remains available.
 
 ## Inventaire des dépendances · Dependency inventory
 
@@ -107,7 +103,7 @@ On the home screen, **Open the editor** starts a draft in the editor, which also
 | Musique / Music | Librosa 0.11.0, NumPy 2.2.6, SciPy, Numba/llvmlite, SoundFile/libsndfile, soxr, scikit-learn, audioread et dépendances des roues | Installation, vérification de calcul et réparation depuis Studio ou Paramètres. Beat This! utilise séparément un worker local, ses deux modèles ONNX, ONNX Runtime et FFmpeg. Son pack public reste à qualifier. |
 | Images / Image understanding | SigLIP 2 NaFlex, PyTorch 2.8 CPU ou CUDA 12.8, Transformers, Tokenizers, Safetensors, Pillow, NumPy et dépendances verrouillées | Installez SigLIP 2 dans **Compréhension des images / Image understanding**. CUDA est un pack distinct. La disponibilité dépend du pilote et d’un calcul de vérification. |
 | Tags / Tagging | WD Tagger, modèles ViT v3 ou EVA02 Large v3, ONNX Runtime CPU, Pillow, NumPy | Sélection explicite dans **Compréhension des images / Image understanding**. Poids épinglés dans le manifeste WD. |
-| Dérushage hybride préparé pour la prochaine version / Hybrid cuts prepared for the next release | TransNetV2, PyTorch CPU ou CUDA 12.8, prétraitement et décodage FFmpeg | Dans **Paramètres → Dérushage**, le téléchargement facultatif récupère environ 29 Mio depuis le dépôt officiel. Les poids sont convertis localement en Safetensors. Une installation qui dispose déjà de poids valides les réutilise. |
+| Dérushage hybride / Hybrid cuts | TransNetV2, PyTorch CPU ou CUDA 12.8, prétraitement et décodage FFmpeg | Dans **Paramètres → Dérushage**, le téléchargement facultatif récupère environ 29 Mio depuis le dépôt officiel. Les poids sont convertis localement en Safetensors. Une installation qui dispose déjà de poids valides les réutilise. |
 | Agent local / Local agent | llama.cpp b12757, Qwen3.5 9B Q4_K_M (~5,78 Go), projecteur FP16 (~0,92 Go), CPU ou CUDA 12.4 sous Windows, HTTP en loopback | **Agent IA local / Local AI agent** affiche la taille avant téléchargement. Windows CPU/CUDA et Linux x64 CPU sont proposés suivant le build. Qualification matérielle propre à chaque runtime. |
 | Développement / Development | Node.js 22 (≥ 22.12), npm, Rust stable, compilateur C/C++ et SDK natifs, Vite et outils de bundling | Ces outils servent à compiler les sources. Voir ci-dessous. |
 
@@ -183,4 +179,4 @@ In **Settings → Updates**, check at startup or on demand. The app displays not
 - **Échec d’un téléchargement / Download failed.** Vérifiez l’espace disque, la connexion et les certificats. Relancez l’installation dans Paramètres. Les détails techniques du résultat aident à identifier la cause.
 - **Signaler un bug / Report a bug.** Joignez la version, le format d’installateur, le système, les étapes et les détails techniques utiles. Retirez les chemins personnels et les données de projet avant l’envoi. [Signalement / Issue tracker](https://github.com/yumeruw/amv-studio-ai-preview/issues)
 
-[Préversion v0.2.1-alpha.1](https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.2.1-alpha.1) · [Gyan FFmpeg 9.1](https://github.com/GyanD/codexffmpeg/releases/expanded_assets/9.1) · [FFmpeg source code](https://github.com/FFmpeg/FFmpeg/tree/74e4393595) · [Notices tierces / Third-party notices](../THIRD_PARTY_NOTICES.md)
+[Préversion v0.2.2-alpha.1](https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.2.2-alpha.1) · [Gyan FFmpeg 9.1](https://github.com/GyanD/codexffmpeg/releases/expanded_assets/9.1) · [FFmpeg source code](https://github.com/FFmpeg/FFmpeg/tree/74e4393595) · [Notices tierces / Third-party notices](../THIRD_PARTY_NOTICES.md)
