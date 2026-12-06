@@ -2,7 +2,7 @@
 
 AMV STUDIO AI stores edits in the same project document whether they originate on the timeline, in AI Studio, or through an agent request. The React frontend owns the editor state. The Tauri backend validates project and media operations and supervises FFmpeg, Python analysis workers and the local inference process.
 
-Montage and AI Studio open with a project. Shot review also runs independently from the home screen. Its own authorisation session lets a batch continue through navigation without keeping a closed project’s session active. The catalogue retains compatible cut, motion, semantic and tagging indexes. AI Studio can list them across projects and requests access to the selected source files when it needs to read them.
+The current source includes changes prepared for the next release. Montage and AI Studio open with a project. Shot review also runs independently from the home screen. Its own authorisation session lets a batch continue through navigation without keeping a closed project’s session active. The catalogue retains compatible cut, motion, semantic and tagging indexes. AI Studio can list them across projects and requests access to the selected source files when it needs to read them. [Installation guide for the available release](INSTALLATION.md)
 
 ```mermaid
 flowchart LR

@@ -6,22 +6,24 @@
 
 Montez un vidéoclip d’animation à partir de vidéos et de musique que vous avez le droit d’utiliser. AMV Studio AI fonctionne sous Windows et Linux. Le montage, les analyses et les calculs des modèles s’exécutent sur votre ordinateur.
 
-## Télécharger la version v0.2.2-alpha.1
+## Télécharger la version v0.2.1-alpha.1
 
 | Système | Installateurs |
 | --- | --- |
-| Windows x64 | [EXE](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/amv-studio-ai_0.2.2_x64-setup.exe) · [MSI](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/amv-studio-ai_0.2.2_x64_en-US.msi) |
-| Ubuntu 24.04 x64 | [DEB](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/amv-studio-ai_0.2.2_amd64.deb) · [AppImage](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/amv-studio-ai_0.2.2_amd64.AppImage) |
+| Windows x64 | [EXE](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.1-alpha.1/amv-studio-ai_0.2.1_x64-setup.exe) · [MSI](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.1-alpha.1/amv-studio-ai_0.2.1_x64_en-US.msi) |
+| Ubuntu 24.04 x64 | [DEB](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.1-alpha.1/amv-studio-ai_0.2.1_amd64.deb) · [AppImage](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.1-alpha.1/amv-studio-ai_0.2.1_amd64.AppImage) |
 
-[Notes de version](CHANGELOG.md#022-alpha1) · [Empreintes SHA-256](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/SHA256SUMS.txt) · [Notices et sources tierces](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/THIRD-PARTY-NOTICES.zip)
+[Notes de version](CHANGELOG.md#021-alpha1) · [Empreintes SHA-256](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.1-alpha.1/SHA256SUMS.txt) · [Notices et sources tierces](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.1-alpha.1/THIRD-PARTY-NOTICES.zip)
 
 Les installateurs Windows ne portent pas de signature Authenticode. Windows peut donc signaler un éditeur inconnu. Indépendamment de cette signature Windows, Tauri vérifie la signature cryptographique de chaque mise à jour et sa correspondance avec la version annoncée. [Installation et mises à jour](docs/INSTALLATION.md)
 
-## Monter un AMV
+La distribution de la v0.2.2-alpha.1 est temporairement suspendue pendant l’examen d’une détection Windows Defender qui pourrait être erronée.
 
-- **Montage.** Créez ou ouvrez un projet. Importez vidéos, sons et images fixes, puis assemblez-les sur plusieurs pistes. Découpez les clips, ajustez le son, utilisez des copies de travail allégées et exportez en MP4 avec FFmpeg. L’encodage logiciel fonctionne sur le processeur. L’encodage matériel dépend de votre équipement.
+## Monter un AMV dans la version disponible
+
+- **Montage.** Ouvrez l’éditeur pour commencer un brouillon ou ouvrez un projet existant. Importez vidéos, sons et images fixes, puis assemblez-les sur plusieurs pistes. Découpez les clips, ajustez le son, utilisez des copies de travail allégées et exportez en MP4 avec FFmpeg. L’encodage logiciel fonctionne sur le processeur. L’encodage matériel dépend de votre équipement.
 - **Studio IA.** Analysez le morceau, choisissez des vidéos dans la bibliothèque et définissez la direction artistique par passage. Revoyez le montage proposé avant de l’ajouter aux pistes. L’agent local facultatif peut proposer un montage ou des retouches ciblées. Vérifiez les plans, le rythme et les raccords avant d’appliquer ses propositions.
-- **Dérushage.** Ouvrez-le depuis l’accueil ou depuis un projet. Une analyse autorisée continue pendant la navigation. La bibliothèque persistante réutilise entre les projets et après redémarrage les découpages, mesures visuelles, étiquettes et données de recherche compatibles. Le choix d’une source dans le Studio ne donne pas accès à la vidéo. L’application demande l’autorisation quand une action en a besoin.
+- **Dérushage.** Ouvrez-le depuis l’éditeur. Sa bibliothèque persistante conserve les analyses compatibles entre les projets et après redémarrage. L’accès aux médias source reste soumis à autorisation.
 
 ## Détection et analyses
 
@@ -29,10 +31,15 @@ Les installateurs Windows ne portent pas de signature Authenticode. Windows peut
 | --- | --- |
 | FFmpeg `scdet` | Détecte les changements de plan avec les outils multimédias de base. |
 | AMV Tools classique | Détecte les coupes avec le module visuel facultatif et OpenCV. |
-| TransNetV2 hybride | Complète le détecteur visuel avec TransNetV2. À votre demande, l’application télécharge les poids officiels, les vérifie et les convertit localement. Le calcul peut se faire sur le processeur ou avec NVIDIA CUDA selon la configuration. |
 | Search+, SigLIP 2 et WD Tagger | Search+ mesure des caractéristiques visuelles. SigLIP 2 retrouve des plans à partir d’une description et WD Tagger ajoute des étiquettes. Ces deux modèles sont facultatifs. |
 | Analyse musicale intégrée et Librosa | Repèrent les temps et estiment l’énergie du morceau localement. Librosa est facultatif. Beat This! reste expérimental et demande une installation locale compatible. |
 | Qwen3.5 et llama.cpp | Font fonctionner l’agent de montage facultatif et lui permettent d’examiner des images choisies. Le modèle et son projecteur visuel occupent environ 6,24 Gio, hors moteur d’exécution. |
+
+## Changements préparés pour la prochaine version
+
+- Le Montage exige un fichier projet. Le Dérushage s’ouvre indépendamment depuis l’accueil et les analyses autorisées continuent pendant la navigation ou après la fermeture d’un projet.
+- Le Studio affiche les sources de la bibliothèque persistante sans relancer leurs analyses et demande l’accès aux vidéos au moment de les lire. Les résultats visuels compatibles sont conservés quand les options changent. Un remplacement incomplet préserve le cache précédent.
+- Le détecteur hybride propose le téléchargement facultatif des poids officiels de TransNetV2. L’application les vérifie et les convertit localement pour les configurations compatibles, sur processeur ou avec NVIDIA CUDA. L’agent local peut aussi démarrer avant la première recherche de mise à jour. [Notes complètes](CHANGELOG.md#022-alpha1)
 
 ## Installation et mises à jour
 

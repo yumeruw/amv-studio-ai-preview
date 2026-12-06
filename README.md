@@ -6,22 +6,24 @@
 
 Edit an anime music video from footage and music you have permission to use. AMV Studio AI runs on Windows and Linux. Editing, media analysis and AI inference run on your computer.
 
-## Download v0.2.2-alpha.1
+## Download v0.2.1-alpha.1
 
 | System | Installers |
 | --- | --- |
-| Windows x64 | [EXE](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/amv-studio-ai_0.2.2_x64-setup.exe) · [MSI](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/amv-studio-ai_0.2.2_x64_en-US.msi) |
-| Ubuntu 24.04 x64 | [DEB](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/amv-studio-ai_0.2.2_amd64.deb) · [AppImage](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/amv-studio-ai_0.2.2_amd64.AppImage) |
+| Windows x64 | [EXE](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.1-alpha.1/amv-studio-ai_0.2.1_x64-setup.exe) · [MSI](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.1-alpha.1/amv-studio-ai_0.2.1_x64_en-US.msi) |
+| Ubuntu 24.04 x64 | [DEB](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.1-alpha.1/amv-studio-ai_0.2.1_amd64.deb) · [AppImage](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.1-alpha.1/amv-studio-ai_0.2.1_amd64.AppImage) |
 
-[Release notes](CHANGELOG.md#022-alpha1) · [SHA-256 checksums](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/SHA256SUMS.txt) · [Third-party notices and source materials](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/THIRD-PARTY-NOTICES.zip)
+[Release notes](CHANGELOG.md#021-alpha1) · [SHA-256 checksums](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.1-alpha.1/SHA256SUMS.txt) · [Third-party notices and source materials](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.1-alpha.1/THIRD-PARTY-NOTICES.zip)
 
 The Windows installers have no Authenticode signature, so Windows may show an unknown publisher warning. Tauri separately verifies the cryptographic signature of each update and checks that it matches the announced version. [Installation and updates](docs/INSTALLATION.md)
 
-## Editing
+Distribution of v0.2.2-alpha.1 is temporarily suspended while we investigate a Windows Defender detection that may be a false positive.
 
-- **Montage.** Create or open a project, import video, audio and still images, then edit on a multitrack timeline. Split, trim, adjust audio, use proxies and export to MP4 with FFmpeg. Software encoding works on a CPU. Hardware encoding depends on the system.
+## Editing in the available release
+
+- **Montage.** Open the editor to start a draft, or open an existing project. Import video, audio and still images, then edit on a multitrack timeline. Split, trim, adjust audio, use proxies and export to MP4 with FFmpeg. Software encoding works on a CPU. Hardware encoding depends on the system.
 - **AI Studio.** Analyse the song, choose footage from the shot library, set the direction for each section and review the proposed montage before transferring it to the timeline. The optional local agent can propose a montage or targeted edits. Review the shots, timing and transitions before applying its proposals.
-- **Shot review.** Open it directly from the home screen or from an open project. An authorised batch can continue while you navigate. The persistent library reuses compatible cut indexes, visual features, tags and semantic search data across projects and restarts. Choosing a source in AI Studio does not grant access to the footage. The app asks for permission when an action needs it.
+- **Shot review.** Open it from the editor. Its persistent library retains compatible analyses across projects and restarts. Access to source media is subject to authorisation.
 
 ## Shot detection and analysis
 
@@ -29,10 +31,15 @@ The Windows installers have no Authenticode signature, so Windows may show an un
 | --- | --- |
 | FFmpeg `scdet` | Detects scene changes with the standard media tools. |
 | AMV Tools classic | Detects cuts using the optional visual module and OpenCV. |
-| TransNetV2 hybrid | Adds TransNetV2 to the visual detector. The app can download the official checkpoint on request, verify it and convert it locally. Compatible systems can run it on CPU or NVIDIA CUDA. |
 | Search+, SigLIP 2 and WD Tagger | Search+ measures visual characteristics. SigLIP 2 finds shots from a description and WD Tagger adds visual tags. The two models are optional. |
 | Built-in music analysis and Librosa | Analyse beats and energy locally. Librosa is optional. Beat This! is experimental and requires a compatible local setup. |
 | Qwen3.5 and llama.cpp | Power the optional local editing agent and its review of selected frames. The model and vision projector together require about 6.24 GiB before the runtime. |
+
+## Changes prepared for the next release
+
+- Montage requires a project file. Shot review opens independently from the home screen, and authorised analysis continues while you navigate or close a project.
+- AI Studio lists sources from the persistent library without reanalysis and asks for access when it needs the footage. Compatible visual results are kept when analysis options change, and an incomplete replacement preserves the previous cache.
+- The hybrid detector offers an optional download of the official TransNetV2 checkpoint. The app verifies and converts it locally for compatible CPU or NVIDIA CUDA setups. The local agent can also start before the first update check. [Full notes](CHANGELOG.md#022-alpha1)
 
 ## Installation and updates
 

@@ -2,6 +2,10 @@
 
 ## 0.2.2-alpha.1
 
+Distribution is temporarily suspended while we investigate a Windows Defender detection that may be a false positive. Downloads and automatic updates currently point to [v0.2.1-alpha.1](https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.2.1-alpha.1).
+
+La distribution est temporairement suspendue pendant l’examen d’une détection Windows Defender qui pourrait être erronée. Les téléchargements et mises à jour automatiques restent sur la [v0.2.1-alpha.1](https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.2.1-alpha.1).
+
 ### English
 
 #### Editing and shot review
