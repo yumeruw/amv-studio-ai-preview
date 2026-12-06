@@ -115,6 +115,8 @@ struct IndexHeader {
     stamp: SourceStamp,
     revision: u32,
     threshold: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    content_threshold: Option<u8>,
     #[serde(default)]
     engine: ShotEngine,
     count: usize,
@@ -230,6 +232,9 @@ fn read_index_header(reader: &mut impl BufRead) -> Option<IndexHeader> {
     let header: IndexHeader = serde_json::from_str(&line).ok()?;
     (header.source.is_absolute()
         && (1..=100).contains(&header.threshold)
+        && header
+            .content_threshold
+            .is_none_or(|value| (1..=100).contains(&value))
         && (1..=MAX_CUTS + 1).contains(&header.count))
     .then_some(header)
 }
@@ -240,13 +245,18 @@ fn read_index(
     stamp: SourceStamp,
     threshold: u8,
 ) -> Option<(IndexHeader, Vec<SceneRange>)> {
+    let (header, scenes) = read_current_index(path, source, stamp)?;
+    (header.threshold == threshold).then_some((header, scenes))
+}
+
+fn read_current_index(
+    path: &Path,
+    source: &Path,
+    stamp: SourceStamp,
+) -> Option<(IndexHeader, Vec<SceneRange>)> {
     let mut reader = BufReader::new(std::fs::File::open(path).ok()?);
     let header = read_index_header(&mut reader)?;
-    if header.source != source
-        || header.stamp != stamp
-        || header.revision != INDEX_REVISION
-        || header.threshold != threshold
-    {
+    if header.source != source || header.stamp != stamp || header.revision != INDEX_REVISION {
         return None;
     }
     let scenes = read_index_scenes(reader, &header)?;
@@ -323,9 +333,22 @@ fn semantic_layout_from_scenes(
     if header.stamp != stamp || header.revision != INDEX_REVISION {
         return None;
     }
-    let mut layout = build_layout(header.source.clone(), stamp, header.threshold, scenes)?;
+    let mut layout = build_layout(
+        header.source.clone(),
+        stamp,
+        header.content_threshold.unwrap_or(header.threshold),
+        scenes,
+    )?;
     layout.prefer_nvdec = header.engine.nvdec();
     Some(layout)
+}
+
+fn same_cut_ranges(left: &[SceneRange], right: &[SceneRange]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(a, b)| a.start_us == b.start_us && a.end_us == b.end_us)
 }
 
 fn build_layout(
@@ -532,6 +555,22 @@ fn source_selection(sources: Vec<String>) -> Result<BTreeSet<PathBuf>, String> {
     Ok(sources.into_iter().map(PathBuf::from).collect())
 }
 
+fn approve_catalogue_sources(
+    pending: Vec<PathBuf>,
+    confirm: impl FnOnce(&[PathBuf]) -> Result<bool, String>,
+    validate: impl Fn(&Path) -> Result<(), String>,
+) -> Result<Option<Vec<PathBuf>>, String> {
+    if !pending.is_empty() && !confirm(&pending)? {
+        return Ok(None);
+    }
+    // Catalogue membership can be established from the local index alone.
+    // Resolving or opening a media path may contact a network filesystem.
+    for source in &pending {
+        validate(source)?;
+    }
+    Ok(Some(pending))
+}
+
 #[tauri::command]
 pub(crate) async fn set_derush_retired(
     app: tauri::AppHandle,
@@ -566,19 +605,20 @@ pub(crate) async fn authorize_derush_sources(
     session_id: String,
     sources: Vec<String>,
     locale: String,
+    project_session_id: Option<String>,
 ) -> Result<bool, String> {
     let sources = source_selection(sources)?;
     let app = window.app_handle().clone();
     let dir = library_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::media_project_path(&app, &session_id)?;
-        let validate = |source: &Path| {
-            if registered_header(&dir, source).is_none()
-                || crate::canonical_video_preview_path(source)? != source
-            {
-                return Err("mediaPreviewDenied".into());
-            }
-            crate::check_original_media_path(&app, source)
+        let project_reference = |source: &Path| {
+            project_session_id.as_ref().is_some_and(|id| {
+                crate::media_project_path(&app, id).is_ok_and(|path| path.is_some())
+                    && source
+                        .to_str()
+                        .is_some_and(|path| crate::require_media_reference(&app, id, path).is_ok())
+            })
         };
         let mut pending = Vec::new();
         for source in sources {
@@ -588,17 +628,31 @@ pub(crate) async fn authorize_derush_sources(
             {
                 continue;
             }
-            validate(&source)?;
+            if registered_header(&dir, &source).is_none() && !project_reference(&source) {
+                return Err("mediaPreviewDenied".into());
+            }
             pending.push(source);
         }
+        let Some(pending) = approve_catalogue_sources(
+            pending,
+            |paths| crate::derush_consent::confirm(&window, locale == "fr", paths),
+            |source| {
+                let indexed = registered_header(&dir, source).is_some();
+                if !indexed && !project_reference(source) {
+                    return Err("mediaPreviewDenied".into());
+                }
+                let canonical = crate::canonical_video_preview_path(source)?;
+                if indexed && canonical != source {
+                    return Err("mediaPreviewDenied".into());
+                }
+                crate::check_original_media_path(&app, &canonical)
+            },
+        )?
+        else {
+            return Ok(false);
+        };
         if pending.is_empty() {
             return Ok(true);
-        }
-        if !crate::derush_consent::confirm(&window, locale == "fr", &pending)? {
-            return Ok(false);
-        }
-        for source in &pending {
-            validate(source)?;
         }
         app.state::<crate::ProjectSessions>()
             .sessions
@@ -999,9 +1053,12 @@ pub(crate) async fn analyze_video_shots(
         }).flatten();
         let library = library_dir(&app)?;
         let cache_started = Instant::now();
-        let stored = (!force).then(|| read_index(&index_path(&library, &path), &path, before, threshold)).flatten()
-            .filter(|(header, _)| (header.identity.is_none() || header.identity == identity)
-                && (library_only || existing_cuts || header.engine == requested_engine));
+        let mut previous = read_current_index(&index_path(&library, &path), &path, before)
+            .filter(|(header, _)| header.identity.is_none() || header.identity == identity);
+        let same_detection = !force && previous.as_ref().is_some_and(|(header, _)| {
+            header.threshold == threshold && (library_only || existing_cuts || header.engine == requested_engine)
+        });
+        let stored = if same_detection { previous.take() } else { None };
         let save_identity = !library_only && identity.is_some()
             && stored.as_ref().is_some_and(|(header, _)| header.identity.is_none());
         crate::analysis_worker::profile("Dérushage · lecture du cache des plans", cache_started);
@@ -1012,6 +1069,7 @@ pub(crate) async fn analyze_video_shots(
         }
         let mut durable = stored.is_some();
         let engine = stored.as_ref().map_or(requested_engine, |(header, _)| header.engine);
+        let stored_content_threshold = stored.as_ref().and_then(|(header, _)| header.content_threshold);
         let (mut visual_revision, mut scenes, cached) = match stored {
             Some((header, scenes)) => (header.visual_revision, scenes, true),
             None => match engine {
@@ -1031,6 +1089,24 @@ pub(crate) async fn analyze_video_shots(
                 }
             },
         };
+        let content_threshold = if durable {
+            stored_content_threshold
+        } else if let Some((header, old)) = previous.filter(|(_, old)| same_cut_ranges(old, &scenes)) {
+            // These sample frames are identical, so retain the signature and any
+            // current motion measurements even when detection settings changed.
+            if visual_revision != Some(visual_analysis::REVISION)
+                && header.visual_revision == Some(visual_analysis::REVISION)
+            {
+                for (scene, saved) in scenes.iter_mut().zip(old) {
+                    scene.visual = saved.visual;
+                }
+                visual_revision = header.visual_revision;
+            }
+            let value = header.content_threshold.unwrap_or(header.threshold);
+            (value != threshold).then_some(value)
+        } else {
+            None
+        };
         let publish = |scenes: &[SceneRange], visual_revision| -> Result<(), String> {
             check()?;
             let mutation = app.state::<crate::semantic_search::LibraryMutation>();
@@ -1048,6 +1124,7 @@ pub(crate) async fn analyze_video_shots(
                     stamp: before,
                     revision: INDEX_REVISION,
                     threshold,
+                    content_threshold,
                     engine,
                     count: scenes.len(),
                     visual_revision,
@@ -1113,7 +1190,7 @@ pub(crate) async fn analyze_video_shots(
         let variant = crate::wd_tagger::selected(&root)
             .filter(|&variant| crate::wd_tagger::has_index(&semantic_dir, &path, variant));
         let layout = (variant.is_some() || narrative == Some(true))
-            .then(|| build_layout(path.clone(), before, threshold, &scenes)).flatten();
+            .then(|| build_layout(path.clone(), before, content_threshold.unwrap_or(threshold), &scenes)).flatten();
         let tags = variant.and_then(|variant| {
             crate::wd_tagger::read(&semantic_dir, layout.as_ref()?, variant)
         });
@@ -1745,6 +1822,7 @@ fn read_scenes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::semantic_search;
 
     #[test]
     #[ignore = "Génère un catalogue synthétique réservé au profil Tauri isolé."]
@@ -1786,6 +1864,7 @@ mod tests {
                     stamp,
                     revision: INDEX_REVISION,
                     threshold: 10,
+                    content_threshold: None,
                     engine: ShotEngine::FfmpegScdet,
                     count: scenes.len(),
                     visual_revision: None,
@@ -1822,6 +1901,7 @@ mod tests {
             stamp,
             revision: INDEX_REVISION,
             threshold: 10,
+            content_threshold: None,
             engine: ShotEngine::FfmpegScdet,
             count: 1,
             visual_revision: Some(visual_analysis::REVISION),
@@ -1873,6 +1953,7 @@ mod tests {
             stamp: SourceStamp::read(&source).unwrap(),
             revision: INDEX_REVISION,
             threshold: 40,
+            content_threshold: None,
             engine: ShotEngine::FfmpegScdet,
             count: 1,
             visual_revision: None,
@@ -1918,6 +1999,7 @@ mod tests {
             stamp: SourceStamp::read(&origin).unwrap(),
             revision: INDEX_REVISION,
             threshold: 40,
+            content_threshold: None,
             engine: ShotEngine::FfmpegScdet,
             count: 1,
             visual_revision: None,
@@ -2012,6 +2094,7 @@ mod tests {
             stamp,
             revision: INDEX_REVISION,
             threshold: 10,
+            content_threshold: None,
             engine: ShotEngine::FfmpegScdet,
             count: scenes.len(),
             visual_revision: None,
@@ -2036,6 +2119,104 @@ mod tests {
     }
 
     #[test]
+    fn unchanged_boundaries_keep_both_content_caches_after_reopen() {
+        let directory = crate::semantic_model::Scratch::new(&std::env::temp_dir()).unwrap();
+        let cuts = directory.0.join("cuts");
+        let contents = directory.0.join("contents");
+        let source = directory.0.join("example.mp4");
+        std::fs::write(&source, b"synthetic source").unwrap();
+        let source = source.canonicalize().unwrap();
+        let stamp = SourceStamp::read(&source).unwrap();
+        let scene = SceneRange {
+            start_us: 0,
+            end_us: 150_000,
+            visual_change: None,
+            visual: None,
+        };
+        let mut header = IndexHeader {
+            source: source.clone(),
+            stamp,
+            revision: INDEX_REVISION,
+            threshold: 10,
+            content_threshold: None,
+            engine: ShotEngine::FfmpegScdet,
+            count: 1,
+            visual_revision: None,
+            identity: None,
+        };
+        write_index(&cuts, &header, std::slice::from_ref(&scene)).unwrap();
+        let file = index_path(&cuts, &source);
+        let old_layout = semantic_layout(&file, Some(&source)).unwrap();
+        let mut vector = vec![0.0; crate::semantic_model::DIMENSIONS];
+        vector[0] = 1.0;
+        semantic_search::publish(&contents, &old_layout, &vec![vec![vector]]).unwrap();
+        let tag = serde_json::from_value(serde_json::json!({
+            "samples": 1, "tags": [], "fingerprints": ["0000000000000001"],
+        }))
+        .unwrap();
+        crate::wd_tagger::publish(
+            &contents,
+            &old_layout,
+            crate::wd_tagger::Variant::Vit,
+            &vec![Some(tag)],
+        )
+        .unwrap();
+        let old = read_current_index(&file, &source, stamp).unwrap();
+        header.threshold = 25;
+        assert!(same_cut_ranges(&old.1, std::slice::from_ref(&scene)));
+        header.content_threshold = Some(old.0.threshold);
+        write_index(&cuts, &header, std::slice::from_ref(&scene)).unwrap();
+        let layout = semantic_layout(&file, Some(&source)).unwrap();
+        assert_eq!(layout.signature, old_layout.signature);
+        assert!(semantic_search::can_checkpoint(&contents, &layout));
+        assert!(crate::wd_tagger::can_checkpoint(
+            &contents,
+            &layout,
+            crate::wd_tagger::Variant::Vit
+        ));
+        assert_eq!(
+            semantic_search::embedding_count_for_layout(&contents, &layout),
+            1
+        );
+        assert_eq!(
+            crate::wd_tagger::count(&contents, &layout, crate::wd_tagger::Variant::Vit),
+            1
+        );
+
+        let different = SceneRange {
+            end_us: 200_000,
+            ..scene
+        };
+        assert!(!same_cut_ranges(&old.1, std::slice::from_ref(&different)));
+        header.content_threshold = None;
+        write_index(&cuts, &header, &[different]).unwrap();
+        let changed = semantic_layout(&file, Some(&source)).unwrap();
+        assert_ne!(changed.signature, old_layout.signature);
+        assert!(!semantic_search::can_checkpoint(&contents, &changed));
+        assert!(!crate::wd_tagger::can_checkpoint(
+            &contents,
+            &changed,
+            crate::wd_tagger::Variant::Vit
+        ));
+        assert_eq!(
+            semantic_search::embedding_count_for_layout(&contents, &changed),
+            0
+        );
+        assert_eq!(
+            crate::wd_tagger::count(&contents, &changed, crate::wd_tagger::Variant::Vit),
+            0
+        );
+        assert_eq!(
+            semantic_search::embedding_count_for_layout(&contents, &old_layout),
+            1
+        );
+        assert_eq!(
+            crate::wd_tagger::count(&contents, &old_layout, crate::wd_tagger::Variant::Vit),
+            1
+        );
+    }
+
+    #[test]
     fn hybrid_index_reopen_preserves_cuts_without_using_legacy_grayscale_as_color() {
         let directory = crate::semantic_model::Scratch::new(&std::env::temp_dir()).unwrap();
         let source = directory.0.join("source.mp4");
@@ -2046,6 +2227,7 @@ mod tests {
             stamp,
             revision: INDEX_REVISION,
             threshold: 24,
+            content_threshold: None,
             engine: ShotEngine::AmvToolsHybridNvdec,
             count: 3,
             visual_revision: Some(visual_analysis::REVISION),
@@ -2160,6 +2342,7 @@ mod tests {
             stamp,
             revision: INDEX_REVISION,
             threshold: 10,
+            content_threshold: None,
             engine: ShotEngine::FfmpegScdet,
             count: scenes.len(),
             visual_revision: Some(visual_analysis::REVISION),
@@ -2326,19 +2509,25 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the private CPU and CUDA packs in a prepared test profile"]
+    #[ignore = "requires a prepared private profile, with CUDA unless AMV_TEST_CUTS_CPU_ONLY is set"]
     fn hybrid_cpu_and_cuda_preserve_cuts_and_compute_palettes() {
-        let profile = crate::test_paths::root().unwrap();
+        // The test executable can also qualify an optimized private build.
+        // The installed application still ignores AMV_TEST_ROOT in release.
+        let profile = PathBuf::from(std::env::var_os("AMV_TEST_ROOT").unwrap());
         assert!(profile.join("profile-marker.json").is_file());
         let root = profile.join("local-data");
         let source = PathBuf::from(std::env::var_os("AMV_VISUAL_TEST_FILE").unwrap());
         assert!(source.is_file());
         let cache = profile.join("cache");
+        let cpu_only = std::env::var_os("AMV_TEST_CUTS_CPU_ONLY").is_some();
         let mut results = Vec::new();
         for (engine, device) in [
             (ShotEngine::AmvToolsHybrid, "cpu"),
             (ShotEngine::AmvToolsHybridNvdec, "cuda"),
         ] {
+            if cpu_only && device == "cuda" {
+                break;
+            }
             let started = Instant::now();
             let (scenes, visual) =
                 scan_amv_tools(&source, &root, &cache, engine, 40, true, &|| Ok(()), |_| {})
@@ -2373,8 +2562,10 @@ mod tests {
                     .collect::<Vec<_>>(),
             ));
         }
-        assert_eq!(results[0].0, results[1].0);
-        assert_eq!(results[0].1, results[1].1);
+        if let [cpu, cuda] = results.as_slice() {
+            assert_eq!(cpu.0, cuda.0);
+            assert_eq!(cpu.1, cuda.1);
+        }
     }
 
     #[test]
@@ -2745,6 +2936,7 @@ mod tests {
                         stamp: SourceStamp::read(source).unwrap(),
                         revision: INDEX_REVISION,
                         threshold: 40,
+                        content_threshold: None,
                         engine,
                         count: scenes.len(),
                         visual_revision: Some(visual_analysis::REVISION),
@@ -2908,5 +3100,36 @@ mod tests {
             scan(&fixture.0, 10, || Err(CANCELLED.into()), |_| {}).unwrap_err(),
             CANCELLED
         );
+    }
+
+    #[test]
+    fn catalogue_sources_are_opened_only_after_consent() {
+        let source = PathBuf::from("fictional.mp4");
+        let confirmed = std::cell::Cell::new(false);
+        let rejected = approve_catalogue_sources(
+            vec![source.clone()],
+            |paths| {
+                assert_eq!(paths, std::slice::from_ref(&source));
+                Ok(false)
+            },
+            |_| panic!("A declined path must not be resolved or opened"),
+        )
+        .unwrap();
+        assert!(rejected.is_none());
+
+        let approved = approve_catalogue_sources(
+            vec![source.clone()],
+            |_| {
+                confirmed.set(true);
+                Ok(true)
+            },
+            |path| {
+                assert!(confirmed.get());
+                assert_eq!(path, source);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(approved, Some(vec![source]));
     }
 }

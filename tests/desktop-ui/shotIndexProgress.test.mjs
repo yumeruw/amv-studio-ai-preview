@@ -2,6 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { estimateBatchTime, estimateStageTime, needsContentAnalysis, needsVideoAnalysis, pathsRequiringShotIndex, shotEngine, shotEngineError, withoutShotSources } from '../../node_modules/.cache/amv-ui-tests/shotIndexProgress.js';
 
+test('opening another catalogue preserves ready cuts until detector settings are applied', () => {
+  const paths = ['reviewed.mp4', 'stale.mp4', 'new.mp4'];
+  const library = [
+    { source: paths[0], threshold: 40, engine: 'amv_tools', status: 'ready' },
+    { source: paths[1], threshold: 10, engine: 'ffmpeg_scdet', status: 'stale' },
+  ];
+  assert.deepEqual(pathsRequiringShotIndex(paths, library, 10, 'ffmpeg_scdet', false), paths.slice(1));
+  assert.deepEqual(pathsRequiringShotIndex(paths, library, 10, 'ffmpeg_scdet', true), paths);
+});
+
 test('the short video ETA uses completed warm videos and tolerates isolated stalls', () => {
   const estimate = estimateBatchTime();
   assert.equal(estimate(20_000, 19), undefined);

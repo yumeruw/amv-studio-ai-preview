@@ -6,18 +6,22 @@
 
 **English.** On Windows x64, open the `-setup.exe` or `.msi`. If WebView2 is missing, the installer runs Microsoft’s online Evergreen bootstrapper. On first launch, setup checks FFmpeg and FFprobe and can prepare a private copy if needed.
 
+Les installateurs distribués pour cette préversion n’ont pas de signature Authenticode. Windows peut indiquer que l’éditeur est inconnu. La vérification des mises à jour signées par Tauri est décrite plus bas.
+
+The installers for this preview have no Authenticode signature. Windows may identify the publisher as unknown. Tauri update verification is described below.
+
 [Microsoft WebView2](https://developer.microsoft.com/microsoft-edge/webview2/#download) · [FFmpeg downloads for Windows](https://ffmpeg.org/download.html#build-windows)
 
 ### Terminal Windows · Windows terminal
 
-Les commandes utilisent les noms vérifiés de l’alpha publique. Choisissez `exe` ou `msi`. Pour une autre préversion, adaptez le tag et le numéro des fichiers selon sa Release.
+Choisissez `exe` ou `msi`. Pour une autre préversion, utilisez le tag et le nom du fichier de sa page GitHub.
 
-These commands use the verified public alpha filenames. Choose `exe` or `msi`. For another release, update the tag and filenames to match its download assets.
+Choose `exe` or `msi`. For another preview, use the tag and filenames listed on its GitHub release page.
 
 ```powershell
-$release = 'https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.1.0-alpha.1'
+$release = 'https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1'
 $format = 'exe'
-$asset = if ($format -eq 'msi') { 'amv-studio-ai_0.1.0_x64_en-US.msi' } else { 'amv-studio-ai_0.1.0_x64-setup.exe' }
+$asset = if ($format -eq 'msi') { 'amv-studio-ai_0.2.2_x64_en-US.msi' } else { 'amv-studio-ai_0.2.2_x64-setup.exe' }
 $installer = Join-Path (Get-Location) $asset
 Invoke-WebRequest "$release/$asset" -OutFile $installer
 Invoke-WebRequest "$release/SHA256SUMS.txt" -OutFile 'SHA256SUMS.txt'
@@ -31,9 +35,9 @@ if ($format -eq 'msi') {
 }
 ```
 
-Sur l’alpha publique actuelle ou pour une installation manuelle des outils multimédias, utilisez WinGet. Ouvrez ensuite une nouvelle session Windows si le lanceur ne voit pas encore le PATH mis à jour. Vous pouvez aussi extraire une version compatible et ajouter son dossier `bin` à votre PATH utilisateur.
+Pour une installation manuelle des outils multimédias, utilisez WinGet. Ouvrez ensuite une nouvelle session Windows si le lanceur ne voit pas encore le `PATH` mis à jour. Vous pouvez aussi extraire une version compatible et ajouter son dossier `bin` à votre `PATH` utilisateur.
 
-For the current public alpha or manual media setup, use WinGet. Sign out and back in if the launcher still uses the old PATH. You can also extract a compatible build and add its `bin` folder to your user PATH.
+For manual media setup, use WinGet. Sign out and back in if the launcher still uses the old `PATH`. You can also extract a compatible build and add its `bin` folder to your user `PATH`.
 
 ```powershell
 winget install --id Gyan.FFmpeg.Essentials --exact --source winget
@@ -49,15 +53,15 @@ winget install --id Microsoft.EdgeWebView2Runtime --exact --source winget
 
 ### Terminal Linux · Linux terminal
 
-Choisissez le format puis vérifiez l’archive avant de l’ouvrir. Les deux formats ciblent Ubuntu 24.04 x64. Le DEB a aussi été installé manuellement par un utilisateur sur Kali pour l’alpha publique.
+Choisissez le format puis vérifiez le fichier avant de l’ouvrir. Les deux formats ciblent Ubuntu 24.04 x64.
 
-Choose a format and verify the download before opening it. Both formats target Ubuntu 24.04 x64. A user also installed the public alpha DEB manually on Kali.
+Choose a format and verify the download before opening it. Both formats target Ubuntu 24.04 x64.
 
 ```bash
 set -e
-release=https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.1.0-alpha.1
+release=https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1
 format=deb # Or AppImage / ou AppImage
-asset=amv-studio-ai_0.1.0_amd64.$format
+asset=amv-studio-ai_0.2.2_amd64.$format
 curl -fLO "$release/$asset"
 curl -fLo SHA256SUMS.txt "$release/SHA256SUMS.txt"
 tr -d '\r' < SHA256SUMS.txt | awk -v file="$asset" '$2 == file || $2 == "*" file { print; found=1 } END { if (!found) exit 1 }' > AMV-SHA256SUM.txt
@@ -81,11 +85,11 @@ On a minimal system, install `curl` and `ca-certificates` through APT first. To 
 
 **Français.** Choisissez **Montage essentiel** pour vérifier FFmpeg et FFprobe, **Configuration recommandée** pour ajouter Librosa et OpenCV (Search+), ou **Configuration personnalisée** pour choisir chaque outil. SigLIP 2, WD Tagger, CUDA et l’agent conversationnel sont facultatifs. L’application réutilise les installations compatibles et prépare Python, uv et les bibliothèques nécessaires dans ses dossiers locaux. Après une interruption, rouvrez l’assistant ou **Paramètres → Configuration** pour reprendre. Modifier la sélection ne désinstalle aucun pack.
 
-Depuis l’accueil, **Ouvrir le montage** ouvre un brouillon. **Montage**, **Dérushage** et **Studio IA** partagent le même projet. Enregistrez-le pour utiliser l’export, les proxys de Montage ou l’agent local. Le Studio utilise Librosa pour une nouvelle analyse musicale s’il est prêt, selon votre préférence dans **Paramètres → Analyse musicale**. L’analyse intégrée (Rust) reste disponible.
+Depuis l’accueil, **Créer ou ouvrir un projet** donne accès au Montage et au Studio IA. **Dérushage** s’ouvre aussi sans projet et les traitements autorisés continuent pendant la navigation. Les trois détecteurs sont FFmpeg, AMV Tools classique et TransNetV2 hybride. Le téléchargement des poids TransNetV2 est facultatif dans les paramètres du Dérushage. Le Studio utilise Librosa selon votre préférence et sa disponibilité. L’analyse intégrée en Rust reste accessible.
 
 **English.** Choose **Essential editing** to check FFmpeg and FFprobe, **Recommended setup** to add Librosa and OpenCV (Search+), or **Custom setup** to pick individual tools. SigLIP 2, WD Tagger, CUDA, and the conversational agent are optional. The app reuses compatible installations and sets up Python, uv, and the required libraries in its own folders. After an interruption, reopen the setup screen or go to **Settings → Setup** to resume. Changing your selection keeps installed packs in place.
 
-On the home screen, **Open the editor** opens a draft. **Montage**, **Shot review**, and **AI Studio** share the same project. Save it before using export, editor proxies, or the local agent. Studio uses Librosa for new music analysis when it is ready, according to your preference in **Settings → Music analysis**. Built-in analysis (Rust) is also available.
+On the home screen, **Create or open a project** gives access to Montage and AI Studio. **Shot review** also works independently, and authorised jobs continue as you navigate. The three detectors are FFmpeg, AMV Tools classic, and TransNetV2 hybrid. The optional TransNetV2 weights are available from the shot review settings. Studio uses Librosa according to your preference and its availability. Built-in Rust analysis remains available.
 
 ## Inventaire des dépendances · Dependency inventory
 
@@ -99,7 +103,7 @@ On the home screen, **Open the editor** opens a draft. **Montage**, **Shot revie
 | Musique / Music | Librosa 0.11.0, NumPy 2.2.6, SciPy, Numba/llvmlite, SoundFile/libsndfile, soxr, scikit-learn, audioread et dépendances des roues | Installation, vérification de calcul et réparation depuis Studio ou Paramètres. Beat This! utilise séparément un worker local, ses deux modèles ONNX, ONNX Runtime et FFmpeg. Son pack public reste à qualifier. |
 | Images / Image understanding | SigLIP 2 NaFlex, PyTorch 2.8 CPU ou CUDA 12.8, Transformers, Tokenizers, Safetensors, Pillow, NumPy et dépendances verrouillées | Installez SigLIP 2 dans **Compréhension des images / Image understanding**. CUDA est un pack distinct. La disponibilité dépend du pilote et d’un calcul de vérification. |
 | Tags / Tagging | WD Tagger, modèles ViT v3 ou EVA02 Large v3, ONNX Runtime CPU, Pillow, NumPy | Sélection explicite dans **Compréhension des images / Image understanding**. Poids épinglés dans le manifeste WD. |
-| Dérushage hybride / Hybrid cuts | TransNetV2, poids privés vérifiés, PyTorch CPU ou CUDA 12.8, prétraitement et décodage FFmpeg | Disponible uniquement avec un build et des poids qualifiés. Les autres détecteurs restent disponibles. |
+| Dérushage hybride / Hybrid cuts | TransNetV2, PyTorch CPU ou CUDA 12.8, prétraitement et décodage FFmpeg | Dans **Paramètres → Dérushage**, le téléchargement facultatif récupère environ 29 Mio depuis le dépôt officiel. Les poids sont convertis localement en Safetensors. Une installation qui dispose déjà de poids valides les réutilise. |
 | Agent local / Local agent | llama.cpp b12757, Qwen3.5 9B Q4_K_M (~5,78 Go), projecteur FP16 (~0,92 Go), CPU ou CUDA 12.4 sous Windows, HTTP en loopback | **Agent IA local / Local AI agent** affiche la taille avant téléchargement. Windows CPU/CUDA et Linux x64 CPU sont proposés suivant le build. Qualification matérielle propre à chaque runtime. |
 | Développement / Development | Node.js 22 (≥ 22.12), npm, Rust stable, compilateur C/C++ et SDK natifs, Vite et outils de bundling | Ces outils servent à compiler les sources. Voir ci-dessous. |
 
@@ -161,12 +165,18 @@ bash scripts/build-linux-appimage.sh "${deb[0]}" \
   src-tauri/target/release/amv-studio-ai
 ```
 
-## Mise à niveau et dépannage · Updates and troubleshooting
+## Mises à jour signées · Signed updates
 
-- **Mise à niveau / Upgrade.** Allez dans **Paramètres → Mises à jour** quand votre installation prend en charge les mises à jour signées. Le DEB vérifié est enregistré dans Téléchargements et s’installe avec `apt` après la fermeture d’AMV Studio AI. Pour mettre à niveau manuellement une ancienne installation, fermez l’application et utilisez un nouvel installateur du même format. / Open **Settings → Updates** when your installation supports signed updates. For DEB, close AMV Studio AI and install the verified package from Downloads with `apt`. To upgrade an older installation manually, close the app and use a newer installer of the same format.
+Dans **Paramètres → Mises à jour**, la recherche peut s’effectuer au démarrage ou à la demande. L’application affiche les notes dans la langue choisie et vérifie la signature Tauri et la version du paquet. Fermez les projets et laissez les tâches en cours se terminer avant l’installation. Windows conserve le format installé. L’AppImage doit se trouver dans un dossier accessible en écriture. Pour le DEB, l’application enregistre le paquet vérifié dans Téléchargements. Fermez-la, puis installez ce fichier avec votre gestionnaire de paquets.
+
+In **Settings → Updates**, check at startup or on demand. The app displays notes in the selected language and verifies the Tauri signature and package version. Close projects and let running tasks finish before installation. Windows keeps the installed format. The AppImage must be in a writable directory. For DEB, the app saves the verified package in Downloads. Close the app and install the file with your package manager.
+
+## Mise à niveau manuelle et dépannage · Manual upgrade and troubleshooting
+
+- **Mise à niveau manuelle / Manual upgrade.** Fermez l’application et utilisez le nouvel installateur du même format. / Close the app and use the newer installer of the same format.
 - **Désinstallation / Removal.** Utilisez **Applications installées** pour Windows, `sudo apt remove amv-studio-ai` pour le DEB ou supprimez le fichier AppImage. Conservez vos `.amvproj`, les médias originaux et les dossiers applicatifs si vous souhaitez réutiliser les modules, caches et index.
 - **Image ou son absent / Preview unavailable.** Comparez avec un MP4 H.264/AAC ou MP3 dont la lecture fonctionne sur le système. Sous Linux, vérifiez les plugins GStreamer, le périphérique de sortie et le volume. Une VM qui n’expose que `auto_null` et aucune carte dans `/proc/asound/cards` ne permet pas de valider la sortie audio.
 - **Échec d’un téléchargement / Download failed.** Vérifiez l’espace disque, la connexion et les certificats. Relancez l’installation dans Paramètres. Les détails techniques du résultat aident à identifier la cause.
 - **Signaler un bug / Report a bug.** Joignez la version, le format d’installateur, le système, les étapes et les détails techniques utiles. Retirez les chemins personnels et les données de projet avant l’envoi. [Signalement / Issue tracker](https://github.com/yumeruw/amv-studio-ai-preview/issues)
 
-Sources de distribution / Distribution sources: [alpha publique](https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.1.0-alpha.1) · [Gyan FFmpeg 9.1 et empreintes](https://github.com/GyanD/codexffmpeg/releases/expanded_assets/9.1) · [code source FFmpeg correspondant](https://github.com/FFmpeg/FFmpeg/tree/74e4393595) · [conditions des composants](../THIRD_PARTY_NOTICES.md).
+[Préversion v0.2.2-alpha.1](https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.2.2-alpha.1) · [Gyan FFmpeg 9.1](https://github.com/GyanD/codexffmpeg/releases/expanded_assets/9.1) · [FFmpeg source code](https://github.com/FFmpeg/FFmpeg/tree/74e4393595) · [Notices tierces / Third-party notices](../THIRD_PARTY_NOTICES.md)

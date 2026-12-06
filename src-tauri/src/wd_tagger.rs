@@ -370,6 +370,13 @@ fn open_index(
         .then_some((header, reader))
 }
 
+pub(crate) fn can_checkpoint(library: &Path, layout: &SemanticLayout, variant: Variant) -> bool {
+    let existing = fs::File::open(index_path(library, &layout.source, variant))
+        .ok()
+        .and_then(|file| read_row::<Header>(&mut BufReader::new(file)).ok());
+    existing.is_none_or(|header| header.count == 0 || header.signature == layout.signature)
+}
+
 pub(crate) fn count(library: &Path, layout: &SemanticLayout, variant: Variant) -> usize {
     struct Count {
         version: (u64, SystemTime),

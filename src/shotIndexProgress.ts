@@ -51,11 +51,13 @@ export const shotSensitivities: Record<ShotMethod, readonly [number, number, num
   hybrid: [52, 40, 32, 24],
 };
 
-export function pathsRequiringShotIndex(paths: string[], indexed: IndexedSourceStatus[], threshold: number, engine = 'ffmpeg_scdet'): string[] {
+export function pathsRequiringShotIndex(paths: string[], indexed: IndexedSourceStatus[], threshold: number,
+  engine = 'ffmpeg_scdet', applyDetectorSettings = true): string[] {
   const bySource = new Map(indexed.map((entry) => [shotSourceKey(entry.source), entry]));
   return paths.filter((path) => {
     const entry = bySource.get(shotSourceKey(path));
-    return !entry || entry.status !== 'ready' || entry.threshold !== threshold || (entry.engine ?? 'ffmpeg_scdet') !== engine;
+    return !entry || entry.status !== 'ready'
+      || (applyDetectorSettings && (entry.threshold !== threshold || (entry.engine ?? 'ffmpeg_scdet') !== engine));
   });
 }
 

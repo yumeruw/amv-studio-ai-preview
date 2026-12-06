@@ -806,6 +806,13 @@ async fn ready_context(server: &mut Server, cancel: &AtomicBool) -> Result<u32, 
 }
 
 fn client() -> Result<reqwest::Client, String> {
+    // The updater enables reqwest's rustls backend without a built-in provider.
+    // The loopback client must also work before the updater has ever made a request.
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        #[expect(deprecated, reason = "Use the provider selected by the updater")]
+        let provider = rustls::crypto::ring::default_provider();
+        let _ = provider.install_default();
+    }
     reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -1390,6 +1397,11 @@ fn extract_frame(source: &Path, timestamp: i64, cancel: &AtomicBool) -> Result<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loopback_client_starts_without_an_update_check() {
+        assert!(client().is_ok());
+    }
 
     #[test]
     fn completion_diagnostics_report_context_without_echoing_model_inputs() {

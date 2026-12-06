@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.2.2-alpha.1
+
+### English
+
+#### Editing and shot review
+- Create or open a project before entering Montage or AI Studio. A recovered draft without a project file is saved before Montage opens.
+- Open Shot review from the home screen without a project. An authorised batch continues when you switch workspaces or close a project. The home screen shows progress and lets you cancel it.
+- TransNetV2 hybrid joins FFmpeg and AMV Tools classic in public installers. The official weights are an optional download. The app verifies and converts them locally.
+
+#### Library and AI Studio
+- AI Studio shows sources from the persistent library as soon as it opens. Select them without running their analyses again. The app asks for access to the footage it needs that has not already been authorised.
+- Analysis checkboxes no longer force a compatible index to be rebuilt. SigLIP 2, WD Tagger and visual measurements are kept when the source and cut ranges match. An incomplete replacement preserves the previous cache.
+- The local agent can start before the first update check. Review its proposals before applying them to an edit.
+
+#### Media access and updates
+- Project permissions end when the project closes. Shot review keeps permissions granted to its own session. The app opens catalogue media after consent and rechecks the identity of authorised files.
+- Check for updates at startup or on demand. Tauri verifies each update’s signature and version. The Windows installers have no Authenticode signature. On Linux, install the verified DEB through the system package manager.
+
+#### Compatibility and limitations
+- Package version 0.2.2. Windows x64 comes in EXE and MSI formats. The DEB and AppImage target Ubuntu 24.04 x64.
+- Media on Windows network shares is unsupported. The GLib 0.18.5 advisory remains open on Linux. For projects received from others, read the security policy before allowing access to referenced media.
+
+### Français
+
+#### Montage et Dérushage
+- Le Montage et le Studio IA s’ouvrent après la création ou l’ouverture d’un projet. Un brouillon récupéré sans fichier est enregistré avant l’ouverture du Montage.
+- Le Dérushage s’ouvre depuis l’accueil sans projet. Un traitement autorisé continue quand vous changez d’espace ou fermez le projet. L’accueil indique sa progression et permet de l’annuler.
+- Le détecteur TransNetV2 hybride rejoint FFmpeg et AMV Tools classique dans les installateurs publics. Le téléchargement des poids officiels est facultatif. L’application les vérifie et les convertit localement.
+
+#### Bibliothèque et Studio IA
+- Le Studio affiche les sources de la bibliothèque persistante dès l’ouverture. Vous pouvez les sélectionner sans relancer leurs analyses. L’application demande l’accès aux vidéos requises qui ne sont pas encore autorisées.
+- Les cases d’analyse ne forcent plus le recalcul d’un index compatible. SigLIP 2, WD Tagger et les mesures visuelles sont conservés lorsque le média et les intervalles sont identiques. Un remplacement incomplet préserve le cache précédent.
+- L’agent local peut démarrer avant la première recherche de mise à jour. Vérifiez ses propositions avant de les appliquer au montage.
+
+#### Autorisations et mises à jour
+- Les autorisations liées à un projet sont révoquées à sa fermeture. La session du Dérushage conserve uniquement les droits accordés à cet espace. L’ouverture des médias du catalogue intervient après consentement et l’identité des fichiers autorisés est revérifiée.
+- L’application peut rechercher les mises à jour au démarrage ou à la demande. Tauri vérifie la signature de chaque paquet et sa version. Les installateurs Windows ne portent pas de signature Authenticode. Sous Linux, le DEB vérifié s’installe avec le gestionnaire de paquets.
+
+#### Compatibilité et limites
+- Version de paquet 0.2.2. Windows x64 est proposé en EXE et MSI. Les formats DEB et AppImage ciblent Ubuntu 24.04 x64.
+- Les médias sur des partages réseau Windows ne sont pas pris en charge. L’avis sur GLib 0.18.5 reste ouvert sous Linux. Pour les projets reçus d’un tiers, consultez la politique de sécurité avant d’autoriser leurs médias.
+
 ## 0.2.1-alpha.1
 
 Windows and Linux package version `0.2.1`. Install this version once with the package matching your current installation to enable future checks from **Settings → Updates**.

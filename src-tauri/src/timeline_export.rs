@@ -285,7 +285,9 @@ enum ExportInputKind {
     Audio {
         stream: u32,
     },
-    Image,
+    Image {
+        literal_image2: bool,
+    },
 }
 
 #[derive(Clone)]
@@ -1428,7 +1430,13 @@ fn append_ffmpeg_inputs(
     for input in inputs {
         command.args(export_process::LOCAL_MEDIA_INPUT);
         match input.kind {
-            ExportInputKind::Image => {
+            ExportInputKind::Image { literal_image2 } => {
+                if literal_image2 || !export_process::image_path_may_be_a_pattern(&input.path) {
+                    export_process::allow_image_demuxer(command);
+                }
+                if literal_image2 {
+                    export_process::literal_image_input(command);
+                }
                 command.args(["-loop", "1", "-framerate", fps]);
             }
             ExportInputKind::Video { .. } | ExportInputKind::Audio { .. } => {
@@ -1649,7 +1657,12 @@ fn media_input(
                     media.name
                 ));
             }
-            ExportInputKind::Image
+            // Ordinary image paths retain the existing fast path. For names that
+            // can be interpreted as sequences, keep only the literal file eligible.
+            let literal_image2 = export_process::image_path_may_be_a_pattern(&path)
+                && probe_json::<super::FfprobeOutput>(super::av_probe_command(&path)?, control)?
+                    .uses_image_demuxer();
+            ExportInputKind::Image { literal_image2 }
         }
     };
     Ok((path, kind))
@@ -1852,7 +1865,7 @@ impl ExportClip {
     fn video_stream(self) -> Option<u32> {
         match self.kind {
             ExportInputKind::Video { video_stream, .. } => Some(video_stream),
-            ExportInputKind::Image => Some(0),
+            ExportInputKind::Image { .. } => Some(0),
             ExportInputKind::Audio { .. } => None,
         }
     }
@@ -1864,7 +1877,7 @@ impl ExportClip {
         match self.kind {
             ExportInputKind::Video { audio_stream, .. } => audio_stream,
             ExportInputKind::Audio { stream } => Some(stream),
-            ExportInputKind::Image => None,
+            ExportInputKind::Image { .. } => None,
         }
     }
 
@@ -2409,6 +2422,25 @@ pub fn cancel_timeline_export(
     jobs.cancel_request(window.label(), &request_id, abandon)
 }
 
+fn authorize_export_media(
+    project: &ProjectDocument,
+    mut authorize: impl FnMut(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    let used: std::collections::HashSet<_> = project
+        .timeline
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .map(|clip| clip.media_id.to_ascii_lowercase())
+        .collect();
+    for media in &project.media {
+        if used.contains(&media.id.to_ascii_lowercase()) {
+            authorize(&media.path)?;
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn export_timeline_mp4(
     window: tauri::WebviewWindow,
@@ -2434,17 +2466,9 @@ pub async fn export_timeline_mp4(
     if super::media_project_path(&app, &session_id)?.as_deref() != Some(project_path.as_str()) {
         return Err("mediaPreviewDenied".into());
     }
-    for media in &project.media {
-        if project
-            .timeline
-            .tracks
-            .iter()
-            .flat_map(|track| &track.clips)
-            .any(|clip| clip.media_id == media.id)
-        {
-            super::require_media_reference(&app, &session_id, &media.path)?;
-        }
-    }
+    authorize_export_media(&project, |path| {
+        super::require_media_reference(&app, &session_id, path).map(|_| ())
+    })?;
     let control = app
         .state::<ExportJobs>()
         .claim(window.label(), &request_id)?;
@@ -2522,6 +2546,54 @@ mod tests {
         assert_eq!(output_dimensions("480p").unwrap(), (854, 480));
         assert_eq!(output_dimensions("1080p").unwrap(), (1920, 1080));
         assert!(output_dimensions("custom").is_err());
+    }
+
+    #[test]
+    fn image_with_literal_percent_digits_can_be_imported_and_rendered() {
+        if !ffmpeg_tools_available() {
+            return;
+        }
+        let dir = TestDir::new();
+        let generated = dir.0.join("generated.png");
+        create_media(
+            &generated,
+            &["-f", "lavfi", "-i", "color=red:s=64x64", "-frames:v", "1"],
+        );
+        let literal = dir.0.join("literal %03d.png");
+        fs::rename(&generated, &literal).unwrap();
+        let media = super::super::create_media_reference(literal.to_string_lossy().into_owned())
+            .expect("FFmpeg must open the selected still by its literal name");
+        assert_eq!(media.media_type, MediaType::Image);
+
+        let project_path = dir.0.join("project.amvproj");
+        fs::write(&project_path, b"fixture").unwrap();
+        let control = ExportControl::default();
+        let (path, kind) = media_input(&media, &project_path, 1.0, &control).unwrap();
+        let mut command = media_command("ffmpeg").unwrap();
+        command.args(["-nostdin", "-v", "error"]);
+        append_ffmpeg_inputs(
+            &mut command,
+            &[ExportInput {
+                path,
+                kind,
+                source_in: 0.0,
+            }],
+            None,
+            "30",
+            false,
+        );
+        command.args(["-frames:v", "1", "-f", "null", "-"]);
+        let args: Vec<_> = command.get_args().collect();
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["-pattern_type", "none"])
+        );
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]
@@ -2934,7 +3006,9 @@ mod tests {
                 ExportClip {
                     playback_rate: 1.0,
                     input_index: 1,
-                    kind: ExportInputKind::Image,
+                    kind: ExportInputKind::Image {
+                        literal_image2: false,
+                    },
                     start: 1.2,
                     duration: 0.5,
                     audio_enabled: true,
@@ -4143,6 +4217,50 @@ mod tests {
         document.timeline.tracks.pop();
         let (silent, _) = render(&document, "silent video.mp4");
         assert!(silent.iter().all(|sample| sample.abs() < 0.002));
+    }
+
+    #[test]
+    fn export_authorizes_referenced_media_with_the_same_id_matching_as_the_plan() {
+        let dir = TestDir::new();
+        let mut used = media_reference(
+            &dir.0.join("used.mp4"),
+            "used.mp4",
+            MediaType::Video,
+            Some(1.0),
+        );
+        used.id = "ab000000-0000-4000-8000-000000000001".into();
+        let unused = media_reference(
+            &dir.0.join("unused.mp4"),
+            "unused.mp4",
+            MediaType::Video,
+            Some(1.0),
+        );
+        let mut document = super::super::new_project_document(super::super::CreateRequest {
+            name: "Export authorization".into(),
+            resolution: "480p".into(),
+            fps: 30.0,
+        })
+        .unwrap();
+        document.media = vec![unused, used.clone()];
+        document.timeline.tracks.push(super::super::TimelineTrack {
+            id: "v1".into(),
+            name: "V1".into(),
+            kind: MediaType::Video,
+            audio: None,
+            clips: vec![timeline_clip(&used.id.to_ascii_uppercase(), 0, 0, 15)],
+        });
+        validate_document(&document).unwrap();
+        assert_eq!(
+            authorize_export_media(&document, |_| Err("mediaPreviewDenied".into())),
+            Err("mediaPreviewDenied".into())
+        );
+        let mut paths = Vec::new();
+        authorize_export_media(&document, |path| {
+            paths.push(path.to_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(paths, [used.path]);
     }
 
     #[test]

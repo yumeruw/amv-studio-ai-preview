@@ -5,7 +5,11 @@ export const FREE_SESSION_NAME = 'Session libre';
 export const homeMessages = {
   welcomeTitle: ["Montez votre prochain AMV", "Make your next AMV"],
   welcomeDescription: ["Assemblez vos plans et calez les coupes sur la musique.", "Arrange your shots and cut to the music."],
-  startEditing: ["Ouvrir le montage", "Open the editor"],
+  startEditing: ["Créer ou ouvrir un projet", "Create or open a project"],
+  openDerush: ['Dérushage', 'Shot review'],
+  openDerushLoading: ['Ouverture du Dérushage…', 'Opening shot review…'],
+  openDerushFailed: ['Impossible d’ouvrir le Dérushage.', 'Could not open shot review.'],
+  saveRecoveredProject: ['Enregistrer le montage récupéré', 'Save the recovered edit'],
   resume: ['Reprendre le dernier projet', 'Resume last project'],
   opening: ['Ouverture…', 'Opening…'],
   editorLoading: ['Ouverture du montage…', 'Opening the editor…'],

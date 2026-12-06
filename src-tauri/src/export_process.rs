@@ -5,12 +5,32 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+const LOCAL_MEDIA_FORMATS: &str = "mov,matroska,webm,avi,wav,mp3,flac,aac,ogg,mpegts,mpeg,flv,asf,aiff,png_pipe,jpeg_pipe,webp_pipe,bmp_pipe,gif,tiff_pipe";
 pub(crate) const LOCAL_MEDIA_INPUT: &[&str] = &[
     "-protocol_whitelist",
     "file",
     "-format_whitelist",
-    "mov,matroska,webm,avi,wav,mp3,flac,aac,ogg,mpegts,mpeg,flv,asf,aiff,image2,png_pipe,jpeg_pipe,webp_pipe,bmp_pipe,gif,tiff_pipe",
+    LOCAL_MEDIA_FORMATS,
 ];
+
+pub(crate) fn allow_image_demuxer(command: &mut Command) {
+    command
+        .arg("-format_whitelist")
+        .arg(format!("{LOCAL_MEDIA_FORMATS},image2"));
+}
+
+pub(crate) fn literal_image_input(command: &mut Command) {
+    command.args(["-f", "image2", "-pattern_type", "none"]);
+}
+
+pub(crate) fn image_path_may_be_a_pattern(path: &std::path::Path) -> bool {
+    path.components().any(|component| {
+        matches!(component, std::path::Component::Normal(name) if name
+            .as_encoded_bytes()
+            .iter()
+            .any(|byte| matches!(byte, b'%' | b'*' | b'?' | b'[' | b']' | b'{' | b'}')))
+    })
+}
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const DIAGNOSTIC_LIMIT: usize = 16 * 1024;
 

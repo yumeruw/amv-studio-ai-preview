@@ -51,7 +51,7 @@ function TechnicalStatus({ text, details, detailsLabel }: { text: string; detail
 function taskMessage({ t }: Localizer, task: NonNullable<ReturnType<typeof getSettingsInstallTask>>) {
   if (task.cancelling) return t('cancelling');
   if (task.kind === 'import_transnet') return t('packImporting');
-  if (task.kind === 'uninstall' || task.kind === 'uninstall_cuda' || task.kind === 'uninstall_wd' || task.kind === 'remove_agent') return t('packRemoving');
+  if (task.kind === 'uninstall' || task.kind === 'uninstall_cuda' || task.kind === 'uninstall_wd' || task.kind === 'uninstall_transnet' || task.kind === 'remove_agent') return t('packRemoving');
   const stage = task.progress?.stage;
   return t(stage === 'download' ? 'packDownloading' : stage === 'extract' ? 'packExtracting' : stage === 'verify' ? 'checking' : 'packBusy');
 }
@@ -413,16 +413,20 @@ export default function SettingsScreen({ variant = 'page', initialSection, media
             </div>
           </section>
           {cutsInfo?.hybrid_supported && <section className="settings-card">
-            <h2>TransNetV2 <small>{t('transnetPrivate')}</small></h2>
+            <h2>TransNetV2 <small>{t('transnetOptional')}</small></h2>
             <p>{t('transnetPurpose')}</p>
             <dl>
               <dt>TransNetV2</dt><dd>{status(cutsInfo.weights_error, t('transnetSize', { size: bytes(30_481_608) }))}</dd>
               <dt>PyTorch CPU</dt><dd>{status(cutsInfo.cpu_error)}</dd>
               <dt>PyTorch CUDA</dt><dd>{status(cutsInfo.cuda_error)}</dd>
             </dl>
-            {cutsInfo.weights_error && (cutsInfo.cached_weights_available
-              ? <button type="button" disabled={packLocked} onClick={() => void changePack('install_transnet')}>{t('transnetCached')}</button>
+            {cutsInfo.weights_error && (cutsInfo.cached_weights_available || cutsInfo.download_weights_available
+              ? <button type="button" disabled={packLocked} onClick={() => void changePack('install_transnet')}>
+                {t(cutsInfo.weights_present ? 'transnetRepair' : cutsInfo.cached_weights_available ? 'transnetCached' : 'transnetDownload')}
+              </button>
               : <p>{t('transnetMissing')}</p>)}
+            {cutsInfo.weights_present && <button type="button" disabled={packLocked}
+              onClick={() => void changePack('uninstall_transnet')}>{t('transnetUninstall')}</button>}
             <details>
               <summary>{t(cutsInfo.weights_error ? 'transnetChoose' : 'transnetReplace')}</summary>
               <p>{t('transnetVerify')}</p>

@@ -419,8 +419,8 @@ export interface IndexedVideoSource {
 }
 export const listIndexedSources = (sessionId: string, global = false) =>
   invoke<IndexedVideoSource[]>('list_indexed_sources', { sessionId, global });
-export const authorizeDerushSources = (sessionId: string, sources: string[], locale: string) =>
-  invoke<boolean>('authorize_derush_sources', { sessionId, sources, locale });
+export const authorizeDerushSources = (sessionId: string, sources: string[], locale: string, projectSessionId?: string) =>
+  invoke<boolean>('authorize_derush_sources', { sessionId, sources, locale, projectSessionId });
 export const setDerushRetired = (sources: string[], retired: boolean) =>
   invoke<void>('set_derush_retired', { sources, retired });
 export const relinkDerushSource = (sessionId: string, source: string, replacement: string) =>
@@ -431,6 +431,7 @@ export const removeIndexedSources = (sources: string[], locale: string) =>
 export type SemanticModelStatus = { supported: boolean; installed: boolean; cuda_installed: boolean; model_bytes: number; revision: string };
 export type VisualToolsStatus = {
   supported: boolean; hybrid_supported: boolean; cached_weights_available: boolean;
+  download_weights_available: boolean; weights_present: boolean;
   ffmpeg_error: string | null; visual_error: string | null; nvdec_error: string | null;
   weights_error: string | null; cpu_error: string | null; cuda_error: string | null;
 };
@@ -438,7 +439,7 @@ const visualStatusQuery = createRefreshableQuery(() => invoke<VisualToolsStatus>
 export const visualToolsStatus = visualStatusQuery.read;
 export const invalidateVisualToolsStatus = visualStatusQuery.invalidate;
 export const publishVisualToolsStatus = visualStatusQuery.publish;
-export type VisualPackAction = 'install_visual' | 'install_cuts_cpu' | 'install_cuts_cuda' | 'install_transnet' | 'import_transnet';
+export type VisualPackAction = 'install_visual' | 'install_cuts_cpu' | 'install_cuts_cuda' | 'install_transnet' | 'import_transnet' | 'uninstall_transnet';
 export type DependencyInstall = 'install_librosa' | 'install_media';
 export type LibrosaStatus = { supported: boolean; present: boolean; ready: boolean; details: string | null };
 export type MediaDependenciesStatus = { platform: string; arch: string; version: string | null; can_install: boolean;

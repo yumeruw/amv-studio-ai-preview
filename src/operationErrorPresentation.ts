@@ -6,6 +6,7 @@ import { createLocalizer, type Locale, type MessageCatalog } from './localizatio
 // Older timeline helpers and IPC commands return text. Match their messages
 // at the presentation boundary and keep subprocess output for diagnostics.
 export const operationMessages = {
+  transnetUnavailable: ['Ce build ne prend pas en charge les poids TransNetV2.', 'This build does not support TransNetV2 weights.'],
   mediaToolsUnavailable: ['FFmpeg et FFprobe sont indisponibles. Vérifiez les outils multimédias dans Paramètres.', 'FFmpeg and FFprobe are unavailable. Check Media tools in Settings.'],
   mediaStreamUnavailable: ['Le lecteur local n’a pas pu démarrer.', 'The local media player could not start.'],
   mediaInstallUnavailable: ['Installez FFmpeg depuis le gestionnaire de paquets de votre système.', 'Install FFmpeg through your system’s package manager.'],
@@ -135,6 +136,7 @@ const legacyMessages = new Map<string, string>([
 const INCOMPLETE_WAV = /^Ce WAV est incomplet\b/;
 
 const backendMessages = [
+  [/^transnetUnavailable$/, 'transnetUnavailable'],
   [/^mediaToolsUnavailable$/, 'mediaToolsUnavailable'],
   [/^mediaInstallUnavailable$/, 'mediaInstallUnavailable'],
   [/^mediaStreamUnavailable$/, 'mediaStreamUnavailable'],

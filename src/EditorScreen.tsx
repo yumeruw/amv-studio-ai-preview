@@ -11,6 +11,7 @@ import { listen } from '@tauri-apps/api/event';
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import './EditorScreen.css';
+import ProjectCreation, { createProjectInFolder, projectNameError } from './ProjectCreation';
 import SettingsScreen from './SettingsScreen';
 import { MediaDependencyControls, type MediaDependencyState } from './DependencySetup';
 import { playableMediaUrl } from './playableMedia';
@@ -36,7 +37,6 @@ import {
   pickSessionMedia,
   generateProxyVideo,
   cancelProxyVideo,
-  createProjectAtPath,
   createProjectFromDocumentAtPath,
   discardProjectRecovery,
   exportTimelineMp4,
@@ -122,7 +122,6 @@ import {
 interface Props {
   project: ProjectDocument | null;
   session: ProjectSessionInfo | null;
-  startWithProjectDialog: boolean;
   mediaDependencies: MediaDependencyState;
   onProjectChanged: (project: ProjectDocument) => void;
   onProjectOpened: (session: ProjectSessionResponse) => Promise<void>;
@@ -132,6 +131,9 @@ interface Props {
   recoveredSourceChanged: boolean;
   onRecoveryResolved: () => void;
   onBack: () => Promise<void>;
+  onDerushHost: (host: HTMLDivElement | null) => void;
+  derushInsert: React.RefObject<((source: string, scene: ShotRange) => Promise<void>) | null>;
+  derushCutsSettings: React.RefObject<(() => void) | null>;
 }
 
 interface DragState {
@@ -451,7 +453,6 @@ const EditorScreen = ({
   project,
   session: workspaceSession,
   mediaDependencies,
-  startWithProjectDialog,
   onProjectChanged,
   onProjectOpened,
   onSaved,
@@ -460,6 +461,9 @@ const EditorScreen = ({
   recoveredSourceChanged,
   onRecoveryResolved,
   onBack,
+  onDerushHost,
+  derushInsert,
+  derushCutsSettings,
 }: Props) => {
   const session = workspaceSession?.path ? workspaceSession : null;
   const { t: ui, count: uiCount, percent, preciseNumber, seconds } = useInterfaceLocalizer();
@@ -470,7 +474,7 @@ const EditorScreen = ({
   const { t: exportText } = exportLanguage;
   const [name, setName] = useState('');
 
-  const [showSettings, setShowSettings] = useState(startWithProjectDialog);
+  const [showSettings, setShowSettings] = useState(false);
   const [showApplicationSettings, setShowApplicationSettings] = useState<boolean | 'cuts'>(false);
   const [openEditorMenu, setOpenEditorMenu] = useState<EditorMenuId | null>(null);
   const [showKeyboardShortcuts, setShowKeyboardShortcuts] = useState(false);
@@ -676,6 +680,14 @@ const EditorScreen = ({
     commitTimelineProjectChange(addMediaAtTime(next, media, montageTimeRef.current, true, 'video', undefined, undefined,
       { start: micros(scene.start_us), end: micros(scene.end_us) }));
   };
+  useLayoutEffect(() => {
+    derushInsert.current = insertAnalyzedShot;
+    derushCutsSettings.current = () => setShowApplicationSettings('cuts');
+    return () => {
+      derushInsert.current = null;
+      derushCutsSettings.current = null;
+    };
+  });
 
   const applyAutomaticMontage = async (plan: MontagePlan, signal: AbortSignal, sources: string[]) => {
     if (!workspaceSession || !project || !canEditTimeline() || plan.fps !== project.fps) {
@@ -942,22 +954,8 @@ const EditorScreen = ({
     setError(null);
 
     try {
-      const selectedFolder = await openDialog({
-        multiple: false,
-        directory: true,
-        title: ui('chooseNewProjectFolder'),
-      });
-      const folder = Array.isArray(selectedFolder) ? selectedFolder[0] : selectedFolder;
-      if (typeof folder !== 'string') return;
-
-      const fileName = trimmedName.toLowerCase().endsWith('.amvproj')
-        ? trimmedName
-        : `${trimmedName}.amvproj`;
-      const separator = folder.includes('\\') ? '\\' : '/';
-      const projectPath = `${folder.replace(/[\\/]+$/, '')}${separator}${fileName}`;
-      const result = await createProjectAtPath(projectPath, {
-        name: trimmedName,
-      });
+      const result = await createProjectInFolder(trimmedName, ui);
+      if (!result) return;
 
       await onProjectOpened(result);
       markProjectSaved(result.document);
@@ -978,16 +976,9 @@ const EditorScreen = ({
     if (activeMediaOperation.current) return;
 
     const trimmedName = name.trim();
-    if (!trimmedName) {
-      setError(ui('nameRequired'));
-      return;
-    }
-    if (trimmedName.length > 255) {
-      setError(ui('nameTooLong'));
-      return;
-    }
-    if (/[<>:"/\\|?*\u0000-\u001f]/.test(trimmedName) || /[. ]$/.test(trimmedName)) {
-      setError(ui('invalidProjectName'));
+    const problem = projectNameError(trimmedName);
+    if (problem) {
+      setError(ui(problem));
       return;
     }
 
@@ -3512,8 +3503,9 @@ const EditorScreen = ({
 
       {montageAgentVisible && <div className="amv-agent-dock" ref={setMontageAgentHost} />}
       </div>
+      {analysisMode === 'shots' && <div className="derush-editor-host" ref={onDerushHost} />}
       {workspaceSession && project && <AnalysisWorkspace key={workspaceSession.session_id}
-        mode={analysisMode} sessionId={workspaceSession.session_id} projectPath={session?.path} media={media} fps={project.fps}
+        mode={analysisMode === 'shots' ? null : analysisMode} sessionId={workspaceSession.session_id} projectPath={session?.path} media={media} fps={project.fps}
         mediaDependencies={mediaDependencies}
         direction={project.studio_direction} onDirection={(direction) => {
           const current = analysisContext.current;
@@ -3522,7 +3514,7 @@ const EditorScreen = ({
           }
         }}
         onSave={handleSave}
-        onNavigate={navigateEditorWorkspace} onInsert={insertAnalyzedShot} onApply={applyAutomaticMontage}
+        onNavigate={navigateEditorWorkspace} onApply={applyAutomaticMontage}
         project={project} agentOpen={agentOpen} montageAgentHost={montageAgentHost} agentSelectedClip={agentSelectedClip} onAgentOpen={setAgentOpen}
         onAgentLocate={(clip, time) => {
           projectTimelineRef.current?.revealClip(clip, time);
@@ -3535,7 +3527,7 @@ const EditorScreen = ({
           if (!timeline || !current.project || current.session?.session_id !== workspaceSession.session_id) return false;
           return publishMontageAgentEdit(base, next, current.project, timeline.commitExternalChange);
         }}
-        settingsOpen={Boolean(showApplicationSettings)} onOpenCutsSettings={() => setShowApplicationSettings('cuts')} />}
+        settingsOpen={Boolean(showApplicationSettings)} />}
       </div>
       {showExportDialog && <div className="editor-modal-backdrop" onMouseDown={(event) => {
         if (event.target === event.currentTarget) closeExportDialog();
@@ -3714,59 +3706,8 @@ const EditorScreen = ({
         </section>
       </div>}
 
-      {showSettings && (
-        <div className="project-setup-backdrop">
-          <form className="project-setup" onSubmit={handleCreate}>
-            <div className="setup-heading">
-              <div>
-                <h2>{ui('newProject')}</h2>
-                <p>{ui('enterProjectName')}</p>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setShowSettings(false)}
-                disabled={loading || importing}
-                aria-label={ui('close')}
-              >
-                ✕
-              </button>
-            </div>
-
-            {error && <div className="error" role="alert"><OperationErrorContent error={error} fallback={ui('projectFileFailed')} /></div>}
-
-            <label htmlFor="editor-project-name">
-              {ui('projectName')}
-            </label>
-
-            <input
-              id="editor-project-name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              maxLength={255}
-              disabled={loading}
-              autoFocus
-            />
-
-            <div className="setup-actions">
-              <button
-                type="button"
-                onClick={() => setShowSettings(false)}
-                disabled={loading || importing}
-              >
-                {ui('cancel')}
-              </button>
-
-              <button
-                type="submit"
-                disabled={loading || importing || !name.trim()}
-              >
-                {loading ? ui('creatingProject') : ui('createProject')}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      {showSettings && <ProjectCreation name={name} busy={loading || importing} error={error}
+        onName={setName} onSubmit={handleCreate} onClose={() => setShowSettings(false)} />}
 
       {showCloseConfirmation && (
         <div className="project-setup-backdrop">

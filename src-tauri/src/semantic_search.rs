@@ -129,6 +129,7 @@ pub(crate) enum Operation {
     InstallCutsCpu,
     InstallCutsCuda,
     InstallTransnet,
+    UninstallTransnet,
     ImportTransnet,
     InstallWd {
         variant: wd_tagger::Variant,
@@ -364,6 +365,7 @@ pub(crate) async fn run_semantic_job(
                 | Operation::InstallCutsCpu
                 | Operation::InstallCutsCuda
                 | Operation::InstallTransnet
+                | Operation::UninstallTransnet
                 | Operation::ImportTransnet
                 | Operation::InstallWd { .. }
                 | Operation::UninstallWd { .. }
@@ -470,7 +472,12 @@ pub(crate) async fn run_semantic_job(
                         session_id.as_deref(),
                         &stop,
                         &layout,
-                        || wd_tagger::publish(&library, &layout, variant, rows),
+                        || {
+                            if wd_tagger::can_checkpoint(&library, &layout, variant) {
+                                wd_tagger::publish(&library, &layout, variant, rows)?;
+                            }
+                            Ok(())
+                        },
                     )
                 };
                 let (rows, cached) = app.state::<SemanticJobs>().with_frames(
@@ -496,11 +503,15 @@ pub(crate) async fn run_semantic_job(
                 if shot_analysis::semantic_source(&app, &source)?.signature != layout.signature {
                     return Err("wdSourceChanged".into());
                 }
-                if !cached {
+                let count = rows.iter().flatten().count();
+                let usable = cached
+                    || count == layout.scenes.len()
+                    || wd_tagger::can_checkpoint(&library, &layout, variant);
+                if !cached && usable {
                     wd_tagger::publish(&library, &layout, variant, &rows)?;
                 }
                 Ok(Output::Indexed {
-                    count: rows.iter().flatten().count(),
+                    count: if usable { count } else { 0 },
                     cached,
                 })
             }
@@ -532,6 +543,7 @@ pub(crate) async fn run_semantic_job(
             | Operation::InstallCutsCpu
             | Operation::InstallCutsCuda
             | Operation::InstallTransnet
+            | Operation::UninstallTransnet
             | Operation::ImportTransnet => {
                 use crate::{ai_torch_runtime as torch, visual_analysis as visual};
                 let _ = on_progress.send(Progress {
@@ -555,7 +567,10 @@ pub(crate) async fn run_semantic_job(
                         };
                         torch::install_for_cuts(&root, backend, &check)?;
                     }
-                    Operation::InstallTransnet => visual::install_cached_weights(&root, &check)?,
+                    Operation::InstallTransnet => {
+                        visual::install_weights(&root, &check, &on_progress)?
+                    }
+                    Operation::UninstallTransnet => visual::uninstall_weights(&root, &check)?,
                     Operation::ImportTransnet => {
                         use tauri_plugin_dialog::DialogExt;
                         let picker = window
@@ -605,7 +620,12 @@ pub(crate) async fn run_semantic_job(
                         session_id.as_deref(),
                         &stop,
                         &layout,
-                        || publish(&library, &layout, embeddings),
+                        || {
+                            if can_checkpoint(&library, &layout) {
+                                publish(&library, &layout, embeddings)?;
+                            }
+                            Ok(())
+                        },
                     )
                 };
                 let (embeddings, cached) = app.state::<SemanticJobs>().with_frames(
@@ -624,7 +644,8 @@ pub(crate) async fn run_semantic_job(
                         )
                     },
                 )?;
-                {
+                let count = embedded_scene_count(&embeddings);
+                let usable = {
                     check()?;
                     let mutation = app.state::<LibraryMutation>();
                     let _guard = mutation.0.lock().map_err(|e| e.to_string())?;
@@ -633,12 +654,15 @@ pub(crate) async fn run_semantic_job(
                     {
                         return Err("Les coupes ou le média ont changé pendant l’analyse.".into());
                     }
-                    if !cached {
+                    let usable =
+                        cached || count == layout.scenes.len() || can_checkpoint(&library, &layout);
+                    if !cached && usable {
                         publish(&library, &layout, &embeddings)?;
                     }
-                }
+                    usable
+                };
                 Ok(Output::Indexed {
-                    count: embedded_scene_count(&embeddings),
+                    count: if usable { count } else { 0 },
                     cached,
                 })
             }
@@ -771,6 +795,19 @@ fn header(layout: &SemanticLayout) -> Header {
         signature: layout.signature.clone(),
         count: layout.scenes.len(),
     }
+}
+
+pub(crate) fn can_checkpoint(library: &Path, layout: &SemanticLayout) -> bool {
+    let existing = (|| {
+        let file = fs::File::open(cache_path(library, layout)).ok()?;
+        let mut line = String::new();
+        BufReader::new(file).take(1024).read_line(&mut line).ok()?;
+        if !line.ends_with('\n') {
+            return None;
+        }
+        serde_json::from_str::<Header>(&line).ok()
+    })();
+    existing.is_none_or(|header| header.count == 0 || header.signature == layout.signature)
 }
 
 type Embeddings = Vec<Vec<Vec<f32>>>;

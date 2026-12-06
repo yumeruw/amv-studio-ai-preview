@@ -313,6 +313,23 @@ button:focus-visible { outline: 1px solid #d7b5eb; outline-offset: 1px; }
 .welcome-loading { min-height: 16px; margin-top: 18px; color: #777180; font-size: 10px; }
 
 .home-screen { height: 100%; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.derush-standalone-host { flex: 1 1 0; }
+.derush-standalone-host, .derush-editor-host, .derush-workspace-mount {
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+}
+.derush-editor-host { grid-area: 1 / 1; }
+.home-analysis-status {
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: 20;
+}
+.home-analysis-status .analysis-global-status {
+  top: 58px;
+  width: min(380px, 48vw);
+}
 .home-back-button span { color: var(--app-accent-bright); font-size: 16px; }
 .home-brand-mark { font-size: 12px; }
 .home-main { width: min(1640px, calc(100% - clamp(40px, 9vw, 160px))); min-height: 0; flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; margin: 0 auto; padding: clamp(28px, 5vh, 58px) 0 36px; }

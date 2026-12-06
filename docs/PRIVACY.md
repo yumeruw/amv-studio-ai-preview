@@ -8,6 +8,8 @@ On Linux, WebKit reads authorized audio and video through opaque URLs on the app
 
 Optional installations contact upstream services such as GitHub, Hugging Face and Python or PyTorch package indexes. The services receive ordinary connection and download metadata. The application’s media and inference paths do not send projects or clips to those providers. WebView2 provisioning, system libraries and network shares have their own behavior. Building from source contacts package registries when dependencies are absent.
 
+Update checks contact the public GitHub release feed and can be disabled at startup in **Settings → Updates**. When you choose to download an update, the app contacts the release asset service. The requests contain no project document or footage.
+
 Check storage usage and remove optional modules in Settings where removal is offered. Before deleting any file referenced by a project, verify that it is not the only copy of a source or recovered audio file. Before sharing a project, crash log or screenshot, check filenames, absolute paths and any content displayed.
 
-Le montage et l’inférence s’exécutent sur l’ordinateur. Les projets et les copies de récupération peuvent contenir des chemins locaux. Les installations facultatives contactent les fournisseurs de modèles et de runtimes. Vérifiez le contenu des fichiers, journaux et captures avant de les transmettre.
+Le montage et les calculs des modèles s’exécutent sur l’ordinateur. Les projets et les copies de récupération peuvent contenir des chemins locaux. Les installations facultatives contactent les fournisseurs de modèles et de moteurs. La recherche de mises à jour contacte GitHub et peut être désactivée au démarrage. Vérifiez le contenu des fichiers, journaux et captures avant de les transmettre.

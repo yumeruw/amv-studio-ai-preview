@@ -1,4 +1,5 @@
 import { normalizeMediaPath } from './mediaImport.js';
+import { shotSourceKey } from './shotIndexProgress.js';
 import type { IndexedVideoSource, MediaReference } from './projectApi';
 
 export const agentSourceFolder = (source: string) => normalizeMediaPath(source).replace(/[^/\\]*$/, '');
@@ -12,6 +13,12 @@ export function indexedAgentSources(selection: readonly string[], media: MediaRe
   const folders = new Set(surface === 'montage' ? allowed.map(agentSourceFolder).filter(Boolean) : []);
   return library.filter(({ source, status }) => status === 'ready'
     && (files.has(normalizeMediaPath(source)) || folders.has(agentSourceFolder(source))));
+}
+
+export function catalogueSourcesRequiringConsent(paths: readonly string[], library: IndexedVideoSource[]): string[] {
+  const selected = new Set(paths.map(shotSourceKey));
+  return library.filter((entry) => !entry.authorized && !entry.retired && entry.status !== 'missing'
+    && selected.has(shotSourceKey(entry.source))).map(({ source }) => source);
 }
 
 /** Update the selected source list without duplicates, including whole-library groups. */

@@ -12,7 +12,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ai_torch_runtime as runtime,
     export_process::{drain_bounded, run},
+    pack_download,
+    semantic_model::Progress,
     semantic_model::Scratch as InstallScratch,
+    transnet_weights,
 };
 use sha2::{Digest, Sha256};
 
@@ -232,7 +235,7 @@ pub(crate) async fn visual_setup_status(
 }
 
 pub(crate) fn supported_hybrid() -> bool {
-    supported() && (cfg!(debug_assertions) || option_env!("AMV_PRIVATE_MODELS") == Some("1"))
+    supported()
 }
 
 pub(crate) fn weights(root: &Path) -> PathBuf {
@@ -286,7 +289,7 @@ pub(crate) fn import_weights(
     check: &impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
     if !supported_hybrid() {
-        return Err("Ce build ne prend pas en charge le pack privé TransNetV2.".into());
+        return Err("transnetUnavailable".into());
     }
     let _runtime = runtime::reserve()?;
     let destination = weights(root);
@@ -303,6 +306,9 @@ pub(crate) fn import_weights(
 }
 
 fn cached_transnet_weights() -> Option<PathBuf> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
     let mut roots = Vec::new();
     if let Ok(directory) = std::env::current_dir() {
         roots.push(directory);
@@ -317,14 +323,100 @@ fn cached_transnet_weights() -> Option<PathBuf> {
         .find(|path| checked_weights(path, io::sink(), &|| Ok(())).is_ok())
 }
 
-pub(crate) fn install_cached_weights(
+// Custom builds can supply the exact preconverted artifact. Public builds
+// default to the author's checkpoint and convert it locally.
+fn transnet_download_url() -> Option<&'static str> {
+    let url = option_env!("AMV_TRANSNETV2_WEIGHTS_URL")?;
+    let parsed = reqwest::Url::parse(url).ok()?;
+    (url.starts_with("https://")
+        && parsed.host_str().is_some()
+        && parsed.username().is_empty()
+        && parsed.password().is_none())
+    .then_some(url)
+}
+
+pub(crate) fn install_weights(
+    root: &Path,
+    check: &impl Fn() -> Result<(), String>,
+    report: &tauri::ipc::Channel<Progress>,
+) -> Result<(), String> {
+    if !supported_hybrid() {
+        return Err("transnetUnavailable".into());
+    }
+    check()?;
+    if checked_weights(&weights(root), io::sink(), check).is_ok() {
+        return Ok(());
+    }
+    check()?;
+    if let Some(source) = cached_transnet_weights() {
+        return import_weights(root, &source, check);
+    }
+    download_weights(root, transnet_download_url(), check, report)
+}
+
+fn download_weights(
+    root: &Path,
+    preconverted_url: Option<&str>,
+    check: &impl Fn() -> Result<(), String>,
+    report: &tauri::ipc::Channel<Progress>,
+) -> Result<(), String> {
+    let scratch = InstallScratch::new(root)?;
+    let download = scratch.0.join("download");
+    let (url, size, digest) = match preconverted_url {
+        Some(url) => (url, TRANSNET_BYTES, TRANSNET_SHA256),
+        None => (
+            transnet_weights::URL,
+            transnet_weights::BYTES,
+            transnet_weights::SHA256,
+        ),
+    };
+    let cache = root.join("pack-downloads");
+    pack_download::fetch(
+        &cache,
+        "curl",
+        url,
+        &download,
+        (size, digest),
+        Duration::from_secs(600),
+        check,
+        |stage, completed| {
+            let _ = report.send(Progress {
+                stage,
+                completed,
+                total: (stage == "download").then_some(size),
+                device: None,
+            });
+        },
+    )?;
+    if preconverted_url.is_some() {
+        import_weights(root, &download, check)?;
+    } else {
+        let output = scratch.0.join("transnetv2.safetensors");
+        transnet_weights::convert(&download, &output, check)?;
+        import_weights(root, &output, check)?;
+    }
+    pack_download::forget(&cache, digest);
+    Ok(())
+}
+
+pub(crate) fn uninstall_weights(
     root: &Path,
     check: &impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
-    let Some(source) = cached_transnet_weights() else {
-        return Err("Aucun pack TransNetV2 vérifié n’est présent dans le cache local et aucune source de téléchargement autorisée n’est configurée.".into());
-    };
-    import_weights(root, &source, check)
+    if !supported_hybrid() {
+        return Err("transnetUnavailable".into());
+    }
+    let _runtime = runtime::reserve()?;
+    check()?;
+    crate::analysis_worker::CUTS.retire();
+    match fs::remove_file(weights(root)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    pack_download::forget(&root.join("pack-downloads"), TRANSNET_SHA256);
+    pack_download::forget(&root.join("pack-downloads"), transnet_weights::SHA256);
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -335,6 +427,8 @@ pub(crate) struct CutsStatus {
     nvdec_error: Option<String>,
     hybrid_supported: bool,
     cached_weights_available: bool,
+    download_weights_available: bool,
+    weights_present: bool,
     weights_error: Option<String>,
     cpu_error: Option<String>,
     cuda_error: Option<String>,
@@ -367,7 +461,9 @@ pub(crate) fn status(root: &Path, check: &impl Fn() -> Result<(), String>) -> Cu
         ffmpeg_error,
         visual_error,
         hybrid_supported,
-        cached_weights_available: cached_transnet_weights().is_some(),
+        cached_weights_available: hybrid_supported && cached_transnet_weights().is_some(),
+        download_weights_available: hybrid_supported,
+        weights_present: hybrid_supported && fs::symlink_metadata(weights(root)).is_ok(),
         weights_error: hybrid_supported
             .then(|| checked_weights(&weights(root), io::sink(), check).err())
             .flatten(),
@@ -488,6 +584,60 @@ mod install_tests {
         let before = fs::metadata(&python).unwrap().modified().unwrap();
         install(&root, &|| Ok(())).expect("reuse installed runtime");
         assert_eq!(fs::metadata(python).unwrap().modified().unwrap(), before);
+    }
+
+    #[test]
+    #[ignore = "requires the verified local TransNetV2 Safetensors"]
+    fn transnet_download_cache_repairs_and_uninstalls_only_weights() {
+        let input = PathBuf::from(std::env::var_os("AMV_TEST_TRANSNET_WEIGHTS").unwrap());
+        let scratch = InstallScratch::new(&std::env::temp_dir()).unwrap();
+        let root = &scratch.0;
+        let check = || Ok(());
+        let report = tauri::ipc::Channel::new(|_| Ok(()));
+        let cache = root.join("pack-downloads");
+        fs::create_dir(&cache).unwrap();
+        let payload = cache.join(format!("{TRANSNET_SHA256}.download"));
+        fs::copy(&input, &payload).unwrap();
+        let index = root.join("existing.amvindex");
+        fs::write(&index, b"existing cuts").unwrap();
+        // A complete, pinned payload must work without contacting the source.
+        let url = "https://invalid.invalid/transnetv2.safetensors";
+        download_weights(root, Some(url), &check, &report).unwrap();
+        let installed = weights(root);
+        let modified = fs::metadata(&installed).unwrap().modified().unwrap();
+        install_weights(root, &check, &report).unwrap();
+        assert_eq!(
+            fs::metadata(&installed).unwrap().modified().unwrap(),
+            modified
+        );
+        fs::write(&installed, b"corrupt").unwrap();
+        fs::copy(&input, &payload).unwrap();
+        download_weights(root, Some(url), &check, &report).unwrap();
+        checked_weights(&installed, io::sink(), &check).unwrap();
+        uninstall_weights(root, &check).unwrap();
+        assert!(!installed.exists());
+        assert!(!payload.exists());
+        assert_eq!(fs::read(index).unwrap(), b"existing cuts");
+    }
+
+    #[test]
+    #[ignore = "requires network access and a copy of the official checkpoint shard"]
+    fn public_transnet_installs_identical_weights_from_partial_cache() {
+        let input = PathBuf::from(std::env::var_os("AMV_TEST_TRANSNET_SHARD").unwrap());
+        let scratch = InstallScratch::new(&std::env::temp_dir()).unwrap();
+        let root = &scratch.0;
+        let cache = root.join("pack-downloads");
+        fs::create_dir(&cache).unwrap();
+        let payload = cache.join(format!("{}.download", transnet_weights::SHA256));
+        let mut prefix = fs::File::open(input).unwrap().take(1024 * 1024);
+        io::copy(&mut prefix, &mut fs::File::create(&payload).unwrap()).unwrap();
+
+        let report = tauri::ipc::Channel::new(|_| Ok(()));
+        let check = || Ok(());
+        assert!(supported_hybrid());
+        download_weights(root, None, &check, &report).unwrap();
+        checked_weights(&weights(root), io::sink(), &check).unwrap();
+        assert!(!payload.exists());
     }
 
     #[test]

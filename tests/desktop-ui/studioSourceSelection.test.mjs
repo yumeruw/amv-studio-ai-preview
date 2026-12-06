@@ -1,7 +1,20 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { indexedAgentSources, toggleStudioSources } from '../../node_modules/.cache/amv-ui-tests/studioSourceSelection.js';
+import { catalogueSourcesRequiringConsent, indexedAgentSources, toggleStudioSources } from '../../node_modules/.cache/amv-ui-tests/studioSourceSelection.js';
+
+test('Studio requests consent for selected catalogue entries regardless of Windows path spelling', () => {
+  const pending = String.raw`\\?\C:\Library\selected.mp4`;
+  const library = [
+    { source: pending, status: 'ready', authorized: false },
+    { source: 'C:/Library/already.mp4', status: 'ready', authorized: true },
+    { source: 'C:/Library/unselected.mp4', status: 'ready', authorized: false },
+    { source: 'C:/Library/missing.mp4', status: 'missing', authorized: false },
+  ];
+  assert.deepEqual(catalogueSourcesRequiringConsent([
+    'C:/Library/selected.mp4', 'C:/Library/already.mp4', 'C:/Library/missing.mp4',
+  ], library), [pending]);
+});
 
 test('Studio searches selected files while Montage includes ready indexes in project folders', () => {
   const selected = 'C:/library/selected/entry.mp4';

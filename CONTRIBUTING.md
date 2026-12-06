@@ -1,6 +1,6 @@
 # Project feedback
 
-Once Issues are enabled, use the repository’s Issues tab for bugs and feature requests.
+Use the public repository’s Issues tab for bugs and feature requests. [Public issue tracker](https://github.com/yumeruw/amv-studio-ai-preview/issues)
 
 For a bug, include the application version or source revision, operating system, and the smallest sequence of actions that reproduces the problem. State what you expected and what happened. For media or rendering problems, add the codec and FFmpeg version if known. For an optional module, include the model, CPU or GPU mode and driver.
 

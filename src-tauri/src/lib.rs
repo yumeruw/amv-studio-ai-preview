@@ -31,6 +31,7 @@ mod semantic_search;
 mod shot_analysis;
 mod test_paths;
 mod timeline_export;
+mod transnet_weights;
 mod visual_analysis;
 mod wave_recovery;
 mod wd_tagger;
@@ -413,7 +414,16 @@ fn read_limited_file(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
             "Un fichier ordinaire est requis.",
         ));
     }
-    let file = fs::File::open(path)?;
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A FIFO can replace the regular file before the open. Inspect the
+        // opened handle below without waiting for a writer in that case.
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(io::Error::new(
@@ -580,7 +590,7 @@ fn validate_document(document: &ProjectDocument) -> Result<(), String> {
             document.schema_version
         ));
     }
-    let mut ids = std::collections::HashSet::new();
+    let mut media_by_id = HashMap::new();
     let mut paths = std::collections::HashSet::new();
     let mut track_ids = std::collections::HashSet::new();
     let mut clip_ids = std::collections::HashSet::new();
@@ -592,7 +602,10 @@ fn validate_document(document: &ProjectDocument) -> Result<(), String> {
             return Err("Media name cannot be empty".into());
         }
         Uuid::parse_str(&media.id).map_err(|_| "Invalid media identifier".to_string())?;
-        if !ids.insert(media.id.to_ascii_lowercase()) {
+        if media_by_id
+            .insert(media.id.to_ascii_lowercase(), media)
+            .is_some()
+        {
             return Err("Duplicate media identifier".into());
         }
         if !paths.insert(path_key(Path::new(&media.path))) {
@@ -625,14 +638,9 @@ fn validate_document(document: &ProjectDocument) -> Result<(), String> {
                     return Err("Timeline clip audio volume must be between -60 and 0 dB".into());
                 }
             }
-            if !ids.contains(&clip.media_id.to_ascii_lowercase()) {
-                return Err("Timeline clip references unknown media".into());
-            }
-            let media = document
-                .media
-                .iter()
-                .find(|media| media.id.eq_ignore_ascii_case(&clip.media_id))
-                .expect("media identifier was checked above");
+            let media = media_by_id
+                .get(&clip.media_id.to_ascii_lowercase())
+                .ok_or("Timeline clip references unknown media")?;
             let expected_track_kind = if media.media_type == MediaType::Audio {
                 MediaType::Audio
             } else {
@@ -3340,6 +3348,13 @@ fn parse_frame_rate(value: Option<&str>) -> Option<ExactFrameRate> {
 }
 
 impl FfprobeOutput {
+    fn uses_image_demuxer(&self) -> bool {
+        self.format
+            .as_ref()
+            .and_then(|format| format.format_name.as_deref())
+            == Some("image2")
+    }
+
     fn video_stream(&self) -> Option<&FfprobeStream> {
         self.streams.iter().find(|stream| {
             stream.codec_type.as_deref() == Some("video") && stream.disposition.attached_pic == 0
@@ -3434,7 +3449,9 @@ fn av_probe_command(path: &Path) -> Result<Command, String> {
         "-of",
         "json",
     ]);
-    command.args(export_process::LOCAL_MEDIA_INPUT).arg(path);
+    command.args(export_process::LOCAL_MEDIA_INPUT);
+    export_process::allow_image_demuxer(&mut command);
+    command.args(["-pattern_type", "none"]).arg(path);
     Ok(command)
 }
 
@@ -3558,22 +3575,24 @@ fn create_media_reference(path: String) -> Result<MediaReference, String> {
     let mut command = media_command("ffmpeg")?;
     command
         .args(["-hide_banner", "-loglevel", "error", "-xerror"])
-        .args(export_process::LOCAL_MEDIA_INPUT)
-        .arg("-i")
-        .arg(&file)
-        .args([
-            "-map",
-            &stream,
-            if media_type == MediaType::Audio {
-                "-frames:a"
-            } else {
-                "-frames:v"
-            },
-            "1",
-            "-f",
-            "null",
-            "-",
-        ]);
+        .args(export_process::LOCAL_MEDIA_INPUT);
+    if streams.uses_image_demuxer() {
+        export_process::allow_image_demuxer(&mut command);
+        export_process::literal_image_input(&mut command);
+    }
+    command.arg("-i").arg(&file).args([
+        "-map",
+        &stream,
+        if media_type == MediaType::Audio {
+            "-frames:a"
+        } else {
+            "-frames:v"
+        },
+        "1",
+        "-f",
+        "null",
+        "-",
+    ]);
     export_process::run(
         &mut command,
         "FFmpeg",
@@ -3765,7 +3784,7 @@ fn media_server(
 }
 
 fn media_is_authorized(app: &tauri::AppHandle, path: &Path, session: &str) -> bool {
-    media_server(app).is_ok_and(|server| server.authorized_url(path, session).is_some())
+    media_server(app).is_ok_and(|server| server.is_currently_authorized(path, session))
 }
 
 fn media_project_path(app: &tauri::AppHandle, session: &str) -> Result<Option<String>, String> {

@@ -33,7 +33,7 @@ import { studioMessages } from './studioMessages';
 import SemanticSearch from './SemanticSearch';
 import { defaultMusicEngine, readStudioMusicEngine } from './studioPreferences';
 import { readGlobalDerushState, readStudioProjectState, recordStudioHistory, stepStudioHistory, writeGlobalDerushState, writeStudioProjectState } from './studioProjectState';
-import { indexedAgentSources, toggleStudioSources } from './studioSourceSelection';
+import { catalogueSourcesRequiringConsent, indexedAgentSources, toggleStudioSources } from './studioSourceSelection';
 import { normalizeMediaPath } from './mediaImport';
 import { estimateBatchTime, estimateStageTime, needsContentAnalysis, needsVideoAnalysis, pathsRequiringShotIndex, shotEngine, shotEngineError, shotMethod, shotSensitivities, shotSourceKey, withoutShotSources, type ShotHardware, type ShotMethod } from './shotIndexProgress';
 import { batchProgress, dismissAnalysisNotice, getAnalysisNotice, getAnalysisTask, publishAnalysisNotice, setAnalysisTask, subscribeAnalysisNotice, subscribeAnalysisTask } from './analysisTaskStatus';
@@ -131,14 +131,15 @@ class StudioErrorBoundary extends Component<{ children: ReactNode; onExit: () =>
   }
 }
 
-export function AnalysisTaskIndicator({ onNavigate }: { onNavigate: (mode: AnalysisMode | null) => void }) {
+export function AnalysisTaskIndicator({ onNavigate }: { onNavigate?: (mode: AnalysisMode | null) => void }) {
   const ui = useInterfaceText();
   const task = useSyncExternalStore(subscribeAnalysisTask, getAnalysisTask, getAnalysisTask);
   const notice = useSyncExternalStore(subscribeAnalysisNotice, getAnalysisNotice, getAnalysisNotice);
   if (!task && !notice) return null;
   return <div className="analysis-global-status" aria-live="polite">
     {task && <div className="analysis-task-indicator" role="status">
-      {task.kind === 'proxy' ? <div className="analysis-task-label"><span className="analysis-task-dot" aria-hidden="true" />{task.label}</div>
+      {task.kind === 'proxy' || !onNavigate ? <div className="analysis-task-label"><span className="analysis-task-dot" aria-hidden="true" />
+        {task.label}{task.total ? ui('analysisVideoCount', { completed: task.completed ?? 0, total: task.total }) : ''}</div>
         : <button type="button" title={ui('openActiveAnalysis')}
           onClick={() => onNavigate(task.kind === 'montage' ? null : task.kind === 'shots' ? 'shots' : 'automatic')}>
           <span className="analysis-task-dot" aria-hidden="true" />{task.label}{task.total ? ui('analysisVideoCount', { completed: task.completed ?? 0, total: task.total }) : ''}
@@ -199,50 +200,37 @@ function useAnalysisJob(cancel: (id: string) => Promise<boolean>) {
   };
 }
 
-export default function AnalysisWorkspace({ mode, sessionId, projectPath, mediaDependencies, media, fps, direction, onDirection, onSave, onNavigate, onInsert, onApply, onOpenCutsSettings, settingsOpen,
-  project, agentOpen, montageAgentHost, agentSelectedClip, onAgentOpen, onAgentTimeline, onAgentLocate }: {
-  mode: AnalysisMode | null;
-  sessionId: string;
-  projectPath?: string;
-  mediaDependencies: MediaDependencyState;
-  media: MediaReference[];
-  fps: number;
-  direction?: StudioDirection;
-  onDirection: (next: StudioDirection | undefined) => void;
-  onSave: (sources: string[]) => Promise<boolean>;
-  onNavigate: (mode: AnalysisMode | null) => void;
-  onInsert: (source: string, scene: ShotRange) => Promise<void>;
-  onApply: (plan: MontagePlan, signal: AbortSignal, sources: string[]) => Promise<void>;
-  onOpenCutsSettings: () => void;
-  settingsOpen: boolean;
-  project: ProjectDocument;
-  agentOpen: boolean;
-  montageAgentHost: HTMLElement | null;
-  agentSelectedClip?: string;
-  onAgentOpen: (open: boolean) => void;
-  onAgentTimeline: (base: ProjectDocument, next: ProjectDocument) => boolean;
-  onAgentLocate: (clip: string, seconds: number) => void;
-}) {
+let catalogueVersion = 0;
+const catalogueListeners = new Set<() => void>();
+const getCatalogueVersion = () => catalogueVersion;
+const subscribeCatalogue = (listener: () => void) => {
+  catalogueListeners.add(listener);
+  return () => { catalogueListeners.delete(listener); };
+};
+function refreshCatalogue() {
+  catalogueVersion++;
+  for (const listener of catalogueListeners) listener();
+}
+
+function useIndexCatalogue(sessionId: string, global: boolean, enabled: boolean, settingsOpen: boolean) {
   const ui = useInterfaceText();
+  const version = useSyncExternalStore(subscribeCatalogue, getCatalogueVersion, getCatalogueVersion);
   const [shots, setShots] = useState<IndexedShot[]>([]);
   const [library, setLibrary] = useState<IndexedVideoSource[]>([]);
   const [libraryError, setLibraryError] = useState('');
   const [libraryLoaded, setLibraryLoaded] = useState(false);
-  const [libraryReload, setLibraryReload] = useState(0);
-  const [studioAgentHost, setStudioAgentHost] = useState<HTMLDivElement | null>(null);
-  const studioAgentVisible = mode === 'automatic' && agentOpen && !settingsOpen;
-  const globalLibrary = mode === 'shots';
-  const authorizedLibrary = useMemo(() => library.filter((entry) => entry.authorized), [library]);
-  const libraryRevision = useRef(0);
+  const revision = useRef(0);
+
   useEffect(() => {
+    if (!enabled || settingsOpen) return;
     let current = true;
     setLibraryLoaded(false);
     const refresh = async () => {
       try {
-        const revision = libraryRevision.current;
-        const sources = await listIndexedSources(sessionId, globalLibrary);
+        const previous = revision.current;
+        const sources = await listIndexedSources(sessionId, global);
         if (!current) return;
-        if (revision !== libraryRevision.current) {
+        if (previous !== revision.current) {
           void refresh();
         } else {
           setLibrary(sources);
@@ -258,63 +246,119 @@ export default function AnalysisWorkspace({ mode, sessionId, projectPath, mediaD
     };
     void refresh();
     return () => { current = false; };
-  }, [sessionId, globalLibrary, libraryReload, settingsOpen]);
-  const remember = (next: IndexedShot) => setShots((current) => [
-    ...current.filter((entry) => entry.source !== next.source), next,
-  ]);
+  }, [sessionId, global, version, enabled, settingsOpen, ui]);
+
   const onIndexed = (next: IndexedShot) => {
-    libraryRevision.current++;
-    remember(next);
+    revision.current++;
+    const key = shotSourceKey(next.source);
+    setShots((current) => [...current.filter((entry) => shotSourceKey(entry.source) !== key), next]);
     setLibrary((current) => {
-      return [...current.filter((entry) => entry.source !== next.source),
+      const previous = current.find((entry) => shotSourceKey(entry.source) === key);
+      return [...current.filter((entry) => entry !== previous),
         { source: next.source, threshold: next.threshold, engine: next.engine, count: next.scenes.length,
           semantic_count: next.semantic_count, wd_count: next.scenes.filter(({ content }) => content).length,
-          visual_ready: next.visual_ready, status: 'ready', authorized: true,
-          retired: current.find((entry) => shotSourceKey(entry.source) === shotSourceKey(next.source))?.retired ?? false }];
+          visual_ready: next.visual_ready, status: 'ready', authorized: true, retired: previous?.retired ?? false }];
     });
   };
-  const onSemanticCount = (path: string, count: number) => {
-    libraryRevision.current++;
+
+  const onContentCount = (path: string, count: number, tags = false) => {
+    revision.current++;
     const key = shotSourceKey(path);
     setLibrary((current) => current.map((entry) => shotSourceKey(entry.source) === key
-      ? { ...entry, semantic_count: count, authorized: true } : entry));
-    setShots((current) => current.map((entry) => shotSourceKey(entry.source) === key
+      ? { ...entry, [tags ? 'wd_count' : 'semantic_count']: count } : entry));
+    if (!tags) setShots((current) => current.map((entry) => shotSourceKey(entry.source) === key
       ? { ...entry, semantic_count: count } : entry));
   };
-  return <section className="analysis-workspace" hidden={!mode} role="region" aria-label={ui(mode === 'shots' ? 'shotWorkspace' : 'studioWorkspace')}
+
+  const onAuthorized = (sources: string[]) => {
+    const paths = new Set(sources.map(shotSourceKey));
+    revision.current++;
+    setLibrary((current) => current.map((entry) => !entry.authorized && paths.has(shotSourceKey(entry.source))
+      ? { ...entry, authorized: true } : entry));
+  };
+
+  const onRemoved = (sources: string[]) => {
+    const keys = new Set(sources.map(shotSourceKey));
+    revision.current++;
+    setLibrary((current) => current.filter((entry) => !keys.has(shotSourceKey(entry.source))));
+    setShots((current) => current.filter((entry) => !keys.has(shotSourceKey(entry.source))));
+  };
+  return { shots, library, libraryError, libraryLoaded, onIndexed, onContentCount, onAuthorized, onRemoved };
+}
+
+export function DerushWorkspace({ enabled, sessionId, projectSessionId, projectPath, media, mediaDependencies,
+  onInsert, onOpenCutsSettings }: {
+  enabled: boolean;
+  sessionId: string;
+  projectSessionId?: string;
+  projectPath?: string;
+  media: MediaReference[];
+  mediaDependencies: MediaDependencyState;
+  onInsert?: (source: string, scene: ShotRange) => Promise<void>;
+  onOpenCutsSettings: () => void;
+}) {
+  const ui = useInterfaceText();
+  const catalogue = useIndexCatalogue(sessionId, true, enabled, false);
+  return <section className="analysis-workspace" hidden={!enabled} role="region" aria-label={ui('shotWorkspace')}>
+    <div className="analysis-workspace-content analysis-workspace-content-shots">
+      <MediaDependencyControls status={mediaDependencies} onlyIfNeeded />
+      {catalogue.libraryError && <AnalysisError message={catalogue.libraryError} />}
+      <div><ShotWorkspace enabled={enabled} projectPath={projectPath} sessionId={sessionId} projectSessionId={projectSessionId}
+        media={media} libraryLoaded={catalogue.libraryLoaded} onInsert={onInsert} indexed={catalogue.shots}
+        library={catalogue.library} onAnalyzed={catalogue.onIndexed} onOpenCutsSettings={onOpenCutsSettings}
+        settingsOpen={false} mediaVersion={mediaDependencies.value?.version}
+        onLibraryRemoved={catalogue.onRemoved} onLibraryAuthorized={catalogue.onAuthorized}
+        onSemanticCount={catalogue.onContentCount} onRefreshLibrary={refreshCatalogue} /></div>
+    </div>
+  </section>;
+}
+
+export default function AnalysisWorkspace({ mode, sessionId, projectPath, mediaDependencies, media, fps, direction, onDirection, onSave, onNavigate, onApply, settingsOpen,
+  project, agentOpen, montageAgentHost, agentSelectedClip, onAgentOpen, onAgentTimeline, onAgentLocate }: {
+  mode: AnalysisMode | null;
+  sessionId: string;
+  projectPath?: string;
+  mediaDependencies: MediaDependencyState;
+  media: MediaReference[];
+  fps: number;
+  direction?: StudioDirection;
+  onDirection: (next: StudioDirection | undefined) => void;
+  onSave: (sources: string[]) => Promise<boolean>;
+  onNavigate: (mode: AnalysisMode | null) => void;
+  onApply: (plan: MontagePlan, signal: AbortSignal, sources: string[]) => Promise<void>;
+  settingsOpen: boolean;
+  project: ProjectDocument;
+  agentOpen: boolean;
+  montageAgentHost: HTMLElement | null;
+  agentSelectedClip?: string;
+  onAgentOpen: (open: boolean) => void;
+  onAgentTimeline: (base: ProjectDocument, next: ProjectDocument) => boolean;
+  onAgentLocate: (clip: string, seconds: number) => void;
+}) {
+  const ui = useInterfaceText();
+  const { shots, library, libraryLoaded, libraryError, onIndexed, onContentCount, onAuthorized } =
+    useIndexCatalogue(sessionId, mode === 'automatic', true, settingsOpen);
+  const activeLibrary = useMemo(() => library.filter((entry) =>
+    !entry.retired && (mode === 'automatic' || entry.authorized)), [library, mode]);
+  const [studioAgentHost, setStudioAgentHost] = useState<HTMLDivElement | null>(null);
+  const studioAgentVisible = mode === 'automatic' && agentOpen && !settingsOpen;
+  return <section className="analysis-workspace" hidden={!mode} role="region" aria-label={ui('studioWorkspace')}
     onKeyDown={(event) => {
       if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); onNavigate(null); }
     }}>
     <div className={studioAgentVisible ? 'amv-agent-layout amv-agent-layout-open' : 'amv-agent-layout'}>
-    <div className={`analysis-workspace-content${mode === 'shots' ? ' analysis-workspace-content-shots'
-      : mode === 'automatic' ? ' analysis-workspace-content-studio' : ''}`}>
+    <div className="analysis-workspace-content analysis-workspace-content-studio">
       <MediaDependencyControls status={mediaDependencies} onlyIfNeeded />
       {libraryError && <AnalysisError message={libraryError} />}
-      <div hidden={mode !== 'shots'}><ShotWorkspace enabled={mode === 'shots'} projectPath={projectPath} sessionId={sessionId} media={media} libraryLoaded={libraryLoaded}
-          onInsert={onInsert} indexed={shots} library={library} onAnalyzed={onIndexed} onOpenCutsSettings={onOpenCutsSettings} settingsOpen={settingsOpen}
-          mediaVersion={mediaDependencies.value?.version}
-          onLibraryRemoved={(paths) => {
-            const keys = new Set(paths.map(shotSourceKey));
-            libraryRevision.current++;
-            setLibrary((current) => current.filter((entry) => !keys.has(shotSourceKey(entry.source))));
-            setShots((current) => current.filter((entry) => !keys.has(shotSourceKey(entry.source))));
-          }}
-          onLibraryAuthorized={(sources) => {
-            const paths = new Set(sources);
-            libraryRevision.current++;
-            setLibrary((current) => current.map((entry) => !entry.authorized && paths.has(entry.source)
-              ? { ...entry, authorized: true } : entry));
-          }}
-          onSemanticCount={onSemanticCount} onRefreshLibrary={() => setLibraryReload((value) => value + 1)} />
-      </div>
       <div className="studio-host" hidden={mode !== 'automatic'}><StudioErrorBoundary ui={ui} onExit={() => onNavigate(null)}>
         <AutomaticWorkspace enabled={mode === 'automatic'} shots={shots} fps={fps} media={media} sessionId={sessionId}
-          projectPath={projectPath} library={authorizedLibrary} settingsOpen={settingsOpen} onApply={onApply} onAnalyzed={onIndexed}
+          projectPath={projectPath} library={activeLibrary} libraryLoaded={libraryLoaded}
+          settingsOpen={settingsOpen} onApply={onApply} onAnalyzed={onIndexed}
           projectDirection={direction} onDirection={onDirection} onSave={onSave} project={project}
-          agentOpen={agentOpen && mode !== 'shots'} agentSelectedClip={agentSelectedClip} onAgentOpen={onAgentOpen}
+          agentOpen={agentOpen} agentSelectedClip={agentSelectedClip} onAgentOpen={onAgentOpen}
           onAgentTimeline={onAgentTimeline} onAgentLocate={onAgentLocate}
           agentHost={mode === 'automatic' ? studioAgentHost : montageAgentHost}
-          onSemanticCount={onSemanticCount} />
+          onSemanticCount={onContentCount} onLibraryAuthorized={onAuthorized} />
       </StudioErrorBoundary>
       </div>
     </div>
@@ -323,8 +367,8 @@ export default function AnalysisWorkspace({ mode, sessionId, projectPath, mediaD
   </section>;
 }
 
-function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, onInsert, onAnalyzed, indexed, library, onLibraryRemoved, onLibraryAuthorized, onSemanticCount, onRefreshLibrary, onOpenCutsSettings, settingsOpen, mediaVersion }: {
-  enabled: boolean; projectPath?: string; sessionId: string; media: MediaReference[]; libraryLoaded: boolean; onInsert: (source: string, scene: ShotRange) => Promise<void>;
+function ShotWorkspace({ enabled, projectPath, sessionId, projectSessionId, media, libraryLoaded, onInsert, onAnalyzed, indexed, library, onLibraryRemoved, onLibraryAuthorized, onSemanticCount, onRefreshLibrary, onOpenCutsSettings, settingsOpen, mediaVersion }: {
+  enabled: boolean; projectPath?: string; sessionId: string; projectSessionId?: string; media: MediaReference[]; libraryLoaded: boolean; onInsert?: (source: string, scene: ShotRange) => Promise<void>;
   mediaVersion?: string | null;
   onAnalyzed: (result: IndexedShot) => void;
   onRefreshLibrary: () => void;
@@ -332,7 +376,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
   library: IndexedVideoSource[];
   onLibraryRemoved: (sources: string[]) => void;
   onLibraryAuthorized: (sources: string[]) => void;
-  onSemanticCount: (source: string, count: number) => void;
+  onSemanticCount: (source: string, count: number, tags?: boolean) => void;
   onOpenCutsSettings: () => void;
   settingsOpen: boolean;
 }) {
@@ -367,6 +411,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
   const [tools, setTools] = useState<VisualToolsStatus>();
   const [toolsError, setToolsError] = useState('');
   const [customProfile, setCustomProfile] = useState(false);
+  const [cutSettingsChanged, setCutSettingsChanged] = useState(false);
   const [detectCuts, setDetectCuts] = useState(true);
   const [enrichVisual, setEnrichVisual] = useState(true);
   const [indexContent, setIndexContent] = useState(false);
@@ -409,7 +454,8 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
     && VIDEO_EXTENSIONS.includes(item.path.split('.').pop()?.toLowerCase() ?? ''));
   const result = indexed.find((entry) => entry.source === source);
   const selectedPaths = librarySelection.length ? librarySelection : paths;
-  const pathsToIndex = useMemo(() => pathsRequiringShotIndex(selectedPaths, library, threshold, engine), [selectedPaths, library, threshold, engine]);
+  const pathsToIndex = useMemo(() => pathsRequiringShotIndex(selectedPaths, library, threshold, engine, cutSettingsChanged),
+    [selectedPaths, library, threshold, engine, cutSettingsChanged]);
   const libraryByKey = useMemo(() => new Map(library.map((entry) => [shotSourceKey(entry.source), entry])), [library]);
   const relinkTarget = libraryMenu?.paths.length === 1 ? libraryMenu.paths[0] : undefined;
   const cutTargets = useMemo(() => new Set(pathsToIndex), [pathsToIndex]);
@@ -443,11 +489,15 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
   }, [libraryMenu]);
 
   const authorizeLibrarySelection = async (targets: string[]) => {
-    const registered = [...new Set(targets.map((path) => libraryByKey.get(shotSourceKey(path)))
-      .filter((entry): entry is IndexedVideoSource => !!entry && entry.status !== 'missing')
-      .map((entry) => entry.source))];
+    const projectPaths = new Set(projectVideos.map(({ path }) => shotSourceKey(path)));
+    const registered = [...new Set(targets.flatMap((path) => {
+      const key = shotSourceKey(path);
+      const entry = libraryByKey.get(key);
+      if (entry && entry.status !== 'missing') return [entry.source];
+      return projectPaths.has(key) ? [path] : [];
+    }))];
     if (!registered.length) return true;
-    const approved = await authorizeDerushSources(sessionId, registered, locale);
+    const approved = await authorizeDerushSources(sessionId, registered, locale, projectSessionId);
     if (approved && registered.some((path) => !libraryByKey.get(shotSourceKey(path))?.authorized)) {
       restoreRequested.current = true;
       onLibraryAuthorized(registered);
@@ -757,7 +807,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
             const output = await indexVideoContent(ui, authorized, sessionId, task, report, variant,
               needsBoth.has(path) ? frameBatch : undefined);
             if (task.cancelled) break;
-            if (!tags) onSemanticCount(authorized, output.count);
+            onSemanticCount(authorized, output.count, tags);
             if (output.count < count) {
               const message = ui(tags ? 'wdIncomplete' : 'usableSemanticShots',
                 { value1: nameOf(path), value2: output.count, value3: count });
@@ -802,7 +852,8 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
       setNotice(task.cancelled ? ui('operationInterrupted') : libraryOnly ? ''
         : failures.length ? ui('analysisFinishedWithErrors') : ui('analysisFinished'));
       if (!libraryOnly && sources.length) {
-        if (task.cancelled || wdTargets.length) onRefreshLibrary();
+        onRefreshLibrary();
+        if (combined && detectCuts && !task.cancelled && !failures.length) setCutSettingsChanged(false);
         if (task.cancelled) {
           publishAnalysisNotice({ state: 'cancelled', message: ui('analysisCancelledSummary', { value1: completed, value2: sources.length }) }, 4500);
         }
@@ -834,7 +885,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
   }, [enabled, library]);
 
   const insert = async () => {
-    if (!scene || !result) return;
+    if (!scene || !result || !onInsert) return;
     setInserting(true);
     setNotice('');
     try {
@@ -977,6 +1028,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
       <div className="analysis-controls">
         <label>{ui('detector')}{' '}<HelpTip text={ui('shotDetectorHelp')}/><select value={method} disabled={job.busy} onChange={(event) => {
           const next = event.currentTarget.value as ShotMethod;
+          setCutSettingsChanged(next !== method || cutSettingsChanged);
           setThreshold(shotSensitivities[next][activePreset < 0 ? 1 : activePreset] ?? shotSensitivities[next][1]);
           setCustomProfile(false);
           setMethod(next);
@@ -986,7 +1038,11 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
           {(tools?.hybrid_supported || method === 'hybrid') && <option value="hybrid">{ui('hybridTransnet')}{tools?.weights_error ? ui('weightsRequired') : ''}</option>}
         </select></label>
         <label>{ui('hardware')}{' '}<HelpTip text={ui('cudaNvdecHelp')}/><select value={method === 'ffmpeg' ? 'cpu' : hardware} disabled={job.busy || method === 'ffmpeg'}
-          onChange={(event) => setHardware(event.currentTarget.value as ShotHardware)}>
+          onChange={(event) => {
+            const next = event.currentTarget.value as ShotHardware;
+            setCutSettingsChanged(next !== hardware || cutSettingsChanged);
+            setHardware(next);
+          }}>
           <option value="auto">{ui('automatic')}</option>
           <option value="cpu">CPU</option>
           <option value="nvidia" disabled={!tools || Boolean(tools.nvdec_error) || (method === 'hybrid' && Boolean(tools.cuda_error))}>
@@ -996,7 +1052,10 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
         <label>{ui('profile')}{' '}<HelpTip text={ui('profileHelp')}/><select value={activePreset} disabled={job.busy} onChange={(event) => {
           const value = thresholds[Number(event.currentTarget.value)];
           setCustomProfile(value === undefined);
-          if (value !== undefined) setThreshold(value);
+          if (value !== undefined) {
+            setCutSettingsChanged(value !== threshold || cutSettingsChanged);
+            setThreshold(value);
+          }
         }}>
           <option value={0}>{ui('fastProfile')}</option><option value={1}>{ui('balancedProfile')}</option>
           <option value={2}>{ui('preciseProfile')}</option><option value={3}>Maximum</option><option value={-1}>{ui('customProfile')}</option>
@@ -1005,7 +1064,11 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
       </div>
       {method !== 'ffmpeg' && !engineError && <p>{ui('selectedHardware')}{' '}{engine.endsWith('_nvdec') ? 'NVIDIA' : 'CPU'}{ui('nvdecChromaHelp')}</p>}
       <label>{ui('cutThreshold')}{' '}<HelpTip text={ui('cutThresholdHelp')}/><input type="number" min={1} max={100} value={threshold} disabled={job.busy}
-        onChange={(event) => { setCustomProfile(true); setThreshold(event.currentTarget.valueAsNumber || 0); }} /></label>
+        onChange={(event) => {
+          setCustomProfile(true);
+          setCutSettingsChanged(true);
+          setThreshold(event.currentTarget.valueAsNumber || 0);
+        }} /></label>
       <p>{ui('lowThresholdHelp')}</p>
     </details>
     {!!filesPreview.length && <details>
@@ -1045,7 +1108,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
       <span>{ui('pageCounter', { page: page + 1, total: pageCount })}</span>
       <button onClick={() => go(page + 1)} disabled={page + 1 >= pageCount}>{ui('nextPage')}</button>
     </div>}
-    {scene && <div className="derush-player">
+    {enabled && scene && <div className="derush-player">
       <SourceExcerpt key={source} source={source} sessionId={sessionId} start={scene.start_us / 1e6} end={scene.end_us / 1e6}
         error={ui('originalFormatUnsupported')} />
       <div className="analysis-controls">
@@ -1057,7 +1120,7 @@ function ShotWorkspace({ enabled, projectPath, sessionId, media, libraryLoaded, 
           {scene.visual.palette.map(([color, share], index) => <span key={index} title={`${color} · ${percent(share)}`} style={{ backgroundColor: color }} />)}
         </span>}
         <button disabled={selected === result!.scenes.length - 1} onClick={() => selectScene(selected! + 1)}>{ui('nextShot')}</button>
-        <button disabled={inserting} onClick={() => void insert()}>{ui('addShotToMontage')}</button>
+        {onInsert && <button disabled={inserting} onClick={() => void insert()}>{ui('addShotToMontage')}</button>}
       </div>
       <input type="range" aria-label={ui('shotInVideo')} min={1} max={result!.scenes.length}
         value={selected! + 1} onChange={(event) => selectScene(event.currentTarget.valueAsNumber - 1)} />
@@ -1105,14 +1168,16 @@ function useAgentConversation() {
     agentChat, agentUsage, setAgentUsage, agentCompacted, setAgentCompacted, agentVisibleFrom, setAgentVisibleFrom };
 }
 
-function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath, projectDirection, onDirection, onSave, onApply, onAnalyzed, onSemanticCount, library, settingsOpen,
+function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath, projectDirection, onDirection, onSave, onApply, onAnalyzed, onSemanticCount, onLibraryAuthorized, library, libraryLoaded, settingsOpen,
   project, agentOpen, agentHost, agentSelectedClip, onAgentOpen, onAgentTimeline, onAgentLocate }: {
   enabled: boolean;
   shots: IndexedShot[]; fps: number; media: MediaReference[];
   sessionId: string; projectPath?: string;
   onApply: (plan: MontagePlan, signal: AbortSignal, sources: string[]) => Promise<void>;
   onAnalyzed: (result: IndexedShot) => void;
-  onSemanticCount: (path: string, count: number) => void;
+  onSemanticCount: (path: string, count: number, tags?: boolean) => void;
+  onLibraryAuthorized: (sources: string[]) => void;
+  libraryLoaded: boolean;
   library: IndexedVideoSource[];
   settingsOpen: boolean;
   projectDirection?: StudioDirection;
@@ -1406,6 +1471,20 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
         if (source.visual_warning) warnings.add(source.visual_warning);
       }
       const candidates = reusable || action === 'agent' || wide || action === 'rate' ? [] : action === 'completeContent' ? contentTargets : paths;
+      const needsAgentSources = action === 'agent' && request
+        && (request.resume || confirmsLatestAgentDraft(request.brief, agentTurns) || agentIntent(request.brief, surface) !== 'conversation');
+      const requestedSources = action === 'agent' ? needsAgentSources ? agentPaths : []
+        : wide ? agentPaths : action === 'rate' ? selectedCut ? [selectedCut.source] : []
+        : [...candidates, ...(['generate', 'variant', 'regenerate'].includes(action) ? plan?.cuts.map(({ source }) => source) ?? [] : [])];
+      const consent = catalogueSourcesRequiringConsent(requestedSources, library);
+      if (consent.length) {
+        if (!await authorizeDerushSources(sessionId, consent, locale)) {
+          controller.abort();
+          signal.throwIfAborted();
+        }
+        signal.throwIfAborted();
+        onLibraryAuthorized(consent);
+      }
       const readSelectedSources = async (candidates: string[], tolerateFailure = false, cachedOnly = false) => {
         for (const [index, path] of candidates.entries()) {
           signal.throwIfAborted();
@@ -2002,7 +2081,8 @@ function AutomaticWorkspace({ enabled, shots, fps, media, sessionId, projectPath
               </label>)}
             </section>;
           })}
-          {matchingGroups.length === 0 && <p>{t(sourceFilter.trim() ? 'noneMatch' : 'noSources')}</p>}
+          {matchingGroups.length === 0 && <p role="status">{t(!libraryLoaded ? 'libraryChecking'
+            : sourceFilter.trim() ? 'noneMatch' : 'noSources')}</p>}
         </div>
         <div className="analysis-controls">
         <button onClick={() => void choose('video')}>{studioText('pickFiles')}</button>

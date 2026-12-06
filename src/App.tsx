@@ -1,24 +1,28 @@
 import './App.css';
 import InitialSetup from './InitialSetup';
 import { readSetup } from './setupPreferences';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
-import { open as openDialog } from '@tauri-apps/plugin-dialog';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import type { CSSProperties, FormEvent } from 'react';
+import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
 import SettingsScreen from './SettingsScreen';
 import { AppUpdateNotice } from './AppUpdateSettings';
 import { initializeAppUpdates } from './appUpdates';
 import { MediaDependencyControls, useMediaDependencies } from './DependencySetup';
 import OperationErrorContent from './OperationErrorContent';
-import { useLocale } from './LocaleProvider';
+import { useInterfaceText, useLocale } from './LocaleProvider';
 import { createLocalizer } from './localization';
 import { agentStatus, preloadAgent, readAgentResources } from './localAgentApi';
-import { FREE_SESSION_NAME, homeMessages } from './homeMessages';
+import { homeMessages } from './homeMessages';
 import { queueTimelineThumbnailTask } from './timelineThumbnailQueue';
 import welcomeArtwork from './assets/branding/Sakura-home-4k.webp';
 import amvMascotLogo from './assets/branding/amv-studio-mascot-ui.png';
 import { removeProjectPathPreferences } from './studioProjectState';
+import ProjectCreation, { createProjectInFolder, projectNameError } from './ProjectCreation';
+import type { ShotRange } from './AnalysisWorkspace';
 import {
   closeProjectSession,
+  createProjectFromDocumentAtPath,
   createDraftSession,
   discardProjectRecovery,
   errorMessage,
@@ -40,6 +44,9 @@ import type {
 } from './projectApi';
 
 const EditorScreen = lazy(() => import('./EditorScreen'));
+const DerushWorkspace = lazy(() => import('./AnalysisWorkspace').then(({ DerushWorkspace }) => ({ default: DerushWorkspace })));
+const AnalysisTaskIndicator = lazy(() => import('./AnalysisWorkspace').then(({ AnalysisTaskIndicator }) => ({ default: AnalysisTaskIndicator })));
+const NO_MEDIA: ProjectDocument['media'] = [];
 
 interface RecentProjectCardProps {
   project: ProjectSummary;
@@ -204,11 +211,11 @@ function RecentProjectCard({
   );
 }
 
-const createFreeSessionDocument = (): ProjectDocument => {
+const createDerushSessionDocument = (): ProjectDocument => {
   const now = Date.now();
   return {
     id: crypto.randomUUID(),
-    name: FREE_SESSION_NAME,
+    name: 'Dérushage',
     resolution: '1080p',
     fps: 30,
     created_at: now,
@@ -221,14 +228,31 @@ const createFreeSessionDocument = (): ProjectDocument => {
 
 function App() {
   const { t, count } = useHomeMessages();
+  const ui = useInterfaceText();
   const { locale } = useLocale();
-  const [view, setView] = useState<'setup' | 'welcome' | 'projects' | 'editor' | 'settings'>(() =>
+  const [view, setView] = useState<'setup' | 'welcome' | 'projects' | 'editor' | 'settings' | 'derush'>(() =>
     readSetup(() => localStorage)?.configured ? 'welcome' : 'setup');
-  const [settingsReturnView, setSettingsReturnView] = useState<'welcome' | 'projects'>('welcome');
-  const [updatesFirst, setUpdatesFirst] = useState(false);
-  const [startWithProjectDialog, setStartWithProjectDialog] = useState(false);
+  const [settingsReturnView, setSettingsReturnView] = useState<'welcome' | 'projects' | 'derush'>('welcome');
+  const [initialSettingsSection, setInitialSettingsSection] = useState<'updates' | 'cuts'>();
+  const [newProjectName, setNewProjectName] = useState<string | null>(null);
+  const [creationError, setCreationError] = useState<string | null>(null);
   const [currentProject, setCurrentProject] = useState<ProjectDocument | null>(null);
   const [activeSession, setActiveSession] = useState<ProjectSessionInfo | null>(null);
+  const [derushSession, setDerushSession] = useState<string>();
+  const [derushError, setDerushError] = useState<string>();
+  const derushStarting = useRef(false);
+  const [editorDerushHost, setEditorDerushHost] = useState<HTMLDivElement | null>(null);
+  const [standaloneDerushHost, setStandaloneDerushHost] = useState<HTMLDivElement | null>(null);
+  const [derushMount] = useState(() => {
+    const element = document.createElement('div');
+    element.className = 'derush-workspace-mount';
+    return element;
+  });
+  const derushParking = useRef<HTMLDivElement>(null);
+  const derushInsert = useRef<((source: string, scene: ShotRange) => Promise<void>) | null>(null);
+  const editorCutsSettings = useRef<(() => void) | null>(null);
+  const derushFromEditor = view === 'editor' && editorDerushHost !== null;
+  const derushVisible = view === 'derush' || derushFromEditor;
   const [recentProjects, setRecentProjects] = useState<ProjectSummary[]>([]);
   const [recoveries, setRecoveries] = useState<ProjectRecoverySummary[]>([]);
   const [recoveryWarnings, setRecoveryWarnings] = useState<string[]>([]);
@@ -251,10 +275,30 @@ function App() {
   const mediaDependencies = useMediaDependencies(!setupRequired);
 
   useEffect(initializeAppUpdates, []);
+  useLayoutEffect(() => {
+    const destination = (view === 'derush' ? standaloneDerushHost : derushFromEditor ? editorDerushHost : null)
+      ?? derushParking.current;
+    if (destination && derushMount.parentElement !== destination) destination.append(derushMount);
+  }, [derushMount, view, derushFromEditor, editorDerushHost, standaloneDerushHost]);
+
+  const prepareDerush = useCallback(async () => {
+    if (derushSession || derushStarting.current) return;
+    derushStarting.current = true;
+    setDerushError(undefined);
+    try {
+      const session = await createDraftSession(createDerushSessionDocument());
+      setDerushSession(session.session_id);
+    } catch (cause) {
+      setDerushError(errorMessage(cause, t('openDerushFailed')));
+    } finally {
+      derushStarting.current = false;
+    }
+  }, [derushSession, t]);
+  useEffect(() => { if (derushVisible) void prepareDerush(); }, [derushVisible, prepareDerush]);
 
   const openUpdateSettings = (returnView: 'welcome' | 'projects') => {
     setSettingsReturnView(returnView);
-    setUpdatesFirst(true);
+    setInitialSettingsSection('updates');
     setView('settings');
   };
 
@@ -300,25 +344,41 @@ function App() {
   }, [setupRequired, refreshProjects, refreshRecoveries]);
 
   const handleRestoreRecovery = async (recoveryId: string) => {
-    if (restoringRecoveryId) return;
+    if (openingProjectRef.current) return;
+    openingProjectRef.current = true;
     setRestoringRecoveryId(recoveryId);
     setRecoveryError(null);
+    let restoredSessionId: string | undefined;
     try {
       const restored = await restoreProjectRecovery(recoveryId, locale);
-      const nextSession = restored.session_id
-        ? { session_id: restored.session_id, path: restored.path ?? '' }
-        : await createDraftSession(restored.document);
-      activeSessionRef.current = nextSession;
-      setActiveSession(nextSession);
-      setActiveRecoveryId(restored.recovery_id);
-      setRecoveredSourceChanged(restored.source_changed);
-      setCurrentProject(restored.document);
+      restoredSessionId = restored.session_id ?? undefined;
+      if (restored.path && restoredSessionId) {
+        await activateSession({ session_id: restoredSessionId, path: restored.path, document: restored.document });
+        setActiveRecoveryId(restored.recovery_id);
+        setRecoveredSourceChanged(restored.source_changed);
+      } else {
+        const selected = await saveDialog({
+          title: t('saveRecoveredProject'),
+          defaultPath: `${restored.document.name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')}.amvproj`,
+          filters: [{ name: t('projectFileType'), extensions: ['amvproj'] }],
+        });
+        if (!selected) return;
+        const path = /\.amvproj$/i.test(selected) ? selected : `${selected}.amvproj`;
+        await activateSession(await createProjectFromDocumentAtPath(
+          path, restored.document, restored.recovery_id, restoredSessionId,
+        ));
+        void refreshProjects();
+        void refreshRecoveries();
+      }
       setShowRecoveryDialog(false);
-      setView('editor');
     } catch (cause) {
       setRecoveryError(errorMessage(cause, t('recoveryRestoreError')));
       await refreshRecoveries();
     } finally {
+      if (restoredSessionId && activeSessionRef.current?.session_id !== restoredSessionId) {
+        await closeProjectSession(restoredSessionId).catch(() => undefined);
+      }
+      openingProjectRef.current = false;
       setRestoringRecoveryId(null);
     }
   };
@@ -362,6 +422,8 @@ function App() {
       activeSessionRef.current = nextSession;
       setActiveSession(nextSession);
       setCurrentProject(response.document);
+      setActiveRecoveryId(null);
+      setRecoveredSourceChanged(false);
       setView('editor');
     } finally {
       switchingSessionRef.current = false;
@@ -464,30 +526,39 @@ function App() {
       setActiveRecoveryId(null);
       setRecoveredSourceChanged(false);
       setView('welcome');
-      setStartWithProjectDialog(false);
       void refreshProjects();
     } finally {
       closingEditorRef.current = false;
     }
   };
 
-  const enterManualEditor = async (createProject = false) => {
-    if (openingProjectRef.current || switchingSessionRef.current || activeSessionRef.current) return;
+  const handleCreateProject = async (event: FormEvent) => {
+    event.preventDefault();
+    if (openingProjectRef.current || newProjectName === null) return;
+    const name = newProjectName.trim();
+    const problem = projectNameError(name);
+    if (problem) {
+      setCreationError(ui(problem));
+      return;
+    }
     openingProjectRef.current = true;
-    setOpeningProjectId('draft');
-    setOpenError(null);
+    setOpeningProjectId('create');
+    setCreationError(null);
     try {
-      const draft = await createDraftSession(createFreeSessionDocument());
-      setStartWithProjectDialog(createProject);
-      await activateSession(draft);
+      const created = await createProjectInFolder(name, ui);
+      if (!created) return;
+      await activateSession(created);
+      setNewProjectName(null);
+      void refreshProjects();
     } catch (cause) {
-      setOpenError(errorMessage(cause, t('openError')));
+      setCreationError(errorMessage(cause, ui('projectFileFailed')));
     } finally {
       openingProjectRef.current = false;
       setOpeningProjectId(null);
     }
   };
 
+  const renderView = () => {
   if (view === 'setup') return <InitialSetup onFinish={() => setView('welcome')} />;
 
   if (view === 'editor') {
@@ -508,7 +579,6 @@ function App() {
         project={currentProject}
         session={activeSession}
         mediaDependencies={mediaDependencies}
-        startWithProjectDialog={startWithProjectDialog}
         onProjectChanged={setCurrentProject}
         onProjectOpened={activateSession}
         onSaved={refreshProjects}
@@ -520,13 +590,29 @@ function App() {
           void refreshRecoveries();
         }}
         onBack={closeEditor}
+        onDerushHost={setEditorDerushHost}
+        derushInsert={derushInsert}
+        derushCutsSettings={editorCutsSettings}
       />
     </Suspense>;
   }
 
   if (view === 'settings') {
-    return <SettingsScreen initialSection={updatesFirst ? 'updates' : undefined}
+    return <SettingsScreen initialSection={initialSettingsSection}
       mediaDependencies={mediaDependencies} onBack={() => setView(settingsReturnView)} />;
+  }
+
+  if (view === 'derush') {
+    return <div className="app home-screen derush-standalone">
+      <header className="home-topbar">
+        <button type="button" className="home-back-button" onClick={() => setView('welcome')}>
+          <span aria-hidden="true">←</span> {t('home')}
+        </button>
+        <strong>{t('openDerush')}</strong>
+        <Suspense fallback={null}><AnalysisTaskIndicator /></Suspense>
+      </header>
+      <div className="derush-standalone-host" ref={setStandaloneDerushHost} />
+    </div>;
   }
 
   if (view === 'welcome') {
@@ -550,7 +636,7 @@ function App() {
             <button
               type="button"
               className="welcome-launch"
-              onClick={() => enterManualEditor()}
+              onClick={() => setView('projects')}
               disabled={openingProjectId !== null}
             >
               {t('startEditing')} <span aria-hidden="true">→</span>
@@ -583,6 +669,7 @@ function App() {
           {openError && <div className="welcome-error" role="alert"><OperationErrorContent error={openError} fallback={t('openError')} /></div>}
           {listError && <div className="welcome-error" role="alert"><OperationErrorContent error={listError} fallback={t('loadError')} /></div>}
           <nav className="welcome-secondary" aria-label={t('actions')}>
+            <button type="button" onClick={() => setView('derush')}>{t('openDerush')}</button>
             {recoveries.length > 0 && (
               <button type="button" onClick={() => setShowRecoveryDialog(true)}>
                 <span aria-hidden="true">↻</span> {count('recoveryOne', 'recoveryOther', recoveries.length)}
@@ -592,7 +679,7 @@ function App() {
               type="button"
               onClick={() => {
                 setSettingsReturnView('welcome');
-                setUpdatesFirst(false);
+                setInitialSettingsSection(undefined);
                 setView('settings');
               }}
             >
@@ -629,6 +716,7 @@ function App() {
           <span>AMV STUDIO AI</span>
         </div>
         <span className="home-topbar-label">MADE BY YUMERUW</span>
+        {derushSession && <Suspense fallback={null}><AnalysisTaskIndicator onNavigate={() => setView('derush')} /></Suspense>}
       </header>
 
       <main className="home-main">
@@ -644,7 +732,7 @@ function App() {
             <button
               type="button"
               className="home-create-button"
-              onClick={() => enterManualEditor(true)}
+              onClick={() => { setCreationError(null); setNewProjectName(''); }}
               disabled={openingProjectId !== null}
             >
               <span aria-hidden="true">＋</span> {t('create')}
@@ -704,8 +792,41 @@ function App() {
         onIgnore={(item) => void handleIgnoreRecovery(item)}
         onLater={() => setShowRecoveryDialog(false)}
       />}
+      {newProjectName !== null && <ProjectCreation name={newProjectName} busy={openingProjectId === 'create'}
+        error={creationError} onName={setNewProjectName} onSubmit={handleCreateProject} onClose={() => setNewProjectName(null)} />}
     </div>
   );
+  };
+  return <>
+    {renderView()}
+    {view === 'welcome' && derushSession && <div className="home-analysis-status">
+      <Suspense fallback={null}><AnalysisTaskIndicator onNavigate={() => setView('derush')} /></Suspense>
+    </div>}
+    <div hidden ref={derushParking} />
+    {(derushSession || derushVisible) && createPortal(
+      <Suspense fallback={derushVisible ? <p role="status">{t('openDerushLoading')}</p> : null}>
+        {derushSession ? <DerushWorkspace enabled={derushVisible}
+          sessionId={derushSession} mediaDependencies={mediaDependencies}
+          projectSessionId={derushFromEditor ? activeSession?.session_id : undefined}
+          projectPath={derushFromEditor ? activeSession?.path : undefined}
+          media={derushFromEditor ? currentProject?.media ?? NO_MEDIA : NO_MEDIA}
+          onInsert={derushFromEditor ? async (source, scene) => {
+            if (!derushInsert.current) throw new Error(ui('destinationChanged'));
+            await derushInsert.current(source, scene);
+          } : undefined}
+          onOpenCutsSettings={() => {
+            if (derushFromEditor) editorCutsSettings.current?.();
+            else {
+              setSettingsReturnView('derush');
+              setInitialSettingsSection('cuts');
+              setView('settings');
+            }
+          }} /> : derushError
+          ? <div role="alert"><OperationErrorContent error={derushError} fallback={t('openDerushFailed')} />
+            <button type="button" onClick={() => void prepareDerush()}>{ui('retry')}</button></div>
+          : <p role="status">{t('openDerushLoading')}</p>}
+      </Suspense>, derushMount)}
+  </>;
 }
 
 function RecoveryDialog({

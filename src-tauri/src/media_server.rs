@@ -166,6 +166,19 @@ impl MediaServer {
         Some(self.url(*id))
     }
 
+    pub(crate) fn is_currently_authorized(&self, path: &Path, session: &str) -> bool {
+        let registration = self.sources.lock().ok().and_then(|mut sources| {
+            let source = sources
+                .values_mut()
+                .find(|source| source.session.as_deref() == Some(session) && source.path == path)?;
+            source.used = Instant::now();
+            Some((source.identity, Arc::clone(&source.revoked)))
+        });
+        registration.is_some_and(|(identity, revoked)| {
+            file_identity(path) == Some(identity) && !revoked.load(Ordering::Acquire)
+        })
+    }
+
     pub(crate) fn revoke(&self, session: &str) {
         if let Ok(mut sources) = self.sources.lock() {
             sources.retain(|_, source| {
@@ -287,18 +300,90 @@ impl MediaServer {
 }
 
 #[cfg(target_os = "linux")]
+fn open_without_symlinks(path: &Path) -> io::Result<File> {
+    use std::{
+        ffi::CString,
+        os::{fd::FromRawFd, unix::ffi::OsStrExt},
+    };
+
+    let name = CString::new(path.as_os_str().as_bytes())?;
+    let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC;
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = flags as u64;
+    how.resolve = libc::RESOLVE_NO_SYMLINKS;
+    // The syscall receives a NUL-terminated path and the size of its options.
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            libc::AT_FDCWD,
+            name.as_ptr(),
+            &how,
+            std::mem::size_of_val(&how),
+        )
+    };
+    if fd >= 0 {
+        return Ok(unsafe { File::from_raw_fd(fd as i32) });
+    }
+    let error = io::Error::last_os_error();
+    if matches!(error.raw_os_error(), Some(libc::ENOSYS | libc::EPERM)) {
+        return open_components_without_symlinks(path, flags);
+    }
+    Err(error)
+}
+
+#[cfg(target_os = "linux")]
+fn open_components_without_symlinks(path: &Path, flags: i32) -> io::Result<File> {
+    use std::{
+        ffi::CString,
+        os::{
+            fd::{AsRawFd, FromRawFd},
+            unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+        },
+        path::Component,
+    };
+
+    let mut components = path.components().peekable();
+    if components.next() != Some(Component::RootDir) {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+        .open("/")?;
+    while let Some(component) = components.next() {
+        let Component::Normal(name) = component else {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        };
+        let name = CString::new(name.as_bytes())?;
+        let open_flags = if components.peek().is_some() {
+            libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC
+        } else {
+            flags
+        };
+        // The parent descriptor stays open through the lookup of this component.
+        let fd = unsafe {
+            libc::openat(
+                file.as_raw_fd(),
+                name.as_ptr(),
+                open_flags | libc::O_NOFOLLOW,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        file = unsafe { File::from_raw_fd(fd) };
+    }
+    Ok(file)
+}
+
+#[cfg(target_os = "linux")]
 fn open_source(path: &Path) -> Option<(File, (u64, u64))> {
     use std::{
         fs,
-        os::fd::AsRawFd,
-        os::unix::fs::{MetadataExt, OpenOptionsExt},
+        os::{fd::AsRawFd, unix::fs::MetadataExt},
     };
 
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .ok()?;
+    let file = open_without_symlinks(path).ok()?;
     let metadata = file.metadata().ok()?;
     // Validate the opened handle itself, including races on ancestor directories.
     let opened = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
@@ -398,6 +483,8 @@ mod tests {
         let home_thumbnail = server.register(&thumbnail, None).unwrap();
         assert_ne!(url, shared);
         assert!(server.authorized_url(&path, "other").is_none());
+        assert!(server.is_currently_authorized(&path, "first"));
+        assert!(!server.is_currently_authorized(&path, "other"));
         assert!(server.authorized_url(&proxy, "second").is_none());
         let address = server.address;
         let route = url.strip_prefix(&format!("http://{address}")).unwrap();
@@ -437,6 +524,25 @@ mod tests {
         fs::rename(&path, retired).unwrap();
         fs::write(&path, "replacement").unwrap();
         assert!(request(&server, &listener, &shared_range).starts_with("HTTP/1.1 404"));
+        assert!(!server.is_currently_authorized(&path, "second"));
         assert_ne!(server.register(&path, Some("second")).unwrap(), shared);
+        assert!(server.is_currently_authorized(&path, "second"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn secure_open_refuses_a_symbolic_ancestor_before_opening_the_media() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let real = root.join("real");
+        fs::create_dir(&real).unwrap();
+        fs::write(real.join("clip.mp4"), b"synthetic").unwrap();
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        assert!(open_without_symlinks(&real.join("clip.mp4")).is_ok());
+        assert!(open_without_symlinks(&alias.join("clip.mp4")).is_err());
+        let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC;
+        assert!(open_components_without_symlinks(&real.join("clip.mp4"), flags).is_ok());
+        assert!(open_components_without_symlinks(&alias.join("clip.mp4"), flags).is_err());
     }
 }
