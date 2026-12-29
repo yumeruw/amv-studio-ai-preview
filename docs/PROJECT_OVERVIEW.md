@@ -82,19 +82,17 @@ L’accélération graphique est facultative et ne repose pas sur un réglage un
 
 ## Demonstration · Démonstration
 
-The repository includes an existing public capture of the home screen: [`docs/brand/ubuntu-home.webp`](brand/ubuntu-home.webp). No personal footage, user projects or third-party anime clips are included in this documentation. There is no public demo video in this repository at the moment.
+### Last Train
 
-Le dépôt contient une capture publique existante de l’écran d’accueil : [`docs/brand/ubuntu-home.webp`](brand/ubuntu-home.webp). Cette documentation n’inclut aucun média personnel, projet utilisateur ou extrait d’anime tiers. Le dépôt ne contient pas actuellement de vidéo de démonstration publique.
+[English video · 38 s](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/last-train-en.mp4) · [Vidéo française · 38 s](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/last-train-fr.mp4)
 
-For a reproducible walkthrough, use media you own or are licensed to use:
+The train crosses the bridge, then appears in the passenger’s eye. The [first edit guide](FIRST_EDIT.md) includes both shots so you can try the cut with your own music.
 
-Pour une démonstration reproductible, utilisez des médias qui vous appartiennent ou dont la licence autorise cet usage :
+The animation was drawn for this demo. Sound generated the instrumental track. The screenshots use the React interface from 0.2.2-alpha.1 in a browser with a simulated desktop connection. We supplied the shot boundaries and the eight-shot sequence. The public Librosa worker analysed twelve seconds of the soundtrack and found 23 beats at 119.68 BPM. The video combines those screens with animated camera moves, captions and a separate final cut. It shows the editing workflow. It doesn’t measure processing speed or the quality of an automatic edit.
 
-1. Create a project and import a short video set and a music track. / Créez un projet, puis importez quelques vidéos et un morceau.
-2. Run one of the cut detectors and inspect the resulting source index. / Lancez un détecteur de coupes et examinez l’index obtenu.
-3. In AI Studio, analyse the music, set a direction for a passage and generate a proposal. / Dans le Studio IA, analysez la musique, définissez la direction d’un passage et générez une proposition.
-4. Ask the local agent to explain or revise one section. Review the evidence and draft before applying. / Demandez à l’agent local d’expliquer ou de retoucher une section. Vérifiez les éléments observés et la proposition avant application.
-5. Transfer the cut to Montage, play it through, make a manual adjustment and export an MP4. / Transférez le montage vers Montage, lisez-le, faites une retouche manuelle et exportez un MP4.
+Le train traverse le pont, puis on le retrouve dans l’œil de la voyageuse. Les deux plans sont dans le [guide du premier montage](FIRST_EDIT.fr.md). Essayez le raccord avec votre musique.
+
+Les dessins ont été créés pour cette démo et la musique instrumentale a été générée avec Sound. Les captures montrent l’interface React de la version 0.2.2-alpha.1 dans un navigateur. La liaison avec l’application de bureau est simulée. Nous avons préparé les huit plans et leur ordre. Le module Librosa de la version publique a analysé douze secondes du morceau et repéré 23 temps à 119,68 BPM. Les mouvements de caméra, les légendes et la séquence finale ont été montés séparément. La vidéo illustre les gestes de montage. Elle ne permet pas de juger la vitesse des calculs ou la qualité d’un montage automatique.
 
 ## Recorded measurements
 
@@ -109,9 +107,9 @@ Ces essais ponctuels ont été réalisés sous Windows en **développement**, su
 | Review and replace one shot · Examiner et remplacer un plan | **29.4 s**, four agent tool calls · **29,4 s**, quatre appels d’outils | Compared a source shot and candidate against neighbouring cuts. Kept the other five shots, two locks, music and timeline duration; undo restored the edit. VRAM: 2,734 MiB before, 8,741 MiB peak, 2,168 MiB after. · Comparaison du plan et d’une variante avec les coupes voisines ; les cinq autres plans, deux verrouillages, la musique et la durée sont restés identiques. L’annulation a restauré le montage. VRAM : 2 734 Mio avant, 8 741 Mio au pic, 2 168 Mio après. |
 | Generate a short cut, revise a passage · Générer un montage court, retoucher un passage | **40.6 s** for a 19-shot proposal; **26.6 s** for a build-up revision · **40,6 s** pour une proposition de 19 plans ; **26,6 s** pour retoucher une montée | A 15.9 s music guide with three marked passages; 16 shots outside the revised section were preserved. VRAM: 3,796 MiB before, 10,730 MiB peak, 4,012 MiB after. · Guide musical de 15,9 s et trois passages marqués ; les 16 plans hors de la section retouchée ont été conservés. VRAM : 3 796 Mio avant, 10 730 Mio au pic, 4 012 Mio après. |
 
-The tests did not establish general model quality or a hardware minimum. The demo media and project are excluded from the public source snapshot. [Sintel credits](https://durian.blender.org/).
+The tests did not establish general model quality or a hardware minimum. The Sintel test clips and test project are separate from Last Train and are not included here. [Sintel credits](https://durian.blender.org/).
 
-Ces essais ne mesurent ni la qualité générale du modèle ni une configuration minimale. Les médias et le projet de démonstration sont absents de l’instantané public des sources. [Crédits de Sintel](https://durian.blender.org/).
+Ces essais ne mesurent ni la qualité générale du modèle ni une configuration minimale. Les extraits de Sintel et le projet utilisés pour ces mesures sont distincts de Last Train et ne figurent pas dans le dépôt. [Crédits de Sintel](https://durian.blender.org/).
 
 ## Where to look next · Pour aller plus loin
 

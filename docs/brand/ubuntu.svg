@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="270" height="56" viewBox="0 0 270 56" role="img" aria-label="Ubuntu 24.04 x64 · DEB">
+  <rect x=".75" y=".75" width="268.5" height="54.5" rx="10" stroke="#9e7ad6" stroke-width="1.5" fill="#301f4f"/>
+  <g fill="none" stroke="#fff" stroke-width="3"><circle cx="39" cy="28" r="11"/><path stroke="#301f4f" stroke-width="5" d="M39 21V12M46 32l8 5m-22-5-8 5"/></g><g fill="#fff"><circle cx="39" cy="15" r="3.6"/><circle cx="50" cy="35" r="3.6"/><circle cx="28" cy="35" r="3.6"/></g>
+  <text x="69" y="34" fill="#fff" font-family="Segoe UI,Arial,sans-serif" font-weight="700" font-size="18">Ubuntu 24.04</text>
+  <text x="204" y="33" fill="#f3e8ff" font-family="Segoe UI,Arial,sans-serif" font-weight="600" font-size="13">DEB</text>
+  <path fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M246 20v12m-5-5 5 5 5-5m-11 10h12"/>
+</svg>
