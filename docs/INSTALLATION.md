@@ -1,8 +1,8 @@
 # Installer AMV STUDIO AI · Install AMV STUDIO AI
 
-Les installateurs ci-dessous proposent la **0.2.2-alpha.1**. La branche `main` contient les sources de la 0.2.3 en développement.
+Pour passer de la 0.2.2 à la **0.2.3**, ouvrez **Paramètres → Mises à jour → Rechercher des mises à jour**. Pour une première installation, choisissez votre système ci-dessous.
 
-The installers below give you **0.2.2-alpha.1**. The `main` branch contains the development version of 0.2.3.
+To update from 0.2.2 to **0.2.3**, open **Settings → Updates → Check for updates**. For a fresh install, choose your operating system below.
 
 ## Windows desktop installation
 
@@ -27,9 +27,9 @@ Choisissez `exe` pour installer l’application sur votre compte ou `msi` pour t
 Choose `exe` to install the app for your account or `msi` for all users. The MSI requires administrator privileges. For another preview, use the tag and filenames listed on its GitHub release page.
 
 ```powershell
-$release = 'https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1'
+$release = 'https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.3-alpha.1'
 $format = 'exe'
-$asset = if ($format -eq 'msi') { 'amv-studio-ai_0.2.2_x64_en-US.msi' } else { 'amv-studio-ai_0.2.2_x64-setup.exe' }
+$asset = if ($format -eq 'msi') { 'amv-studio-ai_0.2.3_x64_en-US.msi' } else { 'amv-studio-ai_0.2.3_x64-setup.exe' }
 $installer = Join-Path (Get-Location) $asset
 Invoke-WebRequest "$release/$asset" -OutFile $installer
 Invoke-WebRequest "$release/SHA256SUMS.txt" -OutFile 'SHA256SUMS.txt'
@@ -67,9 +67,9 @@ Choose a format and verify the download before opening it. Both formats target U
 
 ```bash
 set -e
-release=https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1
+release=https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.3-alpha.1
 format=deb # Or AppImage / ou AppImage
-asset=amv-studio-ai_0.2.2_amd64.$format
+asset=amv-studio-ai_0.2.3_amd64.$format
 curl -fLO "$release/$asset"
 curl -fLo SHA256SUMS.txt "$release/SHA256SUMS.txt"
 tr -d '\r' < SHA256SUMS.txt | awk -v file="$asset" '$2 == file || $2 == "*" file { print; found=1 } END { if (!found) exit 1 }' > AMV-SHA256SUM.txt
@@ -105,13 +105,9 @@ On the home screen, **Create or open a project** gives access to Montage and AI 
 
 ### Beat This! · facultatif / optional
 
-**0.2.3 uniquement.** Si vous avez installé la 0.2.2, utilisez Librosa ou l’analyse intégrée. Le bouton d’installation de Beat This! n’apparaît pas dans cette version.
+**Français.** Ouvrez **Paramètres → Analyse musicale**, cliquez sur **Installer Beat This!** puis confirmez le téléchargement depuis GitHub. Les deux modèles occupent environ 11 Mo. L’application contrôle leurs empreintes et teste un rythme sur le processeur. Choisissez ensuite Beat This! dans le Studio ou comme moteur musical par défaut. La limite est de 15 minutes par morceau. Vous pouvez retirer les modèles ici et retrouver les repères déjà enregistrés.
 
-**0.2.3 only.** If you installed 0.2.2, use Librosa or the built-in analysis. That version has no Beat This! installation button.
-
-**Français.** Dans les paramètres, recherchez **Beat This!**, cliquez sur **Installer Beat This!** puis confirmez le téléchargement depuis GitHub. Les deux modèles occupent environ 11 Mo. L’application contrôle leurs empreintes et teste un rythme sur le processeur. Choisissez ensuite Beat This! dans le Studio ou comme moteur musical par défaut. La limite est de 15 minutes par morceau. Vous pouvez retirer les modèles ici et retrouver les repères déjà enregistrés.
-
-**English.** Search Settings for **Beat This!**, choose **Install Beat This!** and confirm the GitHub download. The two models use about 11 MB. The app checks both files and tests a beat pattern on the CPU. Select Beat This! in Studio or set it as your default music engine. The limit is 15 minutes per track. Removing the models keeps your saved beat grids.
+**English.** Open **Settings → Music analysis**, choose **Install Beat This!** and confirm the GitHub download. The two models use about 11 MB. The app checks both files and tests a beat pattern on the CPU. Select Beat This! in Studio or set it as your default music engine. The limit is 15 minutes per track. Removing the models keeps your saved beat grids.
 
 **Terminal.** Pour une installation manuelle, téléchargez les deux fichiers de la [révision épinglée](https://github.com/danigb/beat-this-rs/tree/1ae768e78f1ad83b0ed3886241dc29ffde853c40/models). Contrôlez les empreintes avec `Get-FileHash -Algorithm SHA256` ou `sha256sum`, puis placez les fichiers dans le dossier ci-dessous. Cliquez sur **Vérifier Beat This!** pour lancer le test. / For manual setup, download both files from the pinned revision. Verify their hashes with `Get-FileHash -Algorithm SHA256` or `sha256sum`, then copy them to the directory below and run **Check Beat This!** in Settings.
 
@@ -213,4 +209,4 @@ In **Settings → Updates**, check at startup or on demand. The app displays not
 - **Échec d’un téléchargement / Download failed.** Vérifiez l’espace disque, la connexion et les certificats. Relancez l’installation dans Paramètres. Les détails techniques du résultat aident à identifier la cause.
 - **Signaler un bug / Report a bug.** Joignez la version, le format d’installateur, le système, les étapes et les détails techniques utiles. Retirez les chemins personnels et les données de projet avant l’envoi. [Signalement / Issue tracker](https://github.com/yumeruw/amv-studio-ai-preview/issues)
 
-[Préversion v0.2.2-alpha.1](https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.2.2-alpha.1) · [Gyan FFmpeg 9.1](https://github.com/GyanD/codexffmpeg/releases/expanded_assets/9.1) · [FFmpeg source code](https://github.com/FFmpeg/FFmpeg/tree/74e4393595) · [Notices tierces / Third-party notices](../THIRD_PARTY_NOTICES.md)
+[Préversion v0.2.3-alpha.1](https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.2.3-alpha.1) · [Gyan FFmpeg 9.1](https://github.com/GyanD/codexffmpeg/releases/expanded_assets/9.1) · [FFmpeg source code](https://github.com/FFmpeg/FFmpeg/tree/74e4393595) · [Notices tierces / Third-party notices](../THIRD_PARTY_NOTICES.md)

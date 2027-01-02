@@ -3,7 +3,7 @@
   <a href="#last-train-du-dérushage-au-mp4">Démo et projet</a> &nbsp; · &nbsp;
   <a href="docs/FIRST_EDIT.fr.md">Mon premier AMV</a> &nbsp; · &nbsp;
   <a href="docs/INSTALLATION.md">Installation</a> &nbsp; · &nbsp;
-  <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.2.2-alpha.1">Version 0.2.2-alpha.1</a>
+  <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.2.3-alpha.1">Version 0.2.3-alpha.1</a>
 </p>
 
 ![AMV Studio AI · Yumeruw](docs/brand/sakura.webp)
@@ -11,15 +11,15 @@
 **AMV Studio AI** est un logiciel de montage pour Windows et Linux. Retrouvez un plan dans un épisode, calez la coupe sur la musique et exportez votre AMV en MP4. Vous pouvez tout monter à la main. Si vous voulez essayer un autre découpage, le Studio IA en propose un à partir de vos vidéos.
 
 <p align="center">
-  <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/amv-studio-ai_0.2.2_x64-setup.exe"><img src="docs/brand/windows.svg" width="238" alt="Télécharger pour Windows x64 (EXE)"></a>
+  <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.3-alpha.1/amv-studio-ai_0.2.3_x64-setup.exe"><img src="docs/brand/windows.svg" width="238" alt="Télécharger pour Windows x64 (EXE)"></a>
   &nbsp;
-  <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/amv-studio-ai_0.2.2_amd64.deb"><img src="docs/brand/ubuntu.svg" width="238" alt="Télécharger pour Ubuntu 24.04 x64 (DEB)"></a>
+  <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.3-alpha.1/amv-studio-ai_0.2.3_amd64.deb"><img src="docs/brand/ubuntu.svg" width="238" alt="Télécharger pour Ubuntu 24.04 x64 (DEB)"></a>
 </p>
 <p align="center">
-  <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/amv-studio-ai_0.2.2_x64_en-US.msi">Windows MSI</a> &nbsp; · &nbsp;
-  <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/amv-studio-ai_0.2.2_amd64.AppImage">Linux AppImage</a> &nbsp; · &nbsp;
-  <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/SHA256SUMS.txt">SHA-256</a> &nbsp; · &nbsp;
-  <a href="CHANGELOG.md#022-alpha1">Notes de version</a>
+  <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.3-alpha.1/amv-studio-ai_0.2.3_x64_en-US.msi">Windows MSI</a> &nbsp; · &nbsp;
+  <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.3-alpha.1/amv-studio-ai_0.2.3_amd64.AppImage">Linux AppImage</a> &nbsp; · &nbsp;
+  <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.3-alpha.1/SHA256SUMS.txt">SHA-256</a> &nbsp; · &nbsp;
+  <a href="CHANGELOG.md#023-alpha1">Notes de version</a>
 </p>
 
 **Windows** peut afficher « Éditeur inconnu ». Les installateurs de cette alpha ne sont pas signés avec Authenticode.
@@ -27,7 +27,7 @@
 <details>
 <summary>À propos de Microsoft Defender et des mises à jour</summary>
 
-Microsoft Defender a signalé l’exécutable avec d’anciennes définitions. Après leur mise à jour, la détection ne s’est plus reproduite. Microsoft n’a pas confirmé qu’il s’agissait d’un faux positif. L’application vérifie séparément la signature et la version des mises à jour proposées par Tauri. [Guide d’installation](docs/INSTALLATION.md)
+Avec d’anciennes définitions, Microsoft Defender a signalé une version précédente du logiciel. Après leur mise à jour, la détection ne s’est plus reproduite. Microsoft n’a pas confirmé qu’il s’agissait d’un faux positif. L’application vérifie séparément la signature et la version des mises à jour proposées par Tauri. [Guide d’installation](docs/INSTALLATION.md)
 
 </details>
 
@@ -86,13 +86,15 @@ Au premier lancement, choisissez **Montage essentiel**. Vous pourrez ajouter les
 
 Il n’y a pas encore de minimum de mémoire validé pour tous les usages. Les performances dépendent du matériel et des modèles choisis. [Installation et dépannage](docs/INSTALLATION.md) · [Mesures sur des projets de test](docs/PROJECT_OVERVIEW.md#recorded-measurements)
 
-## Quelle version choisir ?
+## Passer de la 0.2.2 à la 0.2.3
 
-Les liens en haut de page installent la **0.2.2-alpha.1**. Vous pouvez déjà monter sur plusieurs pistes, détecter les coupes, chercher un plan par description et modifier une proposition du Studio. Relisez le montage avant l’export. Une action brève peut passer inaperçue ou un raccord tomber au mauvais moment.
+Enregistrez votre projet. Ouvrez **Paramètres → Mises à jour** et cliquez sur **Rechercher des mises à jour**. GitHub indique **0.2.3-alpha.1** et l’application affiche **0.2.3**.
 
-La **0.2.3 est en développement** sur la branche `main`. Si vous la compilez, cliquez sur **Essayer la démo · 16 s** à l’accueil pour ouvrir [Ligne de nuit](docs/MONTAGE_PRATIQUE.md). Vous trouverez Beat This! dans **Paramètres → Analyse musicale**. Dans la 0.2.2, **Vérifier Beat This!** contrôle une installation existante. Le bouton **Installer Beat This!** et la démo intégrée arrivent en 0.2.3.
+Pour tester une coupe, cliquez sur **Essayer la démo · 16 s** à l’accueil. Dans [Ligne de nuit](docs/MONTAGE_PRATIQUE.md), avancez une coupe de quelques images pour qu’elle tombe juste avant le temps. Écoutez la différence. Un autre clic sur la démo ouvre une copie intacte.
 
-La 0.2.3 permet aussi d’exporter la timeline en XML ou en OpenTimelineIO. Pour DaVinci Resolve, choisissez le XML. Lors de nos essais en OTIO, Resolve a associé un plan au ralenti au mauvais fichier.
+Le bouton **Installer Beat This!** se trouve dans **Paramètres → Analyse musicale**. Une fois les modèles installés, choisissez Beat This! dans le Studio IA.
+
+Vous pouvez exporter la timeline en XML ou en OpenTimelineIO. Pour DaVinci Resolve, choisissez le XML. Lors de nos essais en OTIO, Resolve a associé un plan au ralenti au mauvais fichier.
 
 Nous vérifions aussi la détection des flashes et des fondus, le temps d’ouverture des projets et la réutilisation des analyses. Le suivi d’un personnage d’un plan à l’autre et la comparaison de raccords sur un même passage restent à l’étude.
 
@@ -104,4 +106,4 @@ Un souci de lecture ou d’export ? [Signalez le bug](https://github.com/yumeruw
 
 **Yumeruw** a créé AMV Studio AI. Les analyses et l’agent fonctionnent sur votre machine. Les installations facultatives et les mises à jour utilisent Internet. Vous pouvez monétiser vos montages si vous disposez des droits sur les médias. La redistribution du logiciel est soumise aux conditions de la [licence](LICENSE).
 
-[Confidentialité](docs/PRIVACY.md) · [Architecture](docs/PROJECT_OVERVIEW.md) · [Notices tierces](THIRD_PARTY_NOTICES.md) · [Sources et notices de la version](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/THIRD-PARTY-NOTICES.zip)
+[Confidentialité](docs/PRIVACY.md) · [Architecture](docs/PROJECT_OVERVIEW.md) · [Notices tierces](THIRD_PARTY_NOTICES.md) · [Sources et notices de la version](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.3-alpha.1/THIRD-PARTY-NOTICES.zip)

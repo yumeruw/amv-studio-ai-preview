@@ -55,4 +55,4 @@ Resolve it before claiming that Windows media opens cannot contact the network.
 ## Dependency advisories
 
 - `cookie` is locked to `0.18.3`, which fixes nonce reuse for private cookies in processes that fork on affected Unix targets. The advisory does not apply to Windows. AMV Studio AI resolves the corrected crate through Tauri’s WebView stack. [RUSTSEC-2026-0594](https://rustsec.org/advisories/RUSTSEC-2026-0594.html)
-- The Linux development build locks `glib` to `0.22.11`. The earlier `0.2.2-alpha.1` release used `0.18.5`. See [the advisory for that release](https://rustsec.org/advisories/RUSTSEC-2024-0429.html).
+- The 0.2.3 Linux build locks `glib` to `0.22.11`. The earlier `0.2.2-alpha.1` release used `0.18.5`. See [the advisory for that release](https://rustsec.org/advisories/RUSTSEC-2024-0429.html).

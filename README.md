@@ -3,7 +3,7 @@
   <a href="#last-train-from-footage-to-mp4">Demo and project</a> &nbsp; · &nbsp;
   <a href="docs/FIRST_EDIT.md">Your first AMV</a> &nbsp; · &nbsp;
   <a href="docs/INSTALLATION.md">Installation</a> &nbsp; · &nbsp;
-  <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.2.2-alpha.1">Release 0.2.2-alpha.1</a>
+  <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.2.3-alpha.1">Release 0.2.3-alpha.1</a>
 </p>
 
 ![AMV Studio AI · Yumeruw](docs/brand/sakura.webp)
@@ -11,15 +11,15 @@
 **AMV Studio AI** is a video editor for Windows and Linux. Find a shot in an episode, cut it to the beat and export your AMV as an MP4. Edit by hand or ask AI Studio for a different cut using your footage.
 
 <p align="center">
-  <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/amv-studio-ai_0.2.2_x64-setup.exe"><img src="docs/brand/windows.svg" width="238" alt="Download for Windows x64 (EXE)"></a>
+  <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.3-alpha.1/amv-studio-ai_0.2.3_x64-setup.exe"><img src="docs/brand/windows.svg" width="238" alt="Download for Windows x64 (EXE)"></a>
   &nbsp;
-  <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/amv-studio-ai_0.2.2_amd64.deb"><img src="docs/brand/ubuntu.svg" width="238" alt="Download for Ubuntu 24.04 x64 (DEB)"></a>
+  <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.3-alpha.1/amv-studio-ai_0.2.3_amd64.deb"><img src="docs/brand/ubuntu.svg" width="238" alt="Download for Ubuntu 24.04 x64 (DEB)"></a>
 </p>
 <p align="center">
-  <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/amv-studio-ai_0.2.2_x64_en-US.msi">Windows MSI</a> &nbsp; · &nbsp;
-  <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/amv-studio-ai_0.2.2_amd64.AppImage">Linux AppImage</a> &nbsp; · &nbsp;
-  <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/SHA256SUMS.txt">SHA-256</a> &nbsp; · &nbsp;
-  <a href="CHANGELOG.md#022-alpha1">Release notes</a>
+  <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.3-alpha.1/amv-studio-ai_0.2.3_x64_en-US.msi">Windows MSI</a> &nbsp; · &nbsp;
+  <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.3-alpha.1/amv-studio-ai_0.2.3_amd64.AppImage">Linux AppImage</a> &nbsp; · &nbsp;
+  <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.3-alpha.1/SHA256SUMS.txt">SHA-256</a> &nbsp; · &nbsp;
+  <a href="CHANGELOG.md#023-alpha1">Release notes</a>
 </p>
 
 **Windows** may show an unknown publisher warning. The Windows installers for this alpha don't have an Authenticode signature.
@@ -27,7 +27,7 @@
 <details>
 <summary>About Microsoft Defender and updates</summary>
 
-Older Microsoft Defender definitions flagged the executable. After updating the definitions, we couldn't reproduce the warning. Microsoft hasn't confirmed whether it was a false positive. The app checks the signature and version of updates delivered through Tauri separately. [Installation guide](docs/INSTALLATION.md)
+Older Microsoft Defender definitions flagged an earlier build. After updating the definitions, we couldn't reproduce the warning. Microsoft hasn't confirmed whether it was a false positive. The app checks the signature and version of updates delivered through Tauri separately. [Installation guide](docs/INSTALLATION.md)
 
 </details>
 
@@ -86,13 +86,15 @@ Choose **Essential editing** the first time you open the app. You can add tools 
 
 There’s no single tested memory minimum for every workflow. Performance depends on your hardware and the models you choose. [Setup and troubleshooting](docs/INSTALLATION.md) · [Measurements from test projects](docs/PROJECT_OVERVIEW.md#recorded-measurements)
 
-## Which version is available?
+## Moving from 0.2.2 to 0.2.3
 
-The downloads above install **0.2.2-alpha.1**. You can already edit on multiple tracks, detect cuts, search by description and revise Studio proposals. Watch the edit before exporting. A short action can slip through or a cut can land on the wrong beat.
+Save your project. Open **Settings → Updates** and click **Check for updates**. GitHub calls this release **0.2.3-alpha.1**. The app shows **0.2.3**.
 
-You can build **0.2.3** from the `main` branch while it’s in development. Try the [16-second demo](docs/MONTAGE_PRATIQUE.md) from the home screen (guide in French). You’ll find Beat This! in **Settings → Music analysis**. In 0.2.2, **Check Beat This!** checks an existing installation. The **Install Beat This!** button and the built-in demo are new in 0.2.3.
+To try a cut without touching your own footage, click **Try the demo · 16 s** on the home screen. Move one cut a few frames ahead of the beat and play it back. Click the demo button again for a fresh copy. [Editing guide in French](docs/MONTAGE_PRATIQUE.md)
 
-In 0.2.3 you can also export a timeline as XML or OpenTimelineIO. Choose XML for DaVinci Resolve. In our OTIO import, Resolve linked one slow-motion shot to the wrong file.
+Open **Settings → Music analysis** and choose **Install Beat This!**. You can then select it in AI Studio.
+
+You can export the timeline as XML or OpenTimelineIO. Choose XML for DaVinci Resolve. In our OTIO import, Resolve linked one slow-motion shot to the wrong file.
 
 We’re also testing flash and fade detection, project opening times and reuse of previous analyses. We’re exploring ways to follow a character across shots and compare cuts for the same passage.
 
@@ -104,4 +106,4 @@ Playback or export problem? [Report a bug](https://github.com/yumeruw/amv-studio
 
 **Yumeruw** created AMV Studio AI. Media analysis and the agent run on your computer. Optional downloads and updates use the internet. You can monetise your videos if you have the rights to the media you use. The [licence](LICENSE) covers redistribution of the software.
 
-[Privacy](docs/PRIVACY.md) · [Architecture](docs/PROJECT_OVERVIEW.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Release notices and sources](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/THIRD-PARTY-NOTICES.zip)
+[Privacy](docs/PRIVACY.md) · [Architecture](docs/PROJECT_OVERVIEW.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Release notices and sources](https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.3-alpha.1/THIRD-PARTY-NOTICES.zip)

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.3-alpha.1 (unreleased / en préparation)
+## 0.2.3-alpha.1
 
 ### English
 

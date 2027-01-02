@@ -1,6 +1,6 @@
 # Monter dans AMV Studio AI
 
-Ce guide concerne la 0.2.3 en développement. Si vous utilisez la 0.2.2, ouvrez plutôt le [projet Last Train](https://github.com/yumeruw/amv-studio-ai-preview/blob/main/docs/FIRST_EDIT.fr.md).
+Ce guide concerne la 0.2.3. Si vous utilisez la 0.2.2, ouvrez plutôt le [projet Last Train](https://github.com/yumeruw/amv-studio-ai-preview/blob/main/docs/FIRST_EDIT.fr.md).
 
 Sur l’accueil, cliquez sur **Essayer la démo · 16 s**. Chaque clic crée une copie indépendante de **Ligne de nuit**. Pour reprendre votre montage, ouvrez votre copie dans **Projets récents**.
 
