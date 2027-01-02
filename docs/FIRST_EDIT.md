@@ -22,7 +22,9 @@ The first time you open the app, choose **Essential editing**. If it offers to i
 
 Keep the original files where they are. The `.amvproj` file stores their locations.
 
-![Last Train open in Montage, with the media library, preview and timeline tracks](brand/edit-en.webp)
+In the supplied project, move the playhead to 6.5 seconds. The shortest shots last half a second. The last shot, with the passenger facing the setting sun, holds for three seconds. Play the second half of the edit to hear the music fade.
+
+![At 6.5 seconds the passenger faces the sunset. The eighth clip on V1 runs from 6 to 9 seconds.](brand/edit-en.webp)
 
 ## Land the cut on the snare
 
@@ -31,7 +33,7 @@ Keep the original files where they are. The `.amvproj` file stores their locatio
 3. Press `Ctrl+B` to split the selected clip. Click the piece on the right and press `Delete`. The music track stays intact.
 4. Drag the close-up onto the same track, right up against the end of the wide shot.
 
-Play it back from a second before the cut. If the close-up feels late, try bringing it in two frames earlier. Use `Ctrl+Z` to undo an edit.
+Play from a second before the cut. If the close-up feels late, undo your edits with `Ctrl+Z` and step back two frames before you split the clip again. [Listen to three versions of this cut](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/three-cuts.mp4) to compare.
 
 If dialogue in your own footage drowns out the music, right-click the video clip and choose **Mute this clip**.
 
@@ -47,9 +49,9 @@ Try this with `Last-Train.mp4` from the ZIP. It contains all eight shots before 
 
 Open **Shot review** from your project. Click **Add videos…**, leave only **Detect shots** checked and choose **FFmpeg** under **Advanced settings**. Click **Start analysis**.
 
-Click a thumbnail to watch the shot, then **Add shot to montage** to use it. If that button is missing, open Shot review from a project. The home screen also lets you browse shots without opening an edit.
+In the source file, the reflection runs from 3 to 6 seconds. Click **Shot 2** to watch it, then **Add shot to montage** below the player. If that button is missing, open Shot review from a project. You can also browse shots from the home screen without opening an edit.
 
-![Last Train in Shot review, with the selected shot in the player](brand/shots-en.webp)
+![Shot 2 is selected in the bottom row. Use the controls below the player to check the neighbouring shots or add the reflection to the edit.](brand/shots-en.webp)
 
 ## Try a different cut in AI Studio
 
@@ -57,8 +59,10 @@ Start an empty project to compare versions. **Add to timeline** places the propo
 
 Use both media files from the ZIP to try this. For a longer song, use a larger pool of footage. In **AI Studio**, click **Choose a file…** to pick the song. If Librosa is unavailable, select **Built-in analysis (Rust)**. Under **Videos to use**, select your footage or click **Files…** to add more.
 
-Under **Art direction**, move **Cut pace** to the right for more frequent cuts. Once the music analysis finishes and you’ve selected your footage, click **Create edit**. Your result may differ from the demo.
+Under **Art direction**, start with **Cut pace** at 50%. Once the music analysis finishes and you’ve selected your footage, click **Create edit**. Move the slider to the right for more frequent cuts. Your result may differ from the demo.
 
-Click a thumbnail under the music, then **Lock** to keep the shot. Click **Try a variation**. When the pace feels right, click **Add to timeline**. Open **Montage** and look at the end of the timeline for the new clips. This is the timeline the app exports.
+To keep a shot, click its thumbnail under the music and choose **Lock**. Look for the padlock on the second thumbnail in the screenshot. It tells you the reflection will stay in place when you click **Try a variation**.
 
-![The soundtrack and proposed shots for Last Train in AI Studio](brand/studio-en.webp)
+![Cut pace is set to 50% on the right. The second shot under the waveform has a padlock.](brand/studio-en.webp)
+
+When you’re happy with the cut, click **Add to timeline**. Open **Montage** and look at the end of the timeline for the new clips. This is the timeline the app exports.

@@ -22,7 +22,9 @@ Au premier lancement, choisissez **Montage essentiel**. Si l’application vous 
 
 Gardez vos fichiers à leur emplacement d’origine. Le projet `.amvproj` mémorise où les trouver.
 
-![Le projet Last Train dans Montage, avec la médiathèque, l’aperçu et les pistes de la timeline](brand/edit-fr.webp)
+Dans le projet fourni, placez la tête de lecture à 6,5 s. Les plans les plus courts durent une demi-seconde. Le dernier, celui de la voyageuse devant le soleil, reste trois secondes à l’écran. Relancez la lecture depuis le milieu du clip pour entendre la musique s’estomper.
+
+![La voyageuse devant le soleil à 6,5 s. Sur la piste V1, le huitième plan va de 6 à 9 s.](brand/edit-fr.webp)
 
 ## Faire tomber la coupe sur la caisse claire
 
@@ -31,7 +33,7 @@ Gardez vos fichiers à leur emplacement d’origine. Le projet `.amvproj` mémor
 3. Appuyez sur `Ctrl+B` pour couper le clip sélectionné. Cliquez sur la partie de droite et appuyez sur `Suppr`. La piste audio reste intacte.
 4. Glissez le gros plan juste après le plan large, sur la même piste.
 
-Relancez la lecture une seconde avant le raccord. Si le regard arrive un peu tard, essayez de faire apparaître le gros plan deux images plus tôt. Pour revenir sur une manipulation, utilisez `Ctrl+Z`.
+Relancez la lecture une seconde avant le raccord. Si le gros plan arrive trop tard, revenez en arrière avec `Ctrl+Z` et reculez la tête de lecture de deux images avant de couper. [Écoutez trois essais du même raccord](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/three-cuts.mp4) pour comparer.
 
 Avec vos propres vidéos, vous pouvez couper les dialogues qui couvrent la musique. Faites un clic droit sur le clip vidéo et choisissez **Couper le son de ce clip**.
 
@@ -47,9 +49,9 @@ Pour essayer avec les images de la démo, utilisez le fichier de 24 secondes `La
 
 Ouvrez **Dérushage** depuis le projet. Cliquez sur **Ajouter des vidéos…**, cochez uniquement **Détecter les plans** et choisissez **FFmpeg** dans **Réglages avancés**. Cliquez sur **Lancer l’analyse**.
 
-Cliquez sur une vignette pour revoir l’extrait, puis sur **Ajouter le plan au montage**. Ce bouton apparaît uniquement quand vous ouvrez le Dérushage depuis un projet. Depuis l’accueil, vous pouvez parcourir les plans sans avoir de montage ouvert.
+Le reflet apparaît entre 3 et 6 s dans le fichier d’origine. Cliquez sur **Plan 2** pour le revoir, puis sur **Ajouter le plan au montage** sous le lecteur. Si le bouton manque, ouvrez le Dérushage depuis un projet. Depuis l’accueil, vous pouvez parcourir les plans sans avoir de montage ouvert.
 
-![Les plans de Last Train dans le Dérushage, avec l’extrait sélectionné](brand/shots-fr.webp)
+![Plan 2 sélectionné dans la rangée du bas. Les boutons sous le lecteur permettent de revoir les plans voisins ou d’ajouter le reflet au montage.](brand/shots-fr.webp)
 
 ## Essayer un autre découpage avec le Studio IA
 
@@ -57,8 +59,10 @@ Pour comparer les versions, créez un projet vide. **Ajouter au montage** place 
 
 Reprenez les deux médias du ZIP pour essayer. Pour un morceau plus long, prévoyez davantage de vidéos. Dans le **Studio IA**, cliquez sur **Choisir un fichier…** pour ouvrir votre morceau. Si Librosa est indisponible, sélectionnez **Analyse intégrée (Rust)**. Dans **Vidéos à utiliser**, cochez les vidéos qui vous intéressent ou ajoutez-en avec **Fichiers…**.
 
-Dans **Direction artistique**, déplacez **Rythme des coupes** vers la droite si vous voulez plus de changements de plan. Une fois la musique analysée et la vidéo sélectionnée, cliquez sur **Créer le montage**. Le résultat peut différer de la vidéo de présentation.
+Dans **Direction artistique**, laissez **Rythme des coupes** à 50 % pour le premier essai. Une fois la musique analysée et la vidéo sélectionnée, cliquez sur **Créer le montage**. Pour obtenir plus de coupes, déplacez le curseur vers la droite. Le résultat peut différer de la vidéo de présentation.
 
-Cliquez sur une vignette sous la musique, puis sur **Verrouiller** pour garder ce plan. Essayez une variante. Quand le rythme vous convient, cliquez sur **Ajouter au montage**. Ouvrez **Montage** et regardez la fin de la timeline pour retrouver les clips ajoutés. C’est cette timeline que l’application exporte.
+Si vous aimez un plan, cliquez sur sa vignette sous la musique puis sur **Verrouiller**. Le petit cadenas sur la deuxième vignette de la capture indique que le Studio gardera le reflet quand vous cliquerez sur **Essayer une variante**.
 
-![La musique et les plans proposés pour Last Train dans le Studio IA](brand/studio-fr.webp)
+![Le rythme est réglé à 50 % dans le panneau de droite. Le deuxième plan sous la musique porte un cadenas.](brand/studio-fr.webp)
+
+Quand le rythme vous convient, cliquez sur **Ajouter au montage**. Dans **Montage**, allez à la fin de la timeline pour retrouver les clips ajoutés. C’est cette timeline que l’application exporte.

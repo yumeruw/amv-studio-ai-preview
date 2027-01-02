@@ -33,13 +33,16 @@ Microsoft Defender a signalé l’exécutable avec d’anciennes définitions. A
 
 ## Last Train, du dérushage au MP4
 
-Le train traverse le pont. À 1,50 s, au coup de caisse claire, on le retrouve dans l’œil de la voyageuse. Dans le projet, avancez cette coupe de deux images et écoutez la différence.
+Dans les 24 secondes de vidéo source, le train passe sur un pont et se reflète dans l’œil d’une voyageuse. Le montage final dure neuf secondes. Regardez comment on passe d’un plan à l’autre.
 
 [![Last Train. Télécharger la démo en français, 48 secondes.](docs/brand/preview-fr.webp)](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/last-train-fr.mp4)
 
 [**Télécharger la vidéo** · MP4 · 48 s](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/last-train-fr.mp4) &nbsp; · &nbsp; [**Télécharger le projet modifiable** · ZIP · 10,6 Mo](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/Last-Train.zip) &nbsp; · &nbsp; [Suivre le guide](docs/FIRST_EDIT.fr.md)
 
 Décompressez le ZIP. Gardez les trois fichiers ensemble et ouvrez `Last-Train.amvproj` depuis l’accueil. Le montage est prêt à lire et à modifier, sans modèle à installer.
+
+<details>
+<summary>Retrouver une étape de la vidéo, du dérushage à l’export</summary>
 
 | Dans la vidéo | À essayer dans l’application |
 | --- | --- |
@@ -51,20 +54,22 @@ Décompressez le ZIP. Gardez les trois fichiers ensemble et ouvrez `Last-Train.a
 
 Les écrans du Studio montrent un découpage préparé pour l’exercice. La dernière séquence est le rendu du projet fourni. [Comment la démo a été réalisée](docs/PROJECT_OVERVIEW.md#last-train)
 
+</details>
+
+### À quel moment couper ?
+
+[Écouter les trois raccords · MP4 · 9 s](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/three-cuts.mp4)
+
+A, B ou C ? Écoutez le coup de caisse claire au milieu de chaque passage. Dans quelle version le reflet apparaît-il pile à cet instant ?
+
 <details>
-<summary>Voir le dérushage, le Studio IA et la timeline en images</summary>
+<summary>Voir la réponse au ralenti</summary>
 
-Le Dérushage conserve les analyses compatibles pour vos prochains projets. Depuis un projet ouvert, vous pouvez ajouter un plan directement à la timeline.
+Dans la **version C**, le reflet apparaît à 1,50 s, à l’image 45. Dans A, il arrive six images avant le coup. Dans B, on voit encore le pont quand la caisse claire résonne.
 
-![Le reflet sélectionné parmi les huit plans du Dérushage](docs/brand/shots-fr.webp)
+![Au ralenti, la ligne verte passe sur la coupe A à l’image 39, C à 45 et B à 51. À gauche, chaque lecteur montre le plan en cours.](docs/brand/timing.webp)
 
-Dans le Studio IA, cliquez sur un plan sous la musique pour accéder à ses réglages.
-
-![Le plan du reflet verrouillé dans le Studio IA](docs/brand/studio-fr.webp)
-
-Dans Montage, ajustez les coupes, superposez des pistes et réglez le son. Vérifiez la fin de la piste audio pour éviter un écran noir après la dernière image.
-
-![Le reflet dans le moniteur et la tête de lecture sur la première coupe](docs/brand/edit-fr.webp)
+À 30 images par seconde, six images font un cinquième de seconde. Pour essayer un décalage plus discret, [refaites le raccord](docs/FIRST_EDIT.fr.md) deux images plus tôt. Gardez la musique en place.
 
 </details>
 
@@ -85,7 +90,7 @@ Il n’y a pas encore de minimum de mémoire validé pour tous les usages. Les p
 
 Les liens en haut de page installent la **0.2.2-alpha.1**. Vous pouvez déjà monter sur plusieurs pistes, détecter les coupes, chercher un plan par description et modifier une proposition du Studio. Relisez le montage avant l’export. Une action brève peut passer inaperçue ou un raccord tomber au mauvais moment.
 
-La branche `main` contient les sources de la **0.2.3 en développement**. Si vous la compilez, cliquez sur **Essayer la démo · 16 s** à l’accueil pour ouvrir [Ligne de nuit](docs/MONTAGE_PRATIQUE.md). Vous trouverez Beat This! dans **Paramètres → Analyse musicale**. Ces deux boutons sont absents de la 0.2.2.
+La **0.2.3 est en développement** sur la branche `main`. Si vous la compilez, cliquez sur **Essayer la démo · 16 s** à l’accueil pour ouvrir [Ligne de nuit](docs/MONTAGE_PRATIQUE.md). Vous trouverez Beat This! dans **Paramètres → Analyse musicale**. Dans la 0.2.2, **Vérifier Beat This!** contrôle une installation existante. Le bouton **Installer Beat This!** et la démo intégrée arrivent en 0.2.3.
 
 La 0.2.3 permet aussi d’exporter la timeline en XML ou en OpenTimelineIO. Pour DaVinci Resolve, choisissez le XML. Lors de nos essais en OTIO, Resolve a associé un plan au ralenti au mauvais fichier.
 

@@ -33,13 +33,16 @@ Older Microsoft Defender definitions flagged the executable. After updating the 
 
 ## Last Train, from footage to MP4
 
-A train crosses the bridge. At 1.50 seconds, the snare hits and the train appears in the passenger’s eye. Open the project and move that cut two frames earlier. Listen to the difference.
+Watch the train cross the bridge, then look for it in the passenger’s eye. The source reel runs for 24 seconds. The finished edit uses nine.
 
 [![Last Train. Download the 48-second English demo.](docs/brand/preview-en.webp)](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/last-train-en.mp4)
 
 [**Download the video** · MP4 · 48 s](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/last-train-en.mp4) &nbsp; · &nbsp; [**Get the editable project** · ZIP · 10.6 MB](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/Last-Train.zip) &nbsp; · &nbsp; [Follow the guide](docs/FIRST_EDIT.md)
 
 Extract the ZIP, keep all three files together and open `Last-Train.amvproj` from the home screen. You can play and edit the project without installing any AI models.
+
+<details>
+<summary>Find a step in the walkthrough</summary>
 
 | In the video | Try it in the app |
 | --- | --- |
@@ -51,20 +54,22 @@ Extract the ZIP, keep all three files together and open `Last-Train.amvproj` fro
 
 The Studio screens use a sequence prepared for this exercise. The final clip is an export of the project you can download here. [How we made the demo](docs/PROJECT_OVERVIEW.md#last-train)
 
+</details>
+
+### Can you hear the cut?
+
+[Play the three cuts · MP4 · 9 s](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/three-cuts.mp4)
+
+A, B or C? The same three seconds of music play each time. Listen for the snare in the middle. Which cut brings in the reflection right on that hit?
+
 <details>
-<summary>View Shot review, AI Studio and Montage screenshots</summary>
+<summary>Check your answer in slow motion</summary>
 
-Shot review keeps compatible analyses for your next edit. Open it from a project to add a shot straight to the timeline.
+**C** lands on the snare at 1.50 seconds, frame 45. In A, the reflection comes in six frames early. In B, you can still see the bridge when the snare hits.
 
-![The reflection selected from eight shots in Shot review](docs/brand/shots-en.webp)
+![The green playhead reaches cut A at frame 39, C at 45 and B at 51. Each viewer on the left shows the current shot.](docs/brand/timing.webp)
 
-Click a shot below the waveform in AI Studio to open its controls.
-
-![The reflection shot locked in AI Studio](docs/brand/studio-en.webp)
-
-In Montage, trim clips, layer tracks and adjust the sound. Check where the music ends to avoid a stretch of black after the last frame.
-
-![The reflection in the monitor with the playhead on the first cut](docs/brand/edit-en.webp)
+At 30 frames per second, six frames take a fifth of a second. For a subtler change, [try the cut yourself](docs/FIRST_EDIT.md) two frames earlier. Leave the music where it is.
 
 </details>
 
@@ -85,7 +90,7 @@ There’s no single tested memory minimum for every workflow. Performance depend
 
 The downloads above install **0.2.2-alpha.1**. You can already edit on multiple tracks, detect cuts, search by description and revise Studio proposals. Watch the edit before exporting. A short action can slip through or a cut can land on the wrong beat.
 
-You can build **0.2.3** from the `main` branch while it’s in development. Try the [16-second demo](docs/MONTAGE_PRATIQUE.md) from the home screen (guide in French). You’ll find Beat This! in **Settings → Music analysis**. Neither button appears in 0.2.2.
+You can build **0.2.3** from the `main` branch while it’s in development. Try the [16-second demo](docs/MONTAGE_PRATIQUE.md) from the home screen (guide in French). You’ll find Beat This! in **Settings → Music analysis**. In 0.2.2, **Check Beat This!** checks an existing installation. The **Install Beat This!** button and the built-in demo are new in 0.2.3.
 
 In 0.2.3 you can also export a timeline as XML or OpenTimelineIO. Choose XML for DaVinci Resolve. In our OTIO import, Resolve linked one slow-motion shot to the wrong file.
 
