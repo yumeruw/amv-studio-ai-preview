@@ -1,0 +1,90 @@
+.derush-board { min-width: 0; margin-top: 12px; padding-top: 12px; border-top: 1px solid #44394e; }
+.derush-board .analysis-controls { gap: 7px; margin: 0 0 8px; }
+.derush-board .derush-board-bar { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr)); align-items: end; }
+.derush-board-bar label { display: grid; gap: 4px; min-width: 0; color: var(--app-muted); font-size: 13px; }
+.derush-board .derush-board-bar select { width: 100%; max-width: 100%; font-size: 14px; }
+.derush-board .derush-assign input { width: min(220px, 100%); }
+.derush-board .derush-assign select { max-width: min(200px, 100%); }
+.derush-board .derush-compare { padding: 8px; background: #211a2a; border-radius: 6px; }
+.derush-board .derush-compare span { overflow-wrap: anywhere; color: #d3cadf; }
+.derush-board .derush-empty, .derush-board .derush-results-count { color: var(--app-muted); }
+.derush-board .derush-board-pages { font-variant-numeric: tabular-nums; }
+.derush-pagination, .derush-pagination label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.derush-board .derush-pagination input[type="number"] {
+  width: 5.2em;
+  max-width: 100%;
+  min-width: 0;
+  text-align: center;
+  padding-inline: 3px;
+}
+.derush-board .analysis-controls button { max-width: 100%; overflow-wrap: anywhere; }
+.derush-pagination button { display: grid; place-items: center; width: 32px; }
+.derush-pagination button::before { content: ''; width: 7px; height: 7px; border: solid currentColor; border-width: 0 2px 2px 0; }
+.derush-pagination button:first-child::before { transform: translateX(2px) rotate(135deg); }
+.derush-pagination button:last-child::before { transform: translateX(-2px) rotate(-45deg); }
+.derush-board .derush-selected {
+  padding: 7px;
+  background: var(--app-inset);
+  border: 1px solid var(--app-border);
+  border-radius: 7px;
+}
+.derush-board .derush-selected .analysis-controls { margin: 0; }
+.derush-selected .derush-insert-many { margin-left: auto; }
+.derush-board .derush-selected .derush-collections { padding: 0; margin-top: 5px; border: 0; }
+.derush-board .derush-selected .derush-collections > summary {
+  cursor: pointer;
+  color: var(--app-muted);
+  min-height: 28px;
+  padding: 2px 6px;
+}
+.derush-collections > summary::before { content: '▸'; color: var(--app-accent-bright); }
+.derush-collections[open] > summary::before { content: '▾'; }
+.derush-board .derush-selected .derush-assign { margin-top: 6px; }
+.derush-card { position: relative; min-width: 0; display: grid; }
+.derush-card > button { position: relative; padding: 5px 5px 8px; min-width: 0; width: 100%; align-content: start; }
+.derush-board .derush-card[data-checked="true"] > button { border-color: #ba8df1; background: #372449; }
+.derush-card button > :not(.derush-picture) { margin-inline: 3px; overflow-wrap: anywhere; }
+.derush-card button > strong { font-size: 13px; font-variant-numeric: tabular-nums; }
+.derush-picture { position: relative; overflow: hidden; width: 100%; display: grid; aspect-ratio: 16/9; border-radius: 4px; background: #100e15; }
+.derush-picture img, .derush-picture .analysis-thumbnail-placeholder { width: 100%; height: 100%; min-width: 0; }
+.derush-board .derush-picture video { position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; object-fit: contain; pointer-events: none; }
+.derush-picture .derush-hover-frame { position: absolute; inset: 0; }
+.derush-board .derush-card-source { max-width: 100%; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; color: #c3b4ce; }
+.derush-board .derush-pick, .derush-board .derush-star {
+  position: absolute;
+  top: 9px;
+  padding: 0;
+  display: grid;
+  width: 26px;
+  height: 26px;
+  border-radius: 5px;
+  border: 1px solid #eee8ff80;
+  background: #130f1dd9;
+  color: white;
+  cursor: pointer;
+}
+.derush-pick { left: 9px; }
+.derush-star { right: 9px; }
+.derush-card :is(.derush-star, .derush-pick) input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.derush-card label:focus-within { outline: 2px solid #e8c1ff; outline-offset: 2px; }
+.derush-card label span { display: grid; place-items: center; border-radius: 4px; }
+.derush-card .derush-star span { font-size: 19px; line-height: 1; }
+.derush-card .derush-pick input:checked + span { background: #7144b4; font-weight: 700; font-size: 12px; }
+.derush-card .derush-star input:checked + span { color: #ffe083; }
+.derush-card .derush-used { color: #a4e7cd; }
+.derush-card .derush-family { color: #e0b3ff; font-weight: 600; }

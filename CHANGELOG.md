@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.3-alpha.1 (unreleased / en préparation)
+
+### English
+
+- Open the 16-second demo from the home screen. Each click creates a separate project, so you can change a cut and compare it with the original.
+- In Shot review, browse saved analyses before granting access to the videos. You can group similar shots and check short flashes before adding clips to the timeline.
+- AI Studio now lets you use Beat This! to find beats and downbeats. Install it from Settings. For tracks longer than 15 minutes, choose Librosa or the built-in analysis.
+- To keep editing in DaVinci Resolve, export the timeline as XML. OpenTimelineIO is also available, but Resolve linked one slow-motion shot to the wrong file in our OTIO import.
+- On Linux, AMV Studio AI now uses GLib’s Rust bindings 0.22.11, which include the [iterator fix](https://github.com/advisories/GHSA-wrw7-89jp-8q8g).
+- When you build from source, the timeline scroll fix runs only on the exact file we tested. If the file has already been patched, the installer leaves it alone.
+- Windows tests now cover turning off update checks, postponing a download and leaving a project open.
+- If two windows try to save the same project at once, the second save stops. Use **Save as…** to keep both edits.
+
+### Français
+
+- Ouvrez la démo de 16 secondes depuis l’accueil. Chaque clic crée une copie du projet. Vous pouvez déplacer une coupe et comparer le résultat avec l’original.
+- Dans le Dérushage, consultez les analyses enregistrées avant d’autoriser l’accès aux vidéos. Vous pouvez regrouper les plans similaires et vérifier les flashes avant d’ajouter les clips au montage.
+- Le Studio IA peut utiliser Beat This! pour repérer les temps et les débuts de mesure. Installez-le dans les paramètres. Au-delà de 15 minutes, choisissez Librosa ou l’analyse intégrée.
+- Pour poursuivre le montage dans DaVinci Resolve, exportez la timeline en XML. L’export OpenTimelineIO est aussi disponible, mais lors de notre essai en OTIO, Resolve a relié un plan au ralenti au mauvais fichier.
+- Sous Linux, AMV Studio AI utilise désormais la version 0.22.11 de la bibliothèque Rust glib. Elle inclut le [correctif sur les itérateurs](https://github.com/advisories/GHSA-wrw7-89jp-8q8g).
+- Si vous compilez le logiciel, le script vérifie le fichier de la timeline avant de corriger le défilement. Il laisse le fichier intact si le correctif est déjà en place.
+- Les tests Windows vérifient ce qui se passe quand vous désactivez la recherche automatique de mises à jour, reportez un téléchargement ou gardez un projet ouvert.
+- Si deux fenêtres tentent d’enregistrer le même projet en même temps, la seconde sauvegarde s’arrête. Utilisez **Enregistrer sous…** pour garder les deux versions.
+
 ## 0.2.2-alpha.1
 
 Older Microsoft Defender definitions flagged the Windows executable. The detection could not be reproduced after updating them. It was likely a false positive, with no official confirmation from Microsoft.

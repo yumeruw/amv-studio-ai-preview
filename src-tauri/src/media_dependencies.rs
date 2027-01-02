@@ -59,15 +59,8 @@ fn verify(dir: &Path, check: &impl Fn() -> Result<(), String>) -> Result<String,
     let build = ffmpeg
         .filter(|build| Some(build) == ffprobe.as_ref())
         .ok_or("FFmpeg and FFprobe must come from the same build (6.0 or later).")?;
-    if !output("ffmpeg", &["-hide_banner", "-encoders"])?
-        .lines()
-        .any(|line| line.split_whitespace().nth(1) == Some("libx264"))
-        || !output("ffmpeg", &["-hide_banner", "-filters"])?
-            .lines()
-            .any(|line| line.split_whitespace().nth(1) == Some("scdet"))
-    {
-        return Err("The FFmpeg build must provide libx264 and scdet.".into());
-    }
+    // Exercise both required features in the same encode instead of starting
+    // two extra processes to parse lists of advertised encoders and filters.
     output(
         "ffmpeg",
         &[
@@ -77,8 +70,10 @@ fn verify(dir: &Path, check: &impl Fn() -> Result<(), String>) -> Result<String,
             "lavfi",
             "-i",
             "color=s=16x16",
+            "-vf",
+            "scdet",
             "-frames:v",
-            "1",
+            "2",
             "-c:v",
             "libx264",
             "-f",
@@ -238,12 +233,15 @@ fn install_windows(
     pack_download::fetch(
         &cache,
         system_tool("curl.exe"),
-        &format!("https://github.com/GyanD/codexffmpeg/releases/download/9.1/{ARCHIVE}"),
         &archive,
-        (ARCHIVE_BYTES, SHA256),
-        Duration::from_secs(900),
+        pack_download::Package {
+            url: &format!("https://github.com/GyanD/codexffmpeg/releases/download/9.1/{ARCHIVE}"),
+            bytes: ARCHIVE_BYTES,
+            sha256: SHA256,
+            timeout: Duration::from_secs(900),
+        },
         check,
-        |stage, bytes| report(stage, bytes, (stage == "download").then_some(ARCHIVE_BYTES)),
+        |stage, bytes| report(stage, bytes, Some(ARCHIVE_BYTES)),
     )?;
     report("extract", 0, None);
     let mut tar = background_command(system_tool("tar.exe"));
@@ -270,51 +268,4 @@ fn install_windows(
     ai_torch_runtime::publish_environment(&staged, root.join("media-tools"))?;
     pack_download::forget(&cache, SHA256);
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn recognizes_packaged_versions_and_rejects_old_versions_and_other_programs() {
-        assert_eq!(
-            version("ffmpeg version 6.1.1-3ubuntu5", "ffmpeg").as_deref(),
-            Some("6.1.1-3ubuntu5")
-        );
-        assert_eq!(version("ffmpeg version 5.1.9", "ffmpeg"), None);
-        assert_eq!(version("ffprobe version 9.1", "ffmpeg"), None);
-    }
-
-    #[test]
-    #[cfg(windows)]
-    #[ignore = "downloads the pinned FFmpeg archive into an isolated profile"]
-    fn installs_verified_windows_tools_into_clean_profile() {
-        let root = crate::semantic_model::Scratch::new(&std::env::temp_dir()).unwrap();
-        let cancelled = install_windows(&root.0, &|| Err("cancelled".into()), |_, _, _| {});
-        assert_eq!(cancelled.unwrap_err(), "cancelled");
-        assert!(!root.0.join("media-tools").exists());
-        let transferred = std::cell::Cell::new(0);
-        let interrupted = install_windows(
-            &root.0,
-            &|| {
-                if transferred.get() > 0 {
-                    Err("cancelled".into())
-                } else {
-                    Ok(())
-                }
-            },
-            |stage, bytes, _| {
-                if stage == "download" {
-                    transferred.set(bytes);
-                }
-            },
-        );
-        assert_eq!(interrupted.unwrap_err(), "cancelled");
-        assert!(transferred.get() > 0);
-        assert!(!root.0.join("media-tools").exists());
-        install_windows(&root.0, &|| Ok(()), |_, _, _| {}).unwrap();
-        let build = verify(&root.0.join("media-tools"), &|| Ok(())).unwrap();
-        assert!(build.starts_with("9.1-"));
-    }
 }

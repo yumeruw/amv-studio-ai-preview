@@ -35,6 +35,18 @@ export function studioSections(analysis: MusicAnalysis, fps: number): StudioSect
   const ranges = (analysis.sections ?? []).filter(({ start_seconds, end_seconds }) =>
     Number.isFinite(start_seconds) && Number.isFinite(end_seconds) && end_seconds > start_seconds)
     .sort((a, b) => a.start_seconds - b.start_seconds);
+  // Without a structure detector, offer editable blocks aligned to musical
+  // boundaries. Do not invent verse/drop labels or leave a tiny last block.
+  if (!ranges.length && analysis.duration_seconds >= 24) {
+    const markers = analysis.downbeats_seconds?.length ? analysis.downbeats_seconds : analysis.beats_seconds;
+    for (const second of markers ?? []) {
+      if (!Number.isFinite(second) || second < 0 || second > analysis.duration_seconds - 8) continue;
+      const frame = secondsToProjectFrames(second, fps);
+      if (frame - cursor < secondsToProjectFrames(15, fps)) continue;
+      output.push({ id: `gap:${cursor}`, kind: 'unknown', start: cursor, end: frame });
+      cursor = frame;
+    }
+  }
   for (const range of ranges) {
     const start = Math.max(cursor, secondsToProjectFrames(Math.max(0, Math.min(analysis.duration_seconds, range.start_seconds)), fps));
     const finish = Math.min(end, secondsToProjectFrames(Math.min(analysis.duration_seconds, range.end_seconds), fps));

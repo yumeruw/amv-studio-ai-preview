@@ -9,6 +9,7 @@ import { markMontageSourceNotReady, markMontageSourceReady, shouldRearmPlaybackG
 import type { PlaybackGateRequest } from './montageReadiness';
 import type { ProjectDocument } from './projectApi';
 import type { TimelineMonitorClock } from './timelineMonitorClock';
+import { createTransformPreview, transformStyle, type TransformPreview } from './clipTransform';
 
 interface MontageMonitorProps {
   project: ProjectDocument;
@@ -20,9 +21,13 @@ interface MontageMonitorProps {
   playbackRate: number;
   muted: boolean;
   onPlaybackReady?: (ready: boolean) => void;
+  onCancelStart?: () => void;
   onError?: (message: string) => void;
   proxySources?: Record<string, string>;
   onProxyFailure?: (mediaId: string) => void;
+  transformPreview?: TransformPreview;
+  /** Follow an independently running editor clock, without opening sound tracks. */
+  externalDisplay?: boolean;
 }
 
 type PlaybackSourceKind = 'video' | 'audio' | 'image';
@@ -66,9 +71,12 @@ function MontageMediaElement({
   const operationRef = useRef(0);
   const playbackIntentRef = useRef(false);
   const previousPreparation = useRef<{ src: string; seekRevision: number } | null>(null);
-  const trackDrift = useMemo(() => createMontageDriftTracker(playbackRate), [src, seekRevision, playing, playbackRate]);
+  const readyKey = playbackReadyKey(entry);
+  const driftTracker = useRef<ReturnType<typeof createMontageDriftTracker>>(undefined);
   const currentRef = useRef({ sourceSeconds: entry.sourceSeconds, playing, volume, muted, audioAudible: entry.audioAudible, audioGain: entry.audioGain });
   const onErrorRef = useRef(onError);
+  const uiRef = useRef(ui);
+  uiRef.current = ui;
   const onReadyRef = useRef(onReady);
   currentRef.current = { sourceSeconds: entry.sourceSeconds, playing, volume, muted, audioAudible: entry.audioAudible, audioGain: entry.audioGain };
   onErrorRef.current = onError;
@@ -78,36 +86,48 @@ function MontageMediaElement({
     if (!element) return;
     element.preservesPitch = true;
     element.playbackRate = playbackRate;
+    driftTracker.current = createMontageDriftTracker(playbackRate);
   }, [playbackRate, src, seekRevision, playing]);
 
   useEffect(() => {
     const element = elementRef.current;
     if (!element) return;
-    const notifyReady = () => onReadyRef.current(playbackReadyKey(entry));
-    onNotReady(playbackReadyKey(entry));
+    const notifyReady = () => onReadyRef.current(readyKey);
+    onNotReady(readyKey);
     if (element.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) notifyReady();
     element.addEventListener('canplay', notifyReady);
     return () => {
       element.removeEventListener('canplay', notifyReady);
-      onNotReady(playbackReadyKey(entry));
+      // Pausing alone leaves detached media downloading and can exhaust
+      // the local server's connections while scrubbing. A source change
+      // or Strict Mode effect replay still has a connected player.
+      if (!element.isConnected) {
+        element.removeAttribute('src');
+        element.load();
+      }
+      onNotReady(readyKey);
     };
-  }, [entry.clip.id, src, onNotReady]);
+  }, [readyKey, src, onNotReady]);
 
+  // A ripple, trim or undo can change the paused source frame without moving
+  // the timeline cursor. During playback the native clock must keep running.
+  const pausedSourceSeconds = playing ? undefined : entry.sourceSeconds;
   useEffect(() => {
     const element = elementRef.current;
     if (!element) return;
     const operation = ++operationRef.current;
     playbackIntentRef.current = playing;
     const prepared = previousPreparation.current;
+    const { sourceSeconds } = currentRef.current;
     previousPreparation.current = preparing ? { src, seekRevision } : null;
     const preparedFrame = playing && prepared?.src === src && prepared.seekRevision === seekRevision
       && !element.seeking && element.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
-      && Math.abs(element.currentTime - entry.sourceSeconds) <= 0.03;
+      && Math.abs(element.currentTime - sourceSeconds) <= 0.03;
 
     if (!preparedFrame && element.readyState >= HTMLMediaElement.HAVE_METADATA
-      && Number.isFinite(entry.sourceSeconds)
-      && Math.abs(element.currentTime - entry.sourceSeconds) > 1e-5) {
-      try { element.currentTime = Math.max(0, entry.sourceSeconds); } catch { /* Wait for media metadata. */ }
+      && Number.isFinite(sourceSeconds)
+      && Math.abs(element.currentTime - sourceSeconds) > 1e-5) {
+      try { element.currentTime = Math.max(0, sourceSeconds); } catch { /* Wait for media metadata. */ }
     }
 
     if (!playing) {
@@ -134,7 +154,7 @@ function MontageMediaElement({
         () => operationRef.current === operation,
         () => playbackIntentRef.current && currentRef.current.playing,
         () => element.pause(),
-        () => onErrorRef.current(ui('monitorPlayFailed', { value: entry.media?.name ?? ui('thisMedia') })),
+        () => onErrorRef.current(uiRef.current('monitorPlayFailed', { value: entry.media?.name ?? uiRef.current('thisMedia') })),
       );
     };
 
@@ -148,7 +168,7 @@ function MontageMediaElement({
       element.removeEventListener('canplay', start);
       element.pause();
     };
-  }, [entry.clip.id, entry.media?.name, playing, preparing, seekRevision, src]);
+  }, [entry.clip.id, entry.clip.playback_rate, entry.media?.name, pausedSourceSeconds, playing, preparing, seekRevision, src]);
 
   useEffect(() => {
     const element = elementRef.current;
@@ -159,12 +179,14 @@ function MontageMediaElement({
 
   useEffect(() => {
     const element = elementRef.current;
-    if (!element || !playing) return;
+    const trackDrift = driftTracker.current;
+    if (!element || !playing || !trackDrift) return;
     const drift = element.currentTime - entry.sourceSeconds;
-    const nextRate = trackDrift(performance.now(), drift,
-      !element.paused && !element.seeking && !element.ended && element.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA);
+    // At 4× clip speed and 4× transport speed the element is already at its maximum.
+    const nextRate = Math.min(16, Math.max(0.0625, trackDrift(performance.now(), drift,
+      !element.paused && !element.seeking && !element.ended && element.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA)));
     if (nextRate !== element.playbackRate) element.playbackRate = nextRate;
-  }, [entry.sourceSeconds, playing, trackDrift]);
+  }, [entry.sourceSeconds, playing]);
 
   const handleMetadata = () => {
     const element = elementRef.current;
@@ -187,7 +209,8 @@ function MontageMediaElement({
     return <video
       ref={elementRef as React.RefObject<HTMLVideoElement>}
       className="montage-composite-layer"
-      style={{ zIndex, opacity: preparing ? 0 : undefined }}
+      data-montage-clip={entry.clip.id}
+      style={{ zIndex, ...transformStyle(entry.clip.transform, preparing) }}
       src={src}
       preload="auto"
       playsInline
@@ -249,7 +272,8 @@ function MontageImageElement({ entry, src, zIndex, preparing, onReady, onNotRead
   return <img
     key={entry.clip.id}
     className="montage-composite-layer"
-    style={{ zIndex, opacity: preparing ? 0 : undefined }}
+    data-montage-clip={entry.clip.id}
+    style={{ zIndex, ...transformStyle(entry.clip.transform, preparing) }}
     src={src}
     alt=""
     draggable={false}
@@ -263,35 +287,36 @@ function MontageImageElement({ entry, src, zIndex, preparing, onReady, onNotRead
 }
 
 const noProxySources: Record<string, string> = {};
+const noPreview = createTransformPreview();
 
-function MontageMonitor({ project, sessionId, timeClock, playing, seekRevision, volume, playbackRate, muted, onPlaybackReady, onError, proxySources = noProxySources, onProxyFailure }: MontageMonitorProps) {
+function MontageMonitor({ project, sessionId, timeClock, playing, seekRevision, volume, playbackRate, muted, onPlaybackReady, onCancelStart, onError, proxySources = noProxySources, onProxyFailure, transformPreview = noPreview, externalDisplay = false }: MontageMonitorProps) {
   const ui = useInterfaceText();
+  const draft = useSyncExternalStore(transformPreview.subscribe, transformPreview.read, transformPreview.read);
   const time = useSyncExternalStore(timeClock.subscribe, timeClock.getSnapshot, timeClock.getSnapshot);
   const monitorProject = useMemo(() => ({ ...project, media: project.media.map((media) => { const path = proxySources[media.id]; return path ? { ...media, path } : media; }) }), [project, proxySources]);
   const resolvePlayback = useMemo(() => prepareTimelinePlayback(monitorProject), [monitorProject]);
   const snapshot = useMemo(() => resolvePlayback(time, playing ? playbackRate : 0), [resolvePlayback, time, playing, playbackRate]);
-  const entries = useMemo(() => [...snapshot.visualLayers, ...snapshot.audioSources], [snapshot]);
-  const activeEntriesRef = useRef(entries);
-  activeEntriesRef.current = entries;
+  const entries = useMemo(() => externalDisplay ? snapshot.visualLayers
+    : [...snapshot.visualLayers, ...snapshot.audioSources], [snapshot, externalDisplay]);
   const [urls, setUrls] = useState<Record<string, string>>({});
   const [unsupportedSources, setUnsupportedSources] = useState<Set<string>>(() => new Set());
   const cacheRef = useRef(new Map<string, Promise<string>>());
   const mountedRef = useRef(true);
-  const [gateTargets, setGateTargets] = useState<string[]>([]);
   const [readyClipIds, setReadyClipIds] = useState<string[]>([]);
-  const [gatePrepared, setGatePrepared] = useState(false);
-  const [playbackGateOpen, setPlaybackGateOpen] = useState(false);
-  const previousGateRequestRef = useRef<PlaybackGateRequest | null>(null);
+  const [lookupFailures, setLookupFailures] = useState<{ gate: PlaybackGateRequest; ids: string[] }>();
+  const [openedFor, setOpenedFor] = useState<PlaybackGateRequest | null>(null);
   const errorCallbackRef = useRef(onError);
   const playbackReadyCallbackRef = useRef(onPlaybackReady);
   errorCallbackRef.current = onError;
   playbackReadyCallbackRef.current = onPlaybackReady;
   const markPlaybackReady = useCallback((clipId: string) => {
+    if (externalDisplay) return;
     setReadyClipIds((current) => markMontageSourceReady(current, clipId));
-  }, []);
+  }, [externalDisplay]);
   const markPlaybackNotReady = useCallback((clipId: string) => {
+    if (externalDisplay) return;
     setReadyClipIds((current) => markMontageSourceNotReady(current, clipId));
-  }, []);
+  }, [externalDisplay]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -303,44 +328,67 @@ function MontageMonitor({ project, sessionId, timeClock, playing, seekRevision, 
   const requestedKey = requestedSourceKeys.join('|');
   const activePlaybackIds = entries.map(playbackReadyKey);
   const activePlaybackKey = activePlaybackIds.join('|');
+  const gateRequest = useMemo(() => ({ playing, seekRevision, activePlaybackKey }), [playing, seekRevision, activePlaybackKey]);
+  const activeRef = useRef({ entries, gateRequest });
+  activeRef.current = { entries, gateRequest };
+  // While waiting, only the current sources matter. A muted or replaced track
+  // may never become ready. Once running, let cuts pass without stopping the clock.
+  const playbackGateOpen = !shouldRearmPlaybackGate(openedFor, gateRequest);
+  // An unreadable source can be skipped for this start. Unlike a mounted
+  // element, it has no cleanup that would revoke readiness on a later retry.
+  const settledIds = lookupFailures?.gate === gateRequest ? [...readyClipIds, ...lookupFailures.ids] : readyClipIds;
+  const canStart = playing && !playbackGateOpen && areTimelineSourcesReady(activePlaybackIds, settledIds);
+  const waiting = !externalDisplay && !!onCancelStart && playing && !playbackGateOpen && !canStart;
+  const [delayed, setDelayed] = useState(false);
+  const cancelled = useRef<PlaybackGateRequest | null>(null);
+  const cancelStart = (timeout: boolean) => {
+    if (!waiting) return;
+    cancelled.current = gateRequest;
+    const blocked = new Set(entries.filter(entry => !readyClipIds.includes(playbackReadyKey(entry))).map(sourceKey));
+    for (const key of blocked) cacheRef.current.delete(key);
+    setUrls(current => Object.fromEntries(Object.entries(current).filter(([key]) => !blocked.has(key))));
+    onCancelStart?.();
+    if (timeout) errorCallbackRef.current?.(ui('monitorTimeout'));
+  };
+  const cancelRef = useRef(cancelStart);
+  cancelRef.current = cancelStart;
+  useEffect(() => {
+    setDelayed(false);
+    if (!waiting) return;
+    const hint = window.setTimeout(() => setDelayed(true), 1200);
+    const timeout = window.setTimeout(() => cancelRef.current(true), 20000);
+    return () => { window.clearTimeout(hint); window.clearTimeout(timeout); };
+  }, [waiting, seekRevision, activePlaybackKey]);
 
   useEffect(() => {
     setUnsupportedSources(new Set());
     cacheRef.current.clear();
+    cancelled.current = null;
     setUrls({});
   }, [project.id, sessionId]);
 
   useEffect(() => {
+    if (!unsupportedSources.size) return;
     for (const entry of entries) {
       if (unsupportedSources.has(sourceKey(entry))) markPlaybackReady(playbackReadyKey(entry));
     }
-  }, [activePlaybackKey, unsupportedSources, markPlaybackReady]);
+  }, [entries, unsupportedSources, markPlaybackReady]);
 
   useEffect(() => {
-    const previous = previousGateRequestRef.current;
-    const current = { playing, seekRevision, activePlaybackKey };
-    previousGateRequestRef.current = current;
-    if (!shouldRearmPlaybackGate(previous, current)) return;
-    if (!playing) {
-      setGateTargets([]);
-      setGatePrepared(false);
-      setPlaybackGateOpen(true);
-      playbackReadyCallbackRef.current?.(true);
-      return;
-    }
-    setGateTargets(activePlaybackIds);
-    setGatePrepared(true);
-    setPlaybackGateOpen(false);
-    playbackReadyCallbackRef.current?.(false);
-  }, [playing, seekRevision, activePlaybackKey]);
+    // Only the editor can pause the clock until all initial sources are ready.
+    // On a second screen a late clip may unmount before it ever fires canplay.
+    if (externalDisplay || playbackGateOpen) return;
+    if (!gateRequest.playing) setOpenedFor(null);
+    else if (canStart) setOpenedFor(gateRequest);
+    playbackReadyCallbackRef.current?.(!gateRequest.playing || canStart);
+  }, [gateRequest, canStart, playbackGateOpen, externalDisplay]);
 
   useEffect(() => {
-    if (!playing || !gatePrepared || !areTimelineSourcesReady(gateTargets, readyClipIds)) return;
-    setPlaybackGateOpen(true);
-    playbackReadyCallbackRef.current?.(true);
-  }, [playing, gatePrepared, gateTargets, readyClipIds]);
-
-  useEffect(() => {
+    // Pausing removes the preloaded shots. Only a new seek, edit to the
+    // current shot, or explicit Play should retry a cancelled lookup.
+    if (!playing && cancelled.current?.activePlaybackKey === activePlaybackKey
+      && cancelled.current.seekRevision === seekRevision) return;
+    cancelled.current = null;
     const timer = window.setTimeout(() => {
       for (const entry of requestedEntries) {
         const media = entry.media;
@@ -355,32 +403,43 @@ function MontageMonitor({ project, sessionId, timeClock, playing, seekRevision, 
             : media.media_type === 'audio'
               ? allowAudioPreview(media.path, sessionId)
               : allowImagePreview(media.path, sessionId);
-        const cached = request.then((path) => playableMediaUrl(path, sessionId));
-        cacheRef.current.set(key, cached);
-        void cached.then((url) => {
-          if (mountedRef.current && cacheRef.current.get(key) === cached) {
+        cacheRef.current.set(key, request);
+        const isCurrent = () => mountedRef.current && cacheRef.current.get(key) === request;
+        void request.then(async (path) => {
+          if (!isCurrent()) return;
+          const url = await playableMediaUrl(path, sessionId);
+          if (isCurrent()) {
             setUrls((current) => current[key] ? current : { ...current, [key]: url });
           }
         }).catch((cause: unknown) => {
-          if (!mountedRef.current || cacheRef.current.get(key) !== cached) return;
+          if (!isCurrent()) return;
           cacheRef.current.delete(key);
-          const activeEntries = activeEntriesRef.current.filter((active) => sourceKey(active) === key);
+          const { entries: currentEntries, gateRequest: gate } = activeRef.current;
+          const activeEntries = currentEntries.filter((active) => sourceKey(active) === key);
           if (activeEntries.length === 0) return;
           const message = errorMessage(cause, ui('monitorMediaLoadFailed', { value: media.name }));
           if (proxySources[media.id]) {
             onProxyFailure?.(media.id);
             errorCallbackRef.current?.(ui('inaccessibleProxy'));
           } else errorCallbackRef.current?.(message);
-          for (const active of activeEntries) markPlaybackReady(playbackReadyKey(active));
+          if (!externalDisplay && gate.playing) {
+            const failedIds = activeEntries.map(playbackReadyKey);
+            setLookupFailures(previous => ({
+              gate, ids: previous?.gate === gate ? [...previous.ids, ...failedIds] : failedIds,
+            }));
+          }
         });
       }
     }, playing ? 0 : 45);
     return () => window.clearTimeout(timer);
     // The joined key avoids re-running for every timeline clock tick while a clip remains active.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requestedKey, project.id, sessionId, playing, markPlaybackReady, proxySources]);
+  }, [requestedKey, activePlaybackKey, seekRevision, project.id, sessionId, playing, externalDisplay, proxySources]);
 
   const renderMedia = (entry: ActiveTimelineMedia, kind: PlaybackSourceKind, visualStackIndex = 0, preparing = false) => {
+    if (draft && draft.clip === entry.clip) {
+      entry = { ...entry, clip: { ...entry.clip, transform: draft.transform } };
+    }
     const media = entry.media;
     if (!media || media.missing) return null;
     const key = sourceKey(entry);
@@ -402,12 +461,12 @@ function MontageMonitor({ project, sessionId, timeClock, playing, seekRevision, 
       entry={entry}
       src={src}
       kind={kind}
-      playing={!preparing && playing && playbackGateOpen}
+      playing={!preparing && playing && (externalDisplay || playbackGateOpen)}
       preparing={preparing}
       seekRevision={seekRevision}
       volume={volume}
       playbackRate={playbackRate * (entry.clip.playback_rate ?? 1)}
-      muted={muted || preparing}
+      muted={muted || preparing || externalDisplay}
       zIndex={visualStackIndex}
       onReady={markPlaybackReady}
       onNotReady={markPlaybackNotReady}
@@ -426,7 +485,10 @@ function MontageMonitor({ project, sessionId, timeClock, playing, seekRevision, 
   return <div className="montage-monitor-output" aria-label={ui('monitorOutput')}>
     {[...snapshot.visualLayers, ...snapshot.upcomingVisuals].map((entry, index) =>
       renderMedia(entry, entry.media?.media_type === 'image' ? 'image' : 'video', index + 1, index >= snapshot.visualLayers.length))}
-    {snapshot.audioSources.map((entry) => renderMedia(entry, 'audio'))}
+    {!externalDisplay && snapshot.audioSources.map((entry) => renderMedia(entry, 'audio'))}
+    {waiting && delayed && <div className="montage-monitor-pending" role="status">
+      {ui('openingMedia')} <button type="button" onClick={() => cancelStart(false)}>{ui('cancel')}</button>
+    </div>}
   </div>;
 }
 

@@ -6,7 +6,26 @@ import { createLocalizer, type Locale, type MessageCatalog } from './localizatio
 // Older timeline helpers and IPC commands return text. Match their messages
 // at the presentation boundary and keep subprocess output for diagnostics.
 export const operationMessages = {
-  transnetUnavailable: ['Ce build ne prend pas en charge les poids TransNetV2.', 'This build does not support TransNetV2 weights.'],
+  beatThisUnavailable: ['Installez Beat This! dans Paramètres → Analyse musicale, ou choisissez un autre moteur.', 'Install Beat This! in Settings → Music analysis, or choose another engine.'],
+  beatThisModelInvalid: ['Un modèle Beat This! est incomplet ou modifié. Réparez Beat This! dans les paramètres.', 'A Beat This! model is incomplete or modified. Repair Beat This! in Settings.'],
+  beatThisVerificationFailed: ['Beat This! n’a pas reconnu le rythme de test. Vérifiez les modèles.', 'Beat This! could not detect the test rhythm. Check the models.'],
+  beatThisTooLong: ['Beat This! accepte les morceaux de 15 minutes maximum. Choisissez un autre moteur pour ce morceau.', 'Beat This! supports tracks up to 15 minutes. Choose another engine for this track.'],
+  beatThisInvalidAudio: ['Le son décodé est vide ou incomplet. Vérifiez votre fichier.', 'The decoded audio is empty or incomplete. Check your file.'],
+  transnetUnavailable: ['Cette version ne prend pas en charge TransNetV2. Choisissez un autre détecteur.', 'This version doesn’t support TransNetV2. Choose a different shot detector.'],
+  transnetMissing: ['Installez ou réparez TransNetV2 dans Paramètres → Détection des plans. Vous pouvez aussi choisir FFmpeg.', 'Install or repair TransNetV2 in Settings → Shot detection. You can also choose FFmpeg.'],
+  visualModuleMissing: ['Installez le module visuel dans Paramètres → Mouvement et intensité.', 'Install the visual module in Settings → Motion and intensity.'],
+  torchCpuMissing: ['Installez PyTorch CPU dans Paramètres → Détection des plans pour utiliser le détecteur hybride.', 'Install PyTorch CPU in Settings → Shot detection to use the hybrid detector.'],
+  visualAnalysisBusy: ['Une analyse ou une installation est en cours. Attendez la fin avant de réessayer.', 'An analysis or installation is running. Wait for it to finish and try again.'],
+  sourceChanged: ['La vidéo ou ses coupes ont changé pendant l’analyse. Vérifiez le fichier, puis relancez l’analyse.', 'The video or its cuts changed during analysis. Check the file and run the analysis again.'],
+  shotLibraryFull: ['La bibliothèque de plans est pleine. Dans le Dérushage, mettez les analyses inutilisées à la corbeille.', 'The shot library is full. In Shot review, move unused analyses to the trash.'],
+  shotIndexTooLarge: ['Cette vidéo dépasse la taille maximale d’analyse. Essayez de l’analyser en plusieurs extraits.', 'The analysis for this video is too large. Try analyzing shorter excerpts.'],
+  shotIndexWriteFailed: ['Impossible d’enregistrer l’analyse. Vérifiez l’espace disponible sur le disque.', 'Couldn’t save the analysis. Check your free disk space.'],
+  shotIndexNeeded: ['Dans le Dérushage, cochez « Détecter les plans » et lancez l’analyse de cette vidéo.', 'In Shot review, select “Detect shots” and run the analysis for this video.'],
+  motionTooLong: ['L’analyse du mouvement accepte les vidéos d’une heure maximum. Utilisez un extrait plus court ou décochez « Mouvement et intensité ».', 'Motion analysis supports videos up to one hour. Use a shorter excerpt or turn off “Motion and intensity”.'],
+  siglipMissing: ['Installez SigLIP 2 dans Paramètres → Compréhension des images pour rechercher des plans par description.', 'Install SigLIP 2 in Settings → Image understanding to find shots by description.'],
+  siglipTooManyShots: ['SigLIP 2 accepte jusqu’à 4 096 plans par vidéo. Essayez un extrait plus court.', 'SigLIP 2 supports up to 4,096 shots per video. Try a shorter excerpt.'],
+  shotDescriptionLength: ['Décrivez le plan en 1 à 400 caractères.', 'Describe the shot in 1 to 400 characters.'],
+  noVideoStream: ['Ce fichier ne contient aucune piste vidéo. Choisissez un autre fichier.', 'This file has no video track. Choose another file.'],
   mediaToolsUnavailable: ['FFmpeg et FFprobe sont indisponibles. Vérifiez les outils multimédias dans Paramètres.', 'FFmpeg and FFprobe are unavailable. Check Media tools in Settings.'],
   mediaStreamUnavailable: ['Le lecteur local n’a pas pu démarrer.', 'The local media player could not start.'],
   mediaInstallUnavailable: ['Installez FFmpeg depuis le gestionnaire de paquets de votre système.', 'Install FFmpeg through your system’s package manager.'],
@@ -15,6 +34,8 @@ export const operationMessages = {
   projectAlreadyExists: ["Ce chemin contient déjà un fichier projet. Choisissez un autre emplacement.","A project file already exists at this path. Choose another location."],
   projectSaveConflict: ["Le fichier projet a changé sur le disque. Utilisez « Enregistrer sous… » pour conserver vos modifications.","The project file changed on disk. Use Save as to keep your changes."],
   projectReadFailed: ["Impossible de lire le fichier projet.","Could not read the project file."],
+  projectInvalid: ["Le fichier du projet est incomplet ou contient des données incohérentes. Essayez d’ouvrir une copie de sauvegarde.", "The project file is incomplete or contains conflicting data. Try opening a backup."],
+  legacyProjectInvalid: ["La conversion de cet ancien projet risquerait de faire perdre des données. Le fichier est resté intact. Essayez d’ouvrir une copie de sauvegarde.", "Converting this older project could cause data loss. The file is unchanged. Try opening a backup."],
   projectVersionUnsupported: ["Cette version du format de projet n’est pas prise en charge.","This project file format version is unsupported."],
   projectSettingsUnsupported: ["La résolution ou la cadence de ce projet n’est pas prise en charge.","This project’s resolution or frame rate is unsupported."],
   sessionUnavailable: ["La session du projet n’est plus disponible. Rouvrez le projet.","The project session is unavailable. Reopen the project."],
@@ -24,6 +45,7 @@ export const operationMessages = {
   recoveryInvalid: ["La copie de récupération est illisible ou incompatible.","The recovery copy is unreadable or incompatible."],
   recoveryStorageUnavailable: ["L’espace de récupération est inaccessible.","Recovery storage is inaccessible."],
   wavTruncated: ["Ce WAV est incomplet. Essayez une nouvelle copie du fichier ou récupérez l’audio disponible.","This WAV file is incomplete. Try a fresh copy or recover the available audio."],
+  mediaConsentUnavailable: ["Impossible d’ouvrir la demande d’accès aux vidéos. Relancez l’action pour réessayer.", "Couldn’t open the video access request. Try the action again."],
   mediaPreviewDenied: ["L’accès à ce média est refusé pour l’aperçu.", "Access to this media file is denied for preview."],
   derushIndexMissing: ['L’analyse d’origine est introuvable ou illisible.', 'The original analysis is missing or unreadable.'],
   derushIdentityMismatch: ['Impossible de vérifier que ce fichier est la vidéo d’origine. L’ancienne analyse est conservée.', 'The selected file could not be verified as the original video. The existing analysis is kept.'],
@@ -36,10 +58,10 @@ export const operationMessages = {
   fileUnavailable: ["Le fichier est introuvable ou inaccessible. Vérifiez son emplacement.","The file is missing or inaccessible. Check its location."],
   ffmpegUnavailable: ["FFmpeg ou FFprobe est indisponible. Vérifiez les composants dans Paramètres.","FFmpeg or FFprobe is unavailable. Check the components in Settings."],
   shotDetectorUnavailable: ["Le détecteur de plans est indisponible. Vérifiez ses composants dans Paramètres.","The shot detector is unavailable. Check its components in Settings."],
-  shotIndexChanged: ['L’index des plans a changé ou ne peut plus être lu. Réindexez la vidéo.', 'The shot index changed or could not be read. Reindex the video.'],
+  shotIndexChanged: ['L’analyse enregistrée a changé ou est illisible. Relancez la détection des plans.', 'The saved analysis changed or can’t be read. Run shot detection again.'],
   shotAnalysisBusy: ['Une détection de plans est déjà en cours.', 'Shot detection is already running.'],
   motionUnavailable: ['Le mouvement n’a pas pu être analysé pour cette vidéo.', 'Could not analyze motion for this video.'],
-  decoderUnsupported: ['NVDEC ne peut pas lire cette vidéo. Utilisez le profil CPU.', 'NVDEC can’t decode this video. Use the CPU profile.'],
+  decoderUnsupported: ['NVDEC ne peut pas lire cette vidéo. Choisissez CPU dans Réglages avancés → Matériel.', 'NVDEC can’t decode this video. Use the CPU profile under Advanced settings → Hardware.'],
   decoderFailed: ['FFmpeg n’a pas pu lire cette vidéo.', 'FFmpeg could not decode this video.'],
   audioRangeInvalid: ['Choisissez un fichier audio lisible entre 2 secondes et 20 minutes.', 'Choose a playable audio file between 2 seconds and 20 minutes.'],
   cudaUnavailable: ['CUDA est indisponible. Vérifiez le pilote NVIDIA et le module CUDA dans Paramètres.', 'CUDA is unavailable. Check your NVIDIA driver and CUDA pack in Settings.'],
@@ -130,13 +152,26 @@ const legacyMessages = new Map<string, string>([
   ["Aucun plan ne couvre cet intervalle.","No shot covers this interval."],
   ["Ce dossier contient plus de 500 vidéos. Sélectionnez des fichiers ou un dossier plus petit.","This folder contains more than 500 videos. Select individual files or a smaller folder."],
   ["La disponibilité de ce détecteur reste à vérifier.","This detector’s availability still needs to be checked."],
-  ["Ce build ne propose pas le pack privé TransNetV2.","This build does not provide the private TransNetV2 pack."],
 ]);
 
 const INCOMPLETE_WAV = /^Ce WAV est incomplet\b/;
 
 const backendMessages = [
-  [/^transnetUnavailable$/, 'transnetUnavailable'],
+  [/^transnetUnavailable$|^Ce build ne (?:propose pas|prend pas en charge) le pack privé TransNetV2/, 'transnetUnavailable'],
+  [/^(?:Les poids TransNetV2 sont|Poids TransNetV2 absents|Empreinte des poids TransNetV2 incorrecte)/, 'transnetMissing'],
+  [/^Module visuel Python et OpenCV absent/, 'visualModuleMissing'],
+  [/^Runtime PyTorch CPU absent/, 'torchCpuMissing'],
+  [/^Une analyse visuelle (?:ou une installation )?est (?:déjà )?en cours/, 'visualAnalysisBusy'],
+  [/^(?:Les coupes ou le média ont changé|La vidéo a changé) pendant l’analyse/, 'sourceChanged'],
+  [/^La bibliothèque (?:sémantique )?a atteint sa limite de stockage/, 'shotLibraryFull'],
+  [/^(?:Cette source dépasse la taille d’index|L’index visuel dépasse la taille|Les images temporaires dépassent la limite)/, 'shotIndexTooLarge'],
+  [/^Impossible (?:de publier l’index vidéo|d’enregistrer l’index sémantique)/, 'shotIndexWriteFailed'],
+  [/^Index de coupes indisponible/, 'shotIndexNeeded'],
+  [/^(?:Analyse du mouvement indisponible : )?L’analyse du mouvement est limitée à une heure/, 'motionTooLong'],
+  [/^Installez SigLIP 2 dans Paramètres/, 'siglipMissing'],
+  [/^Cette source dépasse la limite de 4096 plans pour SigLIP 2/, 'siglipTooManyShots'],
+  [/^Saisissez une description de 1 à 400 caractères/, 'shotDescriptionLength'],
+  [/^La source ne contient pas de flux vidéo/, 'noVideoStream'],
   [/^mediaToolsUnavailable$/, 'mediaToolsUnavailable'],
   [/^mediaInstallUnavailable$/, 'mediaInstallUnavailable'],
   [/^mediaStreamUnavailable$/, 'mediaStreamUnavailable'],
@@ -146,15 +181,17 @@ const backendMessages = [
   [/^Project file (?:changed on disk|content no longer matches)/, 'projectSaveConflict'],
   [/^Could not read project:|^Could not resolve project file path:/, 'projectReadFailed'],
   [/^Unsupported project schema version/, 'projectVersionUnsupported'],
+  [/^(?:Version 1 project is invalid|Invalid version 1 project)/, 'legacyProjectInvalid'],
+  [/^(?:Project JSON is invalid|Project document is invalid|Project file is not valid UTF-8)/, 'projectInvalid'],
   [/^Unsupported project (?:resolution|FPS)$/, 'projectSettingsUnsupported'],
   [/^Unknown project session|^Project session registry is unavailable/, 'sessionUnavailable'],
   [/^Recovery snapshot no longer exists$/, 'recoveryMissing'],
   [/^Recovery storage (?:is full|limit reached)/, 'recoveryStorageFull'],
   [/^Recovery snapshot is too large/, 'recoveryTooLarge'],
   [/^Recovery snapshot is corrupt|^Unsupported recovery snapshot version/, 'recoveryInvalid'],
-  [/^Recovery storage is unavailable:/, 'recoveryStorageUnavailable'],
+  [/^Recovery storage is unavailable:|^Could not (?:create (?:temporary recovery file|recovery directory)|write recovery snapshot|publish recovery snapshot|inspect recovery storage)/, 'recoveryStorageUnavailable'],
   [INCOMPLETE_WAV, 'wavTruncated'],
-  [/^mediaPreviewDenied$|^L’accès au fichier est refusé pour l’aperçu\.|^Le média audio n’est pas autorisé pour l’aperçu\./, 'mediaPreviewDenied'],
+  [/^mediaPreviewDenied$|^L’accès au fichier est refusé pour l’aperçu\.|^(?:Le média audio n’est pas autorisé|La vidéo n’est pas autorisée) pour l’aperçu\./, 'mediaPreviewDenied'],
   [/^L’emplacement de la copie WAV récupérée est invalide\./, 'recoveredWaveLocationInvalid'],
   [/^(?:La vidéo|Le projet|L['’]audio|L['’]image) est introuvable ou inaccessible/, 'fileUnavailable'],
   [/^(?:FFmpeg|FFprobe) (?:introuvable|indisponible|is not available)/i, 'ffmpegUnavailable'],
@@ -164,8 +201,8 @@ const backendMessages = [
   [/^Le profil NVDEC accepte/, 'decoderUnsupported'],
   [/^(?:Le décodage FFmpeg|FFmpeg n’a pas décodé|Aucune image vidéo analysée)/, 'decoderFailed'],
   [/Audio invalide ou hors de la plage d’analyse/, 'audioRangeInvalid'],
-  [/CUDA 12\.8 indisponible|Aucun GPU n’a réussi le test CUDA/, 'cudaUnavailable'],
-  [/^missingIndex$/, 'missingContentIndex'],
+  [/CUDA 12\.8 indisponible|Aucun GPU n’a réussi le test CUDA|^Runtime PyTorch CUDA absent/, 'cudaUnavailable'],
+  [/^missingIndex$|^Indexe d’abord le contenu de cette vidéo/, 'missingContentIndex'],
   [/^(?:Le média .+ ne peut pas être placé sur une piste|Déposez ce média sur une piste)/, 'timelineWrongTrack'],
 ] as const satisfies readonly (readonly [RegExp, keyof typeof operationMessages])[];
 
@@ -220,7 +257,10 @@ export function presentOperationError(error: unknown, fallback: string, locale: 
   const details = operationDiagnostic(error);
   if (!details || details === fallback) return { summary: fallback };
   const { t } = createLocalizer(locale, operationMessages);
-  if (/^(?:derush(?:IndexMissing|IdentityMismatch|DestinationIndexed)|storage(?:FileUnavailable|TrashUnavailable|ProjectOpen|PlanChanged))$/.test(details)) {
+  if (/^beatThis(?:Unavailable|ModelInvalid|VerificationFailed|TooLong|InvalidAudio)$/.test(details)) {
+    return { summary: t(details as keyof typeof operationMessages) };
+  }
+  if (/^(?:mediaPreviewDenied|mediaConsentUnavailable|derush(?:IndexMissing|IdentityMismatch|DestinationIndexed)|storage(?:FileUnavailable|TrashUnavailable|ProjectOpen|PlanChanged))$/.test(details)) {
     return { summary: t(details as keyof typeof operationMessages) };
   }
   const known = staticInterfaceErrors.get(details);

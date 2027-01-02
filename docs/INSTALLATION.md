@@ -1,10 +1,18 @@
 # Installer AMV STUDIO AI · Install AMV STUDIO AI
 
+Les installateurs ci-dessous proposent la **0.2.2-alpha.1**. La branche `main` contient les sources de la 0.2.3 en développement.
+
+The installers below give you **0.2.2-alpha.1**. The `main` branch contains the development version of 0.2.3.
+
 ## Windows desktop installation
 
 **Français.** Sur Windows x64, ouvrez le `-setup.exe` ou le `.msi`. Si WebView2 manque, l’installateur lance le programme Microsoft Evergreen en ligne. Au premier lancement, l’assistant vérifie FFmpeg et FFprobe et peut préparer une copie privée si nécessaire.
 
 **English.** On Windows x64, open the `-setup.exe` or `.msi`. If WebView2 is missing, the installer runs Microsoft’s online Evergreen bootstrapper. On first launch, setup checks FFmpeg and FFprobe and can prepare a private copy if needed.
+
+**Agent IA local facultatif.** Sous Windows, si l’agent signale que Visual C++ manque, installez ou réparez le [redistribuable Microsoft Visual C++ x64](https://aka.ms/vc14/vc_redist.x64.exe), puis relancez votre demande. Les fichiers du modèle restent utilisables. Le montage classique reste disponible pendant ce temps.
+
+**Optional local AI agent.** On Windows, if the agent reports a missing runtime, install or repair the [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vc14/vc_redist.x64.exe) and retry your request. You can keep editing and reuse the downloaded model.
 
 Les installateurs distribués pour cette préversion n’ont pas de signature Authenticode. Windows peut indiquer que l’éditeur est inconnu. La vérification des mises à jour signées par Tauri est décrite plus bas.
 
@@ -14,9 +22,9 @@ The installers for this preview have no Authenticode signature. Windows may iden
 
 ### Terminal Windows · Windows terminal
 
-Choisissez `exe` ou `msi`. Pour une autre préversion, utilisez le tag et le nom du fichier de sa page GitHub.
+Choisissez `exe` pour installer l’application sur votre compte ou `msi` pour tous les utilisateurs. Le MSI demande des droits d’administrateur. Pour une autre préversion, utilisez le tag et le nom du fichier de sa page GitHub.
 
-Choose `exe` or `msi`. For another preview, use the tag and filenames listed on its GitHub release page.
+Choose `exe` to install the app for your account or `msi` for all users. The MSI requires administrator privileges. For another preview, use the tag and filenames listed on its GitHub release page.
 
 ```powershell
 $release = 'https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1'
@@ -69,13 +77,17 @@ sha256sum --check AMV-SHA256SUM.txt
 if [ "$format" = deb ]; then
   sudo apt install "./$asset"
 else
-  sudo apt install libfuse2t64 ffmpeg libwebkit2gtk-4.1-0 libgtk-3-0t64 \
+  sudo apt install fuse3 libfuse2t64 ffmpeg libwebkit2gtk-4.1-0 libgtk-3-0t64 \
     libayatana-appindicator3-1 gstreamer1.0-libav gstreamer1.0-plugins-good \
     ca-certificates curl tar xdg-utils
   chmod +x "$asset"
   "./$asset"
 fi
 ```
+
+Si l’AppImage signale que `fusermount` est introuvable, installez `fuse3` sur Ubuntu 24.04. Si le système interdit le montage, lancez le fichier vérifié en mode extraction avec `APPIMAGE_EXTRACT_AND_RUN=1 "./$asset"` dans le même terminal.
+
+If the AppImage reports that it cannot find `fusermount`, install `fuse3` on Ubuntu 24.04. If the system blocks mounting, run the verified file in extraction mode with `APPIMAGE_EXTRACT_AND_RUN=1 "./$asset"` in the same terminal.
 
 Sur une installation minimale, installez d’abord `curl` et `ca-certificates` depuis APT. Pour contrôler le décodage H.264/AAC, installez `gstreamer1.0-tools` et vérifiez `gst-inspect-1.0 qtdemux`, `gst-inspect-1.0 avdec_h264` et `gst-inspect-1.0 avdec_aac`. PackageKit est facultatif. Ubuntu le fournit via `packagekit-tools`. Le bureau peut demander une autorisation Polkit lorsque l’application déclenche une installation.
 
@@ -91,6 +103,26 @@ Depuis l’accueil, **Créer ou ouvrir un projet** donne accès au Montage et au
 
 On the home screen, **Create or open a project** gives access to Montage and AI Studio. **Shot review** also works independently, and authorised jobs continue as you navigate. The three detectors are FFmpeg, AMV Tools classic, and TransNetV2 hybrid. The optional TransNetV2 weights are available from the shot review settings. Studio uses Librosa according to your preference and its availability. Built-in Rust analysis remains available.
 
+### Beat This! · facultatif / optional
+
+**0.2.3 uniquement.** Si vous avez installé la 0.2.2, utilisez Librosa ou l’analyse intégrée. Le bouton d’installation de Beat This! n’apparaît pas dans cette version.
+
+**0.2.3 only.** If you installed 0.2.2, use Librosa or the built-in analysis. That version has no Beat This! installation button.
+
+**Français.** Dans les paramètres, recherchez **Beat This!**, cliquez sur **Installer Beat This!** puis confirmez le téléchargement depuis GitHub. Les deux modèles occupent environ 11 Mo. L’application contrôle leurs empreintes et teste un rythme sur le processeur. Choisissez ensuite Beat This! dans le Studio ou comme moteur musical par défaut. La limite est de 15 minutes par morceau. Vous pouvez retirer les modèles ici et retrouver les repères déjà enregistrés.
+
+**English.** Search Settings for **Beat This!**, choose **Install Beat This!** and confirm the GitHub download. The two models use about 11 MB. The app checks both files and tests a beat pattern on the CPU. Select Beat This! in Studio or set it as your default music engine. The limit is 15 minutes per track. Removing the models keeps your saved beat grids.
+
+**Terminal.** Pour une installation manuelle, téléchargez les deux fichiers de la [révision épinglée](https://github.com/danigb/beat-this-rs/tree/1ae768e78f1ad83b0ed3886241dc29ffde853c40/models). Contrôlez les empreintes avec `Get-FileHash -Algorithm SHA256` ou `sha256sum`, puis placez les fichiers dans le dossier ci-dessous. Cliquez sur **Vérifier Beat This!** pour lancer le test. / For manual setup, download both files from the pinned revision. Verify their hashes with `Get-FileHash -Algorithm SHA256` or `sha256sum`, then copy them to the directory below and run **Check Beat This!** in Settings.
+
+- Windows · `%LOCALAPPDATA%\com.amvstudio.ai\beat-this-small-v1`
+- Linux · `${XDG_DATA_HOME:-$HOME/.local/share}/com.amvstudio.ai/beat-this-small-v1`
+
+| Fichier / File | SHA-256 |
+| --- | --- |
+| `beat_this_small.onnx` | `a5f8d39d989f31859454ba27afe61c5317ca95e4d9373e6853e5361b8937172f` |
+| `mel_spectrogram.onnx` | `fdd59e65c515331308e4c8841edf99972deca646bdf6197744c2a5b7755e3de9` |
+
 ## Inventaire des dépendances · Dependency inventory
 
 | Portée / Scope | Composants / Components | Installation et vérification / Setup and checks |
@@ -100,7 +132,7 @@ On the home screen, **Create or open a project** gives access to Montage and AI 
 | Linux | WebKitGTK 4.1, GTK3, GLib/GIO, libayatana-appindicator3, GStreamer (base et good, démultiplexeur MP4, libav pour H.264/AAC), sortie audio système, certificats, curl, tar, xdg-utils | APT résout les dépendances du DEB et leurs bibliothèques transitives. L’AppImage de distribution utilise les mêmes bibliothèques hôtes et FUSE ou le mode d’extraction. PackageKit et Polkit servent uniquement à l’installation système assistée. |
 | Analyse / Analysis | Rythme, énergie et sections Rust, détection `scdet`, index local et Search+ (métriques visuelles) | Analyse Rust et coupes FFmpeg fournies. Le pack visuel ajoute OpenCV headless 4.11.0.86 et NumPy 2.2.6. NVDEC demande un FFmpeg compatible, un GPU NVIDIA et son pilote. |
 | Python privé / Private Python | uv 0.13.9, CPython 3.10.22 et roues vérifiées par SHA-256 | Les packs Linux/Windows x64 réutilisent les téléchargements applicatifs. Les verrous sont dans [workers](../workers). Les dépendances indirectes y sont épinglées. |
-| Musique / Music | Librosa 0.11.0, NumPy 2.2.6, SciPy, Numba/llvmlite, SoundFile/libsndfile, soxr, scikit-learn, audioread et dépendances des roues | Installation, vérification de calcul et réparation depuis Studio ou Paramètres. Beat This! utilise séparément un worker local, ses deux modèles ONNX, ONNX Runtime et FFmpeg. Son pack public reste à qualifier. |
+| Musique / Music | Librosa 0.11.0, NumPy 2.2.6, SciPy, Numba/llvmlite, SoundFile/libsndfile, soxr, scikit-learn, audioread et dépendances des roues | Installation, vérification de calcul et réparation depuis Studio ou Paramètres. Beat This! utilise séparément FFmpeg, deux modèles ONNX facultatifs et le moteur RTen sur CPU. |
 | Images / Image understanding | SigLIP 2 NaFlex, PyTorch 2.8 CPU ou CUDA 12.8, Transformers, Tokenizers, Safetensors, Pillow, NumPy et dépendances verrouillées | Installez SigLIP 2 dans **Compréhension des images / Image understanding**. CUDA est un pack distinct. La disponibilité dépend du pilote et d’un calcul de vérification. |
 | Tags / Tagging | WD Tagger, modèles ViT v3 ou EVA02 Large v3, ONNX Runtime CPU, Pillow, NumPy | Sélection explicite dans **Compréhension des images / Image understanding**. Poids épinglés dans le manifeste WD. |
 | Dérushage hybride / Hybrid cuts | TransNetV2, PyTorch CPU ou CUDA 12.8, prétraitement et décodage FFmpeg | Dans **Paramètres → Dérushage**, le téléchargement facultatif récupère environ 29 Mio depuis le dépôt officiel. Les poids sont convertis localement en Safetensors. Une installation qui dispose déjà de poids valides les réutilise. |
@@ -138,7 +170,9 @@ sudo apt install --no-install-recommends build-essential ca-certificates curl fi
   libfuse2t64 libgtk-3-dev libssl-dev libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev patchelf xdg-utils
 ```
 
-Ouvrez la racine d’un checkout autorisé. Sous PowerShell, utilisez `npm.cmd` si la politique de scripts bloque `npm.ps1`. Run these commands from an authorized checkout.
+Ouvrez un terminal à la racine du dépôt. Sous PowerShell, utilisez `npm.cmd` si la politique de scripts bloque `npm.ps1`.
+
+Run these commands from the repository root. If PowerShell blocks `npm.ps1`, use `npm.cmd`.
 
 ```sh
 node --version

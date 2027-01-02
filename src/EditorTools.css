@@ -1,0 +1,58 @@
+.studio-tools[open] {
+  margin: auto;
+  display:flex;
+  flex-direction:column;
+  width:min(600px,94vw);
+  max-height: min(660px,84vh);
+  color:#ede8f5;
+  color-scheme:dark;
+  background:#18151e;
+  border:1px solid #494054;
+  border-radius:14px;
+  padding:0;
+  box-shadow:0 24px 80px #0009;
+  font-size:13px;
+  text-align:left;
+}
+.studio-tools::backdrop {background:#08060d99}
+.studio-tools header, .studio-tools footer, .shortcut-action {display:flex;align-items:center;justify-content:space-between;gap:12px}
+.studio-tools header {padding:14px 18px 10px}
+.studio-tools h2 {margin:0;font-weight:600;line-height:1.35;font-size:16px}
+.activity-row {display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #ffffff12}
+.activity-row span {flex:1;min-width:0;overflow-wrap:anywhere}
+.activity-row time {font-variant-numeric:tabular-nums;color:#af9cbb}
+.activity-row.error {color:#ffb5ab}
+.activity-row pre {white-space:pre-wrap;overflow-wrap:anywhere}
+.activity-row progress {width:100px;accent-color:#c995ff}
+.activity-row.activity-install {flex-wrap:wrap}
+.activity-row.activity-install > span {flex-basis:12rem}
+.activity-install .install-transfer {order:1;flex:1 0 100%}
+.activity-install .install-transfer span {flex:none;max-width:100%}
+.activity-button strong {color:#e0bbff}
+.studio-tools h3 {margin:16px 0 7px;font-size:12px;color:#caa1eb}
+.studio-tools button {border:1px solid #4d4059;border-radius:6px;color:inherit;background:#2c2537;padding:6px 9px;cursor:pointer;font:inherit;white-space:nowrap}
+.studio-tools button:disabled {opacity:.52;cursor:default}
+.studio-tools button.tools-close {background:transparent;font-size:18px;border:0;padding:2px 6px}
+.studio-tools button:enabled:hover,.studio-tools button[aria-selected=true]:enabled,.studio-tools button[aria-pressed=true]:enabled {background:#462e59;color:white}
+.studio-tools > input {margin:0 18px 10px;border:1px solid #483d54;background:#100e16;color:inherit;font:inherit;padding:12px;border-radius:8px;outline-offset:1px}
+.studio-tools :focus-visible {outline:2px solid #c598ec}
+.studio-tools .tools-list {overflow:auto;overscroll-behavior:contain;min-height:0;padding:0 17px 12px}
+.studio-tools button.palette-item {width:100%;display:flex;gap:12px;align-items:center;background:transparent;border:0;text-align:left;white-space:normal;padding:10px 8px}
+.studio-tools .palette-item span {min-width:0;overflow-wrap:anywhere}
+.studio-tools .palette-item em {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px;font-style:normal;color:#b9aaca}
+.studio-tools .palette-item small {width:90px;flex-shrink:0;color:#baadc9}
+.studio-tools .palette-item kbd {margin-left:auto;color:#e0c3f6;white-space:nowrap}
+.shortcut-action {padding:5px 0;border-bottom:1px solid #ffffff0b}
+.shortcut-action span {flex:1}
+.studio-tools footer {color:#bcb0ca;border-top:1px solid #352c3f;padding:12px 18px;font-size:12px}
+.editor .command-search {display:inline-flex;align-items:center;gap:5px;padding:4px 7px;border-radius:6px;color:#b8abc3;border:1px solid #45394f;background:#17141d;cursor:pointer}
+.command-search kbd {font-size:11px}
+.editor .command-search:hover {color:#fff;background:#352441}
+.editor .monitor-full {display:flex;align-items:center;justify-content:center;flex:none;color:#dfccea;background:transparent;border:0;border-radius:5px;height:26px;width:28px;cursor:pointer}
+.editor .monitor-full:hover {background:#3c294c;color:white}
+.editor .editor-preview .preview-resolution {margin-left:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.editor .editor-preview.full-preview, .editor-preview:fullscreen {position:fixed;inset:0;z-index:2100;width:100vw;height:100vh;max-width:none;max-height:none;background:#000;border-radius:0;border:0;padding:0}
+.editor .full-preview .preview-screen {background:#000;padding:0}
+.editor .full-preview .preview-frame {border:0;border-radius:0;box-shadow:none}
+.editor .full-preview :is(.clip-inspector,.clip-inspector-toggle) {display:none}
+@media(max-width:1260px){.command-search kbd {display:none}}

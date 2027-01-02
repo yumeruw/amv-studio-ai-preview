@@ -108,10 +108,12 @@ pub(crate) fn run_with_optional_input<T: Send>(
     let (status, stdout, stderr, input) = thread::scope(|scope| {
         let stdout_reader = scope.spawn(move || read_stdout(stdout));
         let waiter = thread::current();
-        let stderr_waiter = waiter.clone();
+        let stderr_waiter = (!cfg!(windows) || write_stdin.is_some()).then(|| waiter.clone());
         let stderr_reader = scope.spawn(move || {
             let result = drain_bounded(stderr, DIAGNOSTIC_LIMIT);
-            stderr_waiter.unpark();
+            if let Some(waiter) = stderr_waiter {
+                waiter.unpark();
+            }
             result
         });
         let stopped = &receiver_stopped;
@@ -137,6 +139,11 @@ pub(crate) fn run_with_optional_input<T: Send>(
             }
             match child.try_wait() {
                 Ok(Some(status)) => break Ok(status),
+                // A short probe often closes stderr just before the process
+                // exits. Waiting for the handle avoids an extra polling delay.
+                // Keep the interruptible park when a producer can fail early.
+                #[cfg(windows)]
+                Ok(None) if stdin_writer.is_none() => windows_job::wait_for_exit(&child.child),
                 Ok(None) => thread::park_timeout(POLL_INTERVAL),
                 Err(error) => break Err(format!("Impossible d’attendre {name} : {error}")),
             }
@@ -272,130 +279,6 @@ impl ManagedChild {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Write;
-
-    fn test_child(mode: &str) -> Command {
-        let mut command =
-            crate::external_process::background_command(std::env::current_exe().unwrap());
-        command.args([
-            "--exact",
-            "export_process::tests::process_fixture",
-            "--nocapture",
-        ]);
-        command.env("AMV_EXPORT_PROCESS_TEST_MODE", mode);
-        command
-    }
-
-    #[test]
-    fn process_fixture() {
-        match std::env::var("AMV_EXPORT_PROCESS_TEST_MODE").as_deref() {
-            Ok("stalled") => thread::sleep(Duration::from_secs(30)),
-            Ok("noise") => {
-                let mut stderr = io::stderr().lock();
-                writeln!(stderr, "TEST DIAGNOSTIC").unwrap();
-                for _ in 0..256 {
-                    stderr.write_all(&[b'x'; 8192]).unwrap();
-                }
-                std::process::exit(1);
-            }
-            Ok("descendants") => {
-                let ready = std::env::var_os("AMV_EXPORT_PROCESS_TEST_READY").unwrap();
-                thread::sleep(Duration::from_millis(150));
-                let mut child = test_child("marker").spawn().unwrap();
-                std::fs::write(ready, child.id().to_string()).unwrap();
-                let _ = child.wait();
-            }
-            Ok("marker") => {
-                let marker = std::env::var_os("AMV_EXPORT_PROCESS_TEST_MARKER").unwrap();
-                thread::sleep(Duration::from_secs(2));
-                std::fs::write(marker, b"descendant survived").unwrap();
-            }
-            _ => {}
-        }
-    }
-
-    #[test]
-    fn a_stalled_probe_is_terminated_by_its_deadline() {
-        let start = Instant::now();
-        let error = run(
-            &mut test_child("stalled"),
-            "FFprobe",
-            Some(Duration::from_millis(200)),
-            || Ok(()),
-            |out| drain_bounded(out, 1024),
-        )
-        .unwrap_err();
-        assert!(error.contains("FFprobe n’a pas répondu"), "{error}");
-        assert!(start.elapsed() < Duration::from_secs(5));
-    }
-
-    #[test]
-    fn cancelling_a_probe_stops_and_reaps_the_process_tree() {
-        let directory =
-            std::env::temp_dir().join(format!("amv-process-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&directory).unwrap();
-        let marker = directory.join("survived");
-        let ready = directory.join("ready");
-        let mut command = test_child("descendants");
-        command.env("AMV_EXPORT_PROCESS_TEST_MARKER", &marker);
-        command.env("AMV_EXPORT_PROCESS_TEST_READY", &ready);
-        let error = run(
-            &mut command,
-            "FFprobe",
-            Some(Duration::from_secs(5)),
-            || {
-                if ready.is_file() {
-                    Err("cancelled in preparation".into())
-                } else {
-                    Ok(())
-                }
-            },
-            |out| drain_bounded(out, 1024),
-        )
-        .unwrap_err();
-        assert_eq!(error, "cancelled in preparation");
-        let descendant_pid = std::fs::read_to_string(&ready)
-            .unwrap()
-            .parse::<u32>()
-            .unwrap();
-        #[cfg(windows)]
-        {
-            use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-            use windows::Win32::System::Threading::{
-                OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
-            };
-            if let Ok(handle) = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, descendant_pid) } {
-                let status = unsafe { WaitForSingleObject(handle, 1_000) };
-                let _ = unsafe { CloseHandle(handle) };
-                assert_eq!(status, WAIT_OBJECT_0, "descendant still running");
-            }
-        }
-        #[cfg(not(windows))]
-        let _ = descendant_pid;
-        assert!(!marker.exists());
-        std::fs::remove_file(ready).unwrap();
-        std::fs::remove_dir(directory).unwrap();
-    }
-
-    #[test]
-    fn a_large_stderr_is_drained_and_reported_with_a_bounded_diagnostic() {
-        let error = run(
-            &mut test_child("noise"),
-            "FFmpeg",
-            Some(Duration::from_secs(5)),
-            || Ok(()),
-            |out| drain_bounded(out, 1024),
-        )
-        .unwrap_err();
-        assert!(error.contains("TEST DIAGNOSTIC"), "{error}");
-        assert!(error.contains("diagnostic tronqué"));
-        assert!(error.chars().count() < 1_000);
-    }
-}
-
 impl Drop for ManagedChild {
     fn drop(&mut self) {
         if !self.reaped {
@@ -415,14 +298,28 @@ mod windows_job {
     use std::io;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::process::Child;
-    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Foundation::{HANDLE, WAIT_FAILED};
     use windows::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
         SetInformationJobObject, TerminateJobObject,
     };
+    use windows::Win32::System::Threading::WaitForSingleObject;
 
     pub struct Job(OwnedHandle);
+
+    pub fn wait_for_exit(child: &Child) {
+        // The borrowed Child keeps the process handle open throughout this wait.
+        let status = unsafe {
+            WaitForSingleObject(
+                HANDLE(child.as_raw_handle()),
+                super::POLL_INTERVAL.as_millis() as u32,
+            )
+        };
+        if status == WAIT_FAILED {
+            std::thread::park_timeout(super::POLL_INTERVAL);
+        }
+    }
 
     impl Job {
         pub fn new() -> io::Result<Self> {

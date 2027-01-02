@@ -14,12 +14,57 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 opencv_site = os.environ.get("AMV_CUTS_OPENCV_SITE")
 if opencv_site:
     sys.path.append(opencv_site)
+import cv2
 from amv_tools_shotdetect import H, W, ShotDetector
 from worker import FrameStatsAccumulator, np, prepare_runtime, summarize
 
 
 def emit(*event):
     print(json.dumps(event, allow_nan=False, separators=(",", ":")), flush=True)
+
+
+class ShortReturns:
+    """Keep ambiguous A-B-A returns out of the parent shot's boundaries.
+
+    Check actual pixels before grouping, not just average brightness. Hold a
+    single reference only between large changes. Past the review limit leave
+    the detector's decisions alone, so no additional evidence is lost.
+    """
+    lookahead = 8
+
+    def __init__(self):
+        self.edge = None
+        self.previous_change = 0
+        self.count = 0
+        self.excluded = set()
+
+    def push(self, index, pts, gray, previous, change, send):
+        if self.count >= 256:
+            return
+        prior = self.previous_change
+        self.previous_change = change
+        if self.edge:
+            first, start, before = self.edge
+            if index - first > self.lookahead or pts - start > 350_000:
+                self.edge = None
+            elif change >= 24 and pts > start and cv2.norm(before, gray, cv2.NORM_L1) / gray.size <= 3:
+                self.edge = None
+                self.excluded.update((first, index))
+                self.count += 1
+                send("return", start, pts)
+                return
+            elif change > 6:
+                self.edge = None
+        if change >= 24 and prior <= 6 and previous is not None and pts >= 0:
+            self.edge = index, pts, previous
+
+
+def decode_threads(backend):
+    # NVDEC owns its surfaces. For software codecs leave at least half the
+    # logical CPUs free for Search+, TransNet and playback on larger machines.
+    if backend == "nvdec":
+        return "2"
+    return str(min(8, max(2, (os.cpu_count() or 2) // 2)))
 
 
 def frames(source, backend, input_options, surface_format, color):
@@ -44,7 +89,7 @@ def frames(source, backend, input_options, surface_format, color):
     timestamps.touch(exist_ok=False)
     command = [
         os.environ.get("AMV_CUTS_FFMPEG", "ffmpeg"),
-        "-nostdin", "-v", "error", "-xerror", "-copyts", "-threads", "2",
+        "-nostdin", "-v", "error", "-xerror", "-copyts", "-threads", decode_threads(backend),
         *input_options, *decode, "-i", source,
         "-map", "0:V:0", "-an", "-sn", "-dn", "-filter_threads", "1",
         "-vf", f"{source_filter}{graph},settb=AVTB,metadata=add:key=amv.frame:value=1,"
@@ -123,6 +168,7 @@ def scan(source, backend, input_options, origin, end, threshold, visual, surface
     detector = ShotDetector(threshold / 100, net=network)
     pending = deque()
     boundaries = set()
+    returns = ShortReturns()
     first = last = start = last_sample = None
     scene = FrameStatsAccumulator()
     contrast = 0.0
@@ -130,6 +176,8 @@ def scan(source, backend, input_options, origin, end, threshold, visual, surface
     with_palette = visual and network is not None
     palette_device = network[1] if with_palette else None
     queued = []
+    signals = []
+    previous_gray = None
 
     def emit_pending_palettes():
         if not queued:
@@ -169,8 +217,9 @@ def scan(source, backend, input_options, origin, end, threshold, visual, surface
         nonlocal start, contrast, first_color
         while pending and pending[0][0] <= up_to:
             index, pts, sample, color = pending.popleft()
-            cut = index in boundaries
+            cut = index in boundaries and index not in returns.excluded
             boundaries.discard(index)
+            returns.excluded.discard(index)
             if start is None:
                 start = max(0, pts)
             elif cut and pts > start:
@@ -196,6 +245,15 @@ def scan(source, backend, input_options, origin, end, threshold, visual, surface
             if first is None:
                 first = pts
             last = pts
+            # Keep review evidence independent of accepted cuts. Use decoded
+            # frames directly and send compact batches, not image pixels.
+            delta = 0 if previous_gray is None else cv2.norm(gray, previous_gray, cv2.NORM_L1) / gray.size
+            returns.push(index, pts, gray, previous_gray, delta, emit)
+            signals.append((pts, round(cv2.mean(gray)[0]), round(delta)))
+            previous_gray = gray
+            if len(signals) == 64:
+                emit("signals", signals)
+                signals = []
             # The same frame and sampling interval drive the existing Search+
             # motion accumulator. Delay assignment until the cut is confirmed.
             sample = None
@@ -209,7 +267,7 @@ def scan(source, backend, input_options, origin, end, threshold, visual, surface
             if PROFILE:
                 before_search = time.perf_counter()
                 cuts_duration += before_search - before_cuts
-            finalize_frames(index - detector.lookahead)
+            finalize_frames(index - max(detector.lookahead, returns.lookahead))
             now = time.perf_counter()
             if PROFILE:
                 search_duration += now - before_search
@@ -226,6 +284,8 @@ def scan(source, backend, input_options, origin, end, threshold, visual, surface
         before_cuts = time.perf_counter()
         decode_duration += before_cuts - before_decode
     boundaries.update(detector.finish())
+    if signals:
+        emit("signals", signals)
     if PROFILE:
         before_search = time.perf_counter()
         cuts_duration += before_search - before_cuts
@@ -241,14 +301,20 @@ def scan(source, backend, input_options, origin, end, threshold, visual, surface
 
 
 def scan_with_decode_fallback(request, network, send):
-    source, backend, options, origin, end, threshold, visual, surface = request
-    if backend == "nvdec" and surface:
-        try:
-            scan(*request, network=network, emit=send)
-            return
-        except DecoderStartupError as error:
-            print(error, file=sys.stderr, flush=True)
-    if backend == "nvdec":
+    # Older callers send eight fields. Auto can choose CPU decoding for a
+    # short clip while keeping TransNet and its palette on the CUDA worker.
+    if len(request) == 8:
+        request = (*request, False)
+    source, backend, options, origin, end, threshold, visual, surface, cpu_decode = request
+    if not isinstance(cpu_decode, bool):
+        raise ValueError("Invalid decoder flag")
+    if backend == "nvdec" and not cpu_decode:
+        if surface:
+            try:
+                scan(*request[:8], network=network, emit=send)
+                return
+            except DecoderStartupError as error:
+                print(error, file=sys.stderr, flush=True)
         send("fallback", 0)
     scan(source, "cpu", options, origin, end, threshold, visual, surface,
          network=network, emit=send)
@@ -279,7 +345,7 @@ def main():
     else:
         with open("cuts.json", encoding="utf-8") as config:
             request = json.load(config)
-        scan(*request, network=load_network(request[1]) if opencv_site else None)
+        scan_with_decode_fallback(request, load_network(request[1]) if opencv_site else None, emit)
 
 
 if __name__ == "__main__":

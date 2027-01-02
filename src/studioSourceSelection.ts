@@ -23,13 +23,13 @@ export function catalogueSourcesRequiringConsent(paths: readonly string[], libra
 
 /** Update the selected source list without duplicates, including whole-library groups. */
 export function toggleStudioSources(current: string[], sources: readonly string[], checked: boolean): string[] {
-  if (checked) {
-    const next = new Set(current);
-    for (const source of sources) next.add(source);
-    return next.size === current.length ? current : [...next];
+  const keys = new Set((checked ? current : sources).map(shotSourceKey));
+  const next = checked ? [...current] : current.filter((source) => !keys.has(shotSourceKey(source)));
+  if (checked) for (const source of sources) {
+    const key = shotSourceKey(source);
+    if (keys.has(key)) continue;
+    keys.add(key);
+    next.push(source);
   }
-
-  const group = new Set(sources);
-  const next = current.filter((source) => !group.has(source));
   return next.length === current.length ? current : next;
 }

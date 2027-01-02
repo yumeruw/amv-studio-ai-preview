@@ -13,7 +13,7 @@ def select_device(backend):
         return torch.device("cpu")
     if backend != "cuda":
         raise ValueError(f"Unknown PyTorch backend: {backend}")
-    if torch.__version__ != "2.8.0+cu128" or torch.version.cuda != "12.8" or not torch.cuda.is_available():
+    if torch.__version__ not in ("2.8.0+cu128", "2.11.0+cu128") or torch.version.cuda != "12.8" or not torch.cuda.is_available():
         raise RuntimeError("CUDA 12.8 indisponible dans le runtime installé. Vérifiez le pilote NVIDIA.")
 
     # Use the largest available memory budget reported by the installed runtime.

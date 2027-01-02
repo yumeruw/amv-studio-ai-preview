@@ -54,3 +54,42 @@ export function queueTimelineThumbnailTask<T>(
     drainQueue();
   });
 }
+
+// Several clips can show the same frames. Drop a queued batch only when
+// the last clip releases it. A decode already running can still be reused.
+export function createTimelineThumbnailRequests<T>() {
+  const pending = new Map<string, { promise: Promise<T>; users: number; cancelQueued: () => void }>();
+  return (key: string, task: () => Promise<T>) => {
+    let request = pending.get(key);
+    if (!request) {
+      const controller = new AbortController();
+      let started = false;
+      const promise = queueTimelineThumbnailTask(() => {
+        // A slot can be assigned just before a zoom replaces this request.
+        if (controller.signal.aborted) throw controller.signal.reason;
+        started = true;
+        return task();
+      }, undefined, controller.signal);
+      const clear = () => {
+        if (pending.get(key)?.promise === promise) pending.delete(key);
+      };
+      request = { promise, users: 0, cancelQueued: () => {
+        if (started) return;
+        clear();
+        controller.abort();
+      } };
+      pending.set(key, request);
+      void promise.then(clear, clear);
+    }
+    request.users++;
+    let released = false;
+    return {
+      promise: request.promise,
+      release: () => {
+        if (released) return;
+        released = true;
+        if (--request.users === 0) request.cancelQueued();
+      },
+    };
+  };
+}

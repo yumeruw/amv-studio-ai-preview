@@ -4,19 +4,21 @@ import { useLocale } from './LocaleProvider';
 import { createLocalizer } from './localization';
 import { agentStatus } from './localAgentApi';
 import {
-  errorMessage, librosaStatus, mediaDependenciesStatus, readIntelligenceSettings, semanticModelStatus,
+  errorMessage, readIntelligenceSettings, semanticModelStatus,
   visualSetupStatus, wdTaggerStatus, type IntelligenceSettings, type SemanticOperation,
 } from './projectApi';
-import { invalidateDependencyStatus } from './DependencySetup';
+import { invalidateDependencyStatus, readMediaStatus, readMusicStatus } from './DependencySetup';
 import { cancelSettingsInstall, runSettingsInstall } from './runSettingsInstall';
 import { getSettingsInstallTask, subscribeSettingsInstallTask, type SettingsInstallKind } from './settingsInstallTask';
 import { changeSetupSelection, chooseProfile, coreSetupComponents, optionalSetupComponents, readSetup, saveSetup,
   type SetupChoice, type SetupComponent } from './setupPreferences';
 import { setupMessages } from './setupMessages';
+import { agentMessages } from './agentMessages';
 import InstallProgress from './InstallProgress';
 import './InitialSetup.css';
 
 type Status = {
+  needsVcRuntime?: boolean;
   state: 'ready' | 'detected' | 'missing' | 'repair' | 'unavailable' | 'checkFailed';
   details?: string | null;
   download?: number | null;
@@ -55,7 +57,7 @@ export default function InitialSetup({ onFinish }: { onFinish?: () => void }) {
   const [hardware, setHardware] = useState<IntelligenceSettings>();
   const [platform, setPlatform] = useState<string>();
   const [hardwareFailed, setHardwareFailed] = useState(false);
-  const [scan, setScan] = useState(0);
+  const [scan, setScan] = useState<SetupComponent[]>();
   const [active, setActive] = useState<SetupComponent>();
   const [errors, setErrors] = useState<Partial<Record<SetupComponent, string>>>({});
   const [interrupted, setInterrupted] = useState<SetupComponent>();
@@ -74,18 +76,20 @@ export default function InitialSetup({ onFinish }: { onFinish?: () => void }) {
   useEffect(() => {
     let current = true;
     const publish = (next: Inventory) => { if (current) setInventory((previous) => ({ ...previous, ...next })); };
-    void mediaDependenciesStatus().then((value) => {
+    void readMediaStatus(Boolean(scan)).then((value) => {
       if (current) setPlatform(value.platform);
       publish({ media: {
         state: value.version ? 'ready' : !value.can_install ? 'unavailable' : value.details ? 'repair' : 'missing',
         details: value.details, download: value.download_bytes, disk: value.disk_bytes ?? undefined,
       } });
     }, (cause) => publish({ media: failure(cause) }));
-    void librosaStatus().then((value) => publish({ music: {
-      state: value.ready ? 'ready' : !value.supported ? 'unavailable' : value.present ? 'repair' : 'missing', details: value.details,
+    void readMusicStatus(scan?.includes('music')).then((value) => publish({ music: {
+      state: value.ready ? 'ready' : !value.supported ? 'unavailable' : !value.present ? 'missing'
+        : value.verified === false ? 'detected' : 'repair', details: value.details,
     } }), (cause) => publish({ music: failure(cause) }));
-    void visualSetupStatus().then((value) => publish({ visual: {
-      state: value.ready ? 'ready' : !value.supported ? 'unavailable' : value.present ? 'repair' : 'missing',
+    void visualSetupStatus(scan?.includes('visual')).then((value) => publish({ visual: {
+      state: value.ready ? 'ready' : !value.supported ? 'unavailable' : !value.present ? 'missing'
+        : value.verified === false ? 'detected' : 'repair',
     } }), (cause) => publish({ visual: failure(cause) }));
     void semanticModelStatus().then((value) => publish({
       semantic: { state: !value.supported ? 'unavailable' : value.installed ? 'detected' : 'missing',
@@ -107,6 +111,7 @@ export default function InitialSetup({ onFinish }: { onFinish?: () => void }) {
       for (const pack of packs) {
         next[pack.device === 'cuda' ? 'agentCuda' : 'agentCpu'] = {
           state: pack.installed ? 'detected' : 'missing', download: pack.download_bytes, disk: pack.bytes,
+          needsVcRuntime: pack.needs_vc_runtime,
         };
       }
       publish(next);
@@ -125,6 +130,19 @@ export default function InitialSetup({ onFinish }: { onFinish?: () => void }) {
   const scanPending = statuses.some((status) => !status);
   const canRun = statuses.every((status) => status && status.state !== 'unavailable' && status.state !== 'checkFailed');
   const allReady = statuses.every((status) => status?.state === 'ready');
+  const canVerifyLocally = !allReady && selected.every((id) => {
+    const state = statusOf(id)?.state;
+    return state === 'ready' || ((id === 'music' || id === 'visual') && state === 'detected');
+  });
+  const recheck = () => {
+    setFinished(false);
+    setErrors({});
+    setInterrupted(undefined);
+    setInventory({});
+    setHardware(undefined);
+    setHardwareFailed(false);
+    setScan([...selected]);
+  };
   const mediaReady = inventory.media?.state === 'ready';
   const locked = Boolean(active || task);
   const hasErrors = selected.some((id) => errors[id] !== undefined);
@@ -166,10 +184,10 @@ export default function InitialSetup({ onFinish }: { onFinish?: () => void }) {
       setErrors((previous) => ({ ...previous, [id]: undefined }));
       const step = installSteps[id];
       const result = await runSettingsInstall(step.kind, step.kind.startsWith('install_agent') ? undefined : step as SemanticOperation,
-        { verifyAgent: true, afterInstall: invalidateDependencyStatus });
+        { verifyAgent: true, afterInstall: () => invalidateDependencyStatus(step.kind) });
       if (!mounted.current) break;
       if (result?.state === 'completed') {
-        setInventory((previous) => ({ ...previous, [id]: { ...previous[id], state: 'ready', details: null, download: 0 } }));
+        setInventory((previous) => ({ ...previous, [id]: { ...previous[id], state: 'ready', details: null, download: 0, needsVcRuntime: false } }));
       } else if (result?.state === 'failed') {
         setErrors((previous) => ({ ...previous, [id]: result.details }));
         failed = true;
@@ -192,7 +210,7 @@ export default function InitialSetup({ onFinish }: { onFinish?: () => void }) {
     const details = errors[id] ?? status?.details;
     const label = current
       ? task?.cancelling ? 'cancelling' : progress?.stage === 'download' ? 'downloading'
-        : progress?.stage === 'extract' ? 'extracting' : progress?.stage === 'runtime' ? 'preparing' : 'checking'
+        : progress?.stage === 'extract' ? 'extracting' : progress && ['runtime', 'dependencies', 'python'].includes(progress.stage) ? 'preparing' : 'checking'
       : errors[id] !== undefined ? 'failed' : interrupted === id ? 'cancelled'
         : active && selectedHere && status?.state !== 'ready' ? 'queued' : status?.state ?? 'checking';
     return <li key={id} className="setup-component" data-selected={selectedHere}>
@@ -210,7 +228,11 @@ export default function InitialSetup({ onFinish }: { onFinish?: () => void }) {
         {status?.disk && <span>{t(status.model ? 'modelSize' : 'disk', { size: bytes(status.disk) })}</span>}
       </small>}
       {current && <InstallProgress task={task} label={t(id)} />}
-      {details && <details className="operation-error-details"><summary>{t('details')}</summary><pre>{details}</pre></details>}
+      {selectedHere && (status?.needsVcRuntime || details === 'vcRuntimeMissing') &&
+        <small style={{ gridColumn: '1 / -1', userSelect: 'text', overflowWrap: 'anywhere' }}>
+          {createLocalizer(locale, agentMessages).t('vcRuntimeMissing')}
+        </small>}
+      {details && details !== 'vcRuntimeMissing' && <details className="operation-error-details"><summary>{t('details')}</summary><pre>{details}</pre></details>}
     </li>;
   };
 
@@ -246,7 +268,7 @@ export default function InitialSetup({ onFinish }: { onFinish?: () => void }) {
     {platform === 'linux' && inventory.media?.state !== 'ready' && <p>{t(inventory.media?.state === 'unavailable' ? 'mediaManual' : 'linuxPermission')}</p>}
   </div>;
   const actions = <footer className="initial-setup-actions">
-    {!locked && (finished || !allReady) && <p role="status">{t(finished ? 'done' : anyUnavailable ? 'chooseAvailable' : hasErrors ? 'retryHint'
+    {!locked && (finished || !allReady) && <p role="status">{t(finished ? 'done' : canVerifyLocally ? 'localCheck' : anyUnavailable ? 'chooseAvailable' : hasErrors ? 'retryHint'
       : saved?.pending ? 'resumeHint' : !canRun && !scanPending ? 'blockedHint' : 'consent')}</p>}
     {task && !active && <p role="status">{t('locked')}</p>}
     {saveError && <p role="alert">{t('saveError')}</p>}
@@ -256,13 +278,11 @@ export default function InitialSetup({ onFinish }: { onFinish?: () => void }) {
         stop.current = true;
         void cancelSettingsInstall();
       }}>{t(task?.cancelling ? 'cancelling' : 'stop')}</button> : <>
-        <button type="button" disabled={locked || scanPending} onClick={() => {
-          setInventory({}); setHardware(undefined); setHardwareFailed(false); setScan((previous) => previous + 1);
-        }}>{t('recheck')}</button>
+        {!canVerifyLocally && <button type="button" disabled={locked || scanPending} onClick={recheck}>{t('recheck')}</button>}
         {mediaReady && !allReady && (hasErrors || saved?.pending || anyUnavailable) &&
           <button type="button" disabled={locked} onClick={finish}>{t('continue')}</button>}
-        {!finished && <button type="button" className="setup-primary" disabled={locked || !canRun} onClick={() => void install()}>
-          {t(allReady ? onFinish ? 'start' : 'finish' : hasErrors ? 'retry' : saved?.pending ? 'resume'
+        {!finished && <button type="button" className="setup-primary" disabled={locked || !canRun} onClick={canVerifyLocally ? recheck : () => void install()}>
+          {t(allReady ? onFinish ? 'start' : 'finish' : canVerifyLocally ? 'verifyInstalled' : hasErrors ? 'retry' : saved?.pending ? 'resume'
             : needsRepair ? 'repairAndVerify' : 'install')}
         </button>}
       </>}

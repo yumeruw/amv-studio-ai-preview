@@ -7,6 +7,12 @@ const host = process.env.TAURI_DEV_HOST;
 // https://vite.dev/config/
 export default defineConfig(() => ({
   plugins: [react()],
+  build: {
+    rollupOptions: { input: { main: "index.html", consent: "consent.html" } },
+  },
+  // WebView2 can queue hundreds of localhost module requests for seconds.
+  // Bundle development entries too, retaining Vite's normal build for shipping.
+  experimental: { bundledDev: process.env.AMV_UNBUNDLED_DEV !== "1" },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //

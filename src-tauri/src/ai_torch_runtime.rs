@@ -80,12 +80,12 @@ pub(crate) fn check_backend(
             backend.name().to_uppercase()
         ));
     }
-    let version = match backend {
-        Backend::Cpu => "2.8.0+cpu",
-        Backend::Cuda => "2.8.0+cu128",
+    let versions = match backend {
+        Backend::Cpu => "('2.8.0+cpu', '2.13.0+cpu')",
+        Backend::Cuda => "('2.8.0+cu128', '2.11.0+cu128')",
     };
     let script = format!(
-        "{DEVICE_WORKER}\nimport safetensors, numpy\nfrom PIL import Image\nassert torch.__version__ == '{version}'\nassert numpy.__version__ == '2.2.6'\ndevice = select_device('{}')\nassert (torch.ones(1, device=device) + 1).item() == 2",
+        "{DEVICE_WORKER}\nimport safetensors, numpy\nfrom PIL import Image\nassert torch.__version__ in {versions}\nassert numpy.__version__ == '2.2.6'\ndevice = select_device('{}')\nassert (torch.ones(1, device=device) + 1).item() == 2",
         backend.name()
     );
     let mut command = python_command(python);
@@ -103,6 +103,7 @@ pub(crate) fn install_for_cuts(
     root: &Path,
     backend: Backend,
     check: &impl Fn() -> Result<(), String>,
+    stage: &impl Fn(&'static str),
 ) -> Result<(), String> {
     let _runtime = reserve()?;
     let (existing, destination, requirements) = match backend {
@@ -117,20 +118,40 @@ pub(crate) fn install_for_cuts(
             include_str!("../../workers/semantic/requirements-cu128.lock"),
         ),
     };
-    if check_backend(existing, backend, check).is_ok() {
+    let existing_root = if existing == python(&destination) {
+        destination.clone()
+    } else {
+        crate::semantic_model::path(root)
+    };
+    stage("verify");
+    if matches_lock(&existing_root, requirements) && check_backend(existing, backend, check).is_ok()
+    {
         return Ok(());
     }
     check()?;
     let staged = crate::semantic_model::Scratch::new(root)?;
     let lock = staged.0.join("requirements.lock");
     fs::write(&lock, requirements).map_err(|e| e.to_string())?;
-    prepare(root, &staged.0, &lock, backend, check)?;
+    prepare(root, &staged.0, &lock, backend, check, stage)?;
+    stage("verify");
     check_backend(python(&staged.0), backend, check)?;
     check()?;
     crate::analysis_worker::SEMANTIC.retire();
     crate::analysis_worker::CUTS.retire();
     crate::analysis_worker::TAGGER.retire();
     publish_environment(&staged, destination)
+}
+
+// Inventory must remain cheap. A matching lock is a version hint, not a
+// substitute for the model digest and inference checks during repair.
+pub(crate) fn matches_lock(root: &Path, expected: &str) -> bool {
+    let file = root.join("requirements.lock");
+    if !fs::symlink_metadata(&file)
+        .is_ok_and(|m| m.is_file() && m.len() <= 2 * expected.len() as u64)
+    {
+        return false;
+    }
+    fs::read_to_string(file).is_ok_and(|actual| actual.lines().eq(expected.lines()))
 }
 
 /// Replace an application-managed environment only after validating its replacement.
@@ -209,10 +230,13 @@ pub(crate) fn command_uv(
         crate::pack_download::fetch(
             &root.join("pack-downloads"),
             "curl",
-            &format!("https://github.com/astral-sh/uv/releases/download/0.13.9/{archive}"),
             &scratch.join("uv-payload"),
-            (bytes, digest),
-            Duration::from_secs(300),
+            crate::pack_download::Package {
+                url: &format!("https://github.com/astral-sh/uv/releases/download/0.13.9/{archive}"),
+                bytes,
+                sha256: digest,
+                timeout: Duration::from_secs(300),
+            },
             check,
             |_, _| {},
         )?;
@@ -268,10 +292,23 @@ pub(crate) fn prepare(
     lock: &Path,
     backend: Backend,
     check: &impl Fn() -> Result<(), String>,
+    stage: &impl Fn(&'static str),
 ) -> Result<(), String> {
+    stage("runtime");
     let installer = crate::semantic_model::Scratch::new(root)?;
     let setup = command_uv(root, &installer.0, check)?;
-    prepare_environment(&setup, staging, lock, Some(backend), check)
+    prepare_vision_environment(&setup, staging, lock, Some(backend), check, stage)
+}
+
+pub(crate) fn prepare_vision_environment(
+    uv: &Command,
+    staging: &Path,
+    lock: &Path,
+    backend: Option<Backend>,
+    check: &impl Fn() -> Result<(), String>,
+    stage: &impl Fn(&'static str),
+) -> Result<(), String> {
+    prepare_python(uv, staging, lock, backend, "3.11.18", check, stage)
 }
 
 pub(crate) fn prepare_environment(
@@ -281,6 +318,18 @@ pub(crate) fn prepare_environment(
     backend: Option<Backend>,
     check: &impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
+    prepare_python(uv, staging, lock, backend, "3.10.22", check, &|_| {})
+}
+
+fn prepare_python(
+    uv: &Command,
+    staging: &Path,
+    lock: &Path,
+    backend: Option<Backend>,
+    version: &str,
+    check: &impl Fn() -> Result<(), String>,
+    stage: &impl Fn(&'static str),
+) -> Result<(), String> {
     let make_command = || {
         let mut command = background_command(uv.get_program());
         command.envs(
@@ -289,6 +338,7 @@ pub(crate) fn prepare_environment(
         );
         command
     };
+    stage("python");
     let mut setup = make_command();
     setup
         .args([
@@ -297,7 +347,7 @@ pub(crate) fn prepare_environment(
             "--managed-python",
             "--relocatable",
             "--python",
-            "3.10.22",
+            version,
         ])
         .arg(staging.join("venv"));
     run(
@@ -308,6 +358,7 @@ pub(crate) fn prepare_environment(
         discard_stdout,
     )?;
 
+    stage("dependencies");
     let mut deps = make_command();
     deps.args([
         "--no-config",

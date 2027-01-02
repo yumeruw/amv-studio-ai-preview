@@ -16,7 +16,12 @@ os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
 import torch
 from PIL import Image
-from transformers import AutoTokenizer, Siglip2ImageProcessor, Siglip2Model, Siglip2Processor
+from transformers import AutoTokenizer, Siglip2Model, Siglip2Processor
+try:
+    from transformers import Siglip2ImageProcessorPil as Siglip2ImageProcessor
+except ImportError:
+    # Keep existing Transformers 4 environments usable during the transition.
+    from transformers import Siglip2ImageProcessor
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from torch_device import select_device
@@ -88,11 +93,17 @@ def analyze(operation, payload, model, processor, device, output=None):
 def main():
     model_dir, operation = sys.argv[1:3]
     backend = sys.argv[3] if len(sys.argv) == 4 else "cpu"
-    model, processor, device = load(model_dir, backend)
     if operation == "--serve":
+        # Importing Transformers can take seconds on Windows. The WD pass may
+        # start this process early, but only a verified request reserves CUDA.
+        loaded = None
         from analysis_protocol import report_cuda_memory, serve
 
         def handle(request, output):
+            nonlocal loaded
+            if loaded is None:
+                loaded = load(model_dir, backend)
+            model, processor, device = loaded
             kind, scratch, payload = request
             if kind == "images":
                 payload = [Path(scratch) / name for name in payload]
@@ -102,6 +113,7 @@ def main():
 
         serve(handle, "AMV_ANALYSIS_PROFILE" in os.environ)
     else:
+        model, processor, device = load(model_dir, backend)
         payload = json.loads(Path("request.json").read_text(encoding="utf-8"))
         analyze(operation, payload, model, processor, device)
 

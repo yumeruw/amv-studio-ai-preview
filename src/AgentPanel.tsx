@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { agentMessages, agentRuntimeLabels } from './agentMessages';
 import { agentStatus, useAgentRuntime, type AgentDevice, type AgentPack, type AgentUsage } from './localAgentApi';
-import { useLocale } from './LocaleProvider';
+import { useInterfaceText, useLocale } from './LocaleProvider';
 import { createLocalizer } from './localization';
 import { localAgentCommand, type AgentResult, type AgentTurn } from './localEditingAgent';
 import AgentDraftPreview from './AgentDraftPreview';
@@ -10,11 +10,12 @@ import type { DraftChange } from './agentDraft';
 import type { AgentFinding } from './agentShotReference';
 import AgentReply from './AgentReply';
 import { studioTimestamp } from './studioMessages';
+import { getInstallIdentity, subscribeSettingsInstallTask } from './settingsInstallTask';
 
 const outcomes = { applied: 'applied', draft: 'draftReady', discarded: 'discarded',
   paused: 'paused', cancelled: 'cancelled', failed: 'failed', readOnly: 'readOnly' } as const;
 
-export default function AgentPanel({ host, sessionId, studio, busy, blocked, phase, turns, usage, compacted, canCompact, canReset,
+export default function AgentPanel({ host, sessionId, studio, busy, blocked, phase, elapsed, cancelling, configure, turns, usage, compacted, canCompact, canReset,
   error, review, canLocate, locate, locateChange, brief, changeBrief, close, stop, start, resume, apply, discard, clearVisible, compact, reset }: {
   host: HTMLElement;
   sessionId: string;
@@ -22,6 +23,9 @@ export default function AgentPanel({ host, sessionId, studio, busy, blocked, pha
   busy: boolean;
   blocked: boolean;
   phase?: 'indexing' | 'loading' | 'reasoning';
+  elapsed: ReactNode;
+  cancelling: boolean;
+  configure: () => void;
   turns: AgentTurn[];
   usage?: AgentUsage & { limit: number };
   compacted: boolean;
@@ -45,9 +49,13 @@ export default function AgentPanel({ host, sessionId, studio, busy, blocked, pha
   reset: (keepHistory: boolean) => void;
 }) {
   const { locale } = useLocale();
+  const ui = useInterfaceText();
   const { t } = useMemo(() => createLocalizer(locale, agentMessages), [locale]);
   const [packs, setPacks] = useState<AgentPack[]>();
   const [failure, setFailure] = useState(false);
+  const [inventoryAttempt, setInventoryAttempt] = useState(0);
+  const install = useSyncExternalStore(subscribeSettingsInstallTask, getInstallIdentity);
+  const updating = install?.kind === 'install_agent_cpu' || install?.kind === 'install_agent_cuda' || install?.kind === 'remove_agent';
   const [device, setDevice] = useState<AgentDevice>();
   const [allowApply, setAllowApply] = useState(false);
   const [keepHistory, setKeepHistory] = useState(false);
@@ -62,10 +70,17 @@ export default function AgentPanel({ host, sessionId, studio, busy, blocked, pha
   const localCommand = localAgentCommand(brief, studio ? 'studio' : 'montage');
   const canSend = Boolean(brief.trim() && (selected || localCommand));
   useEffect(() => {
+    setFailure(false);
+    setPacks(undefined);
+    if (updating) return;
     let current = true;
-    void agentStatus().then((items) => { if (current) setPacks(items); }, () => { if (current) setFailure(true); });
-    return () => { current = false; };
-  }, []);
+    const timer = window.setTimeout(() => { current = false; setFailure(true); }, 15000);
+    void agentStatus().then(
+      items => { if (current) setPacks(items); },
+      () => { if (current) setFailure(true); },
+    ).finally(() => window.clearTimeout(timer));
+    return () => { current = false; window.clearTimeout(timer); };
+  }, [inventoryAttempt, updating]);
   useEffect(() => {
     if (transcript.current && follow.current) transcript.current.scrollTop = transcript.current.scrollHeight;
   }, [host, turns, phase, error]);
@@ -117,11 +132,19 @@ export default function AgentPanel({ host, sessionId, studio, busy, blocked, pha
         {review?.turn === index && <AgentDraftPreview sessionId={sessionId} changes={review.changes}
           directionChanged={review.directionChanged} draftReview={review.draftReview} locate={locateChange} />}
       </article>)}
-      {!selected && !localCommand && <p role="status">{t(failure ? 'failed' : packs ? 'notInstalled' : 'checking')}</p>}
-      {busy && phase && <p role="status">{t(phase)} <progress aria-label={t(phase)} /></p>}
-      {error && <p role="alert">{known(error) ? t(error) : t('failed')} {error.startsWith('llama.cpp HTTP ') ? error : ''}</p>}
+      {!selected && !localCommand && !busy && <div role="status">
+        <p>{t(updating ? 'updating' : failure ? 'inventoryError' : packs ? 'notInstalled' : 'checking')}</p>
+        {failure && <button type="button" onClick={() => setInventoryAttempt(n => n + 1)}>{ui('retry')}</button>}
+        {(failure || packs || updating) && <button type="button" onClick={configure}>{t('configure')}</button>}
+      </div>}
+      {error && <p role="alert" style={{ userSelect: 'text', overflowWrap: 'anywhere' }}>{known(error) ? t(error) : t('failed')} {error.startsWith('llama.cpp HTTP ') ? error : ''}</p>}
     </div>
     <form className="amv-agent-composer" onSubmit={(event) => { event.preventDefault(); send(); }}>
+      {busy && phase && <div role="status" className="amv-agent-progress">
+        <span>{cancelling ? ui('cancelling') : t(phase)}</span>
+        <span aria-live="off">{elapsed}</span>
+        <progress aria-label={cancelling ? ui('cancelling') : t(phase)} />
+      </div>}
       {usage && used !== undefined && <meter className="amv-agent-meter" min={0} max={usage.limit} value={used}
         aria-label={t('contextUsed', { used, limit: usage.limit })} />}
       <details className="amv-agent-context">
@@ -156,7 +179,7 @@ export default function AgentPanel({ host, sessionId, studio, busy, blocked, pha
           setDevice(event.currentTarget.value === 'cuda' ? 'cuda' : 'cpu')}>
           {available.map((pack) => <option key={pack.device} value={pack.device}>{t(pack.device)}</option>)}
         </select>}
-        {busy ? <button type="button" onClick={stop}>{t('stop')}</button>
+        {busy ? <button type="button" disabled={cancelling} onClick={stop}>{t('stop')}</button>
           : <button type="submit" disabled={blocked || !canSend}>{t('start')}</button>}
       </div>
     </form>

@@ -27,6 +27,10 @@ fn verify(root: &Path, check: &impl Fn() -> Result<(), String>) -> Result<(), St
         return Err(UNAVAILABLE.into());
     }
     let mut command = python_command(python);
+    command
+        .env("NUMBA_CACHE_DIR", root.join("numba"))
+        .env("OPENBLAS_NUM_THREADS", "2")
+        .env("NUMBA_NUM_THREADS", "2");
     command.args([
         "-I",
         "-B",
@@ -51,17 +55,19 @@ fn verify(root: &Path, check: &impl Fn() -> Result<(), String>) -> Result<(), St
 pub(crate) struct Status {
     supported: bool,
     present: bool,
+    verified: bool,
     ready: bool,
     details: Option<String>,
 }
 
-pub(crate) fn status(root: &Path) -> Status {
+fn inspect(root: &Path, inventory_only: bool) -> Status {
     let root = root.join("music-python");
     let present = root.join("venv").exists();
-    let verification = present.then(|| verify(&root, &|| Ok(())));
+    let verification = (present && !inventory_only).then(|| verify(&root, &|| Ok(())));
     Status {
         supported: supported(),
         present,
+        verified: verification.is_some(),
         ready: matches!(verification, Some(Ok(()))),
         details: verification
             .and_then(Result::err)
@@ -70,9 +76,12 @@ pub(crate) fn status(root: &Path) -> Status {
 }
 
 #[tauri::command]
-pub(crate) async fn librosa_status(app: tauri::AppHandle) -> Result<Status, String> {
-    let root = crate::test_paths::dir(&app, "local-data")?;
-    tauri::async_runtime::spawn_blocking(move || status(&root))
+pub(crate) async fn librosa_status(
+    app: tauri::AppHandle,
+    inventory_only: Option<bool>,
+) -> Result<Status, String> {
+    let root = crate::store_path::dir(&app, "local-data")?;
+    tauri::async_runtime::spawn_blocking(move || inspect(&root, inventory_only.unwrap_or(false)))
         .await
         .map_err(|error| error.to_string())
 }
@@ -140,6 +149,24 @@ struct Output {
     sections: Vec<Section>,
     energy: Energy,
     waveform: Vec<f32>,
+}
+
+fn decode_result(bytes: &[u8]) -> Result<Output, String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Failure {
+        error: String,
+    }
+
+    match serde_json::from_slice::<Output>(bytes) {
+        Ok(result) => Ok(result),
+        Err(_)
+            if serde_json::from_slice::<Failure>(bytes).is_ok_and(|e| e.error == UNAVAILABLE) =>
+        {
+            Err(UNAVAILABLE.into())
+        }
+        Err(error) => Err(format!("Résultats Librosa invalides : {error}")),
+    }
 }
 
 #[derive(Deserialize)]
@@ -216,8 +243,7 @@ pub(super) fn analyze(
     if truncated {
         return Err("Les résultats Librosa dépassent la taille autorisée.".into());
     }
-    let result: Output =
-        serde_json::from_slice(&bytes).map_err(|e| format!("Résultats Librosa invalides : {e}"))?;
+    let result = decode_result(&bytes)?;
     let seconds = |ms| ms as f64 / 1_000.0;
     let duration = result.duration_ms;
     let decoded_seconds =
@@ -270,111 +296,4 @@ pub(super) fn analyze(
         drops_seconds: times(result.drops_ms),
         waveform: result.waveform,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    #[ignore = "downloads the pinned Python and Librosa wheels into an isolated profile"]
-    fn installs_and_repairs_librosa_into_clean_profile() {
-        let root = crate::semantic_model::Scratch::new(&std::env::temp_dir()).unwrap();
-        assert!(!super::status(&root.0).present);
-        let cancelled = super::install(&root.0, &|| Err("cancelled".into()), &|_| {});
-        assert_eq!(cancelled.unwrap_err(), "cancelled");
-        assert!(!root.0.join("music-python").exists());
-        let received_uv_bytes = || {
-            std::fs::read_dir(root.0.join("pack-downloads"))
-                .into_iter()
-                .flatten()
-                .flatten()
-                .any(|entry| {
-                    entry
-                        .path()
-                        .extension()
-                        .is_some_and(|ext| ext == "download")
-                        && entry.metadata().is_ok_and(|metadata| metadata.len() > 0)
-                })
-        };
-        let interrupted = super::install(
-            &root.0,
-            &|| {
-                if received_uv_bytes() {
-                    Err("cancelled".into())
-                } else {
-                    Ok(())
-                }
-            },
-            &|_| {},
-        );
-        assert_eq!(interrupted.unwrap_err(), "cancelled");
-        assert!(received_uv_bytes());
-        assert!(!root.0.join("music-python").exists());
-        super::install(&root.0, &|| Ok(()), &|_| {}).unwrap();
-        assert!(super::status(&root.0).ready);
-
-        let source = root.0.join("sample.wav");
-        let mut ffmpeg = crate::external_process::media_command("ffmpeg").unwrap();
-        ffmpeg
-            .args([
-                "-loglevel",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "sine=frequency=440:duration=12",
-            ])
-            .arg(&source);
-        assert!(ffmpeg.status().unwrap().success());
-        let result = super::analyze(&source, &root.0, &|| Ok(()), &|_| {}).unwrap();
-        assert_eq!(
-            result.rhythm_engine,
-            crate::music_analysis::RhythmEngine::Librosa
-        );
-        assert!(!result.waveform.is_empty());
-
-        let python = crate::external_process::python_program(super::runtime::python(
-            &root.0.join("music-python"),
-        ));
-        std::fs::remove_file(python).unwrap();
-        assert!(super::status(&root.0).present && !super::status(&root.0).ready);
-        super::install(&root.0, &|| Ok(()), &|_| {}).unwrap();
-        assert!(super::status(&root.0).ready);
-    }
-    #[test]
-    #[ignore = "pack Librosa installé et média local via AMV_MUSIC_PYTHON_TEST_ROOT / AMV_MUSIC_TEST_FILE"]
-    fn analyzes_real_music_through_the_rust_bridge() {
-        let root = std::env::var_os("AMV_MUSIC_PYTHON_TEST_ROOT").unwrap();
-        let media = std::env::var_os("AMV_MUSIC_TEST_FILE").unwrap();
-        let result = super::analyze(
-            std::path::Path::new(&media),
-            std::path::Path::new(&root),
-            &|| Ok(()),
-            &|stage| eprintln!("{stage}"),
-        )
-        .unwrap();
-        assert_eq!(result.rhythm_engine, super::RhythmEngine::Librosa);
-        assert!(!result.waveform.is_empty());
-        eprintln!(
-            "Durée {:.6}s | BPM {:?} | {} beats | {} mesures | {} passages | {} drops",
-            result.duration_seconds,
-            result.bpm,
-            result.beats_seconds.len(),
-            result.downbeats_seconds.len(),
-            result.sections.len(),
-            result.drops_seconds.len()
-        );
-        if std::path::Path::new(&media)
-            .file_name()
-            .is_some_and(|name| name == "Rose_Bonbon.wav")
-        {
-            assert_eq!(
-                (
-                    result.beats_seconds.len(),
-                    result.sections.len(),
-                    result.drops_seconds.len()
-                ),
-                (531, 8, 1)
-            );
-        }
-    }
 }

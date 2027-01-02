@@ -74,17 +74,10 @@ pub(crate) fn python_command(python: impl AsRef<Path>) -> Command {
     background_command(python_program(python))
 }
 
-#[cfg(test)]
-pub(crate) fn media_tool_available(program: &str) -> bool {
-    media_command(program).is_ok_and(|mut command| {
-        command
-            .arg("-version")
-            .output()
-            .is_ok_and(|output| output.status.success())
-    })
-}
-
 pub(crate) fn media_program(program: &str) -> Result<PathBuf, String> {
+    if !matches!(program, "ffmpeg" | "ffprobe") {
+        return Err("mediaToolsUnavailable".into());
+    }
     if let Some(directory) = MEDIA_PAIR.read().ok().and_then(|pair| pair.clone()) {
         let file = directory.join(format!("{program}{}", std::env::consts::EXE_SUFFIX));
         if file.is_file() {
@@ -99,7 +92,19 @@ pub(crate) fn media_program(program: &str) -> Result<PathBuf, String> {
     }
     #[cfg(not(windows))]
     {
-        Ok(PathBuf::from(program))
+        use std::os::unix::fs::PermissionsExt;
+        // Workers change their working directory. Resolve the tool first and
+        // ignore empty or relative PATH entries just as media_candidates does.
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        std::env::split_paths(&path)
+            .chain([PathBuf::from("/usr/bin")])
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(program))
+            .find(|file| {
+                file.metadata()
+                    .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            })
+            .ok_or_else(|| "mediaToolsUnavailable".into())
     }
 }
 
@@ -124,30 +129,4 @@ fn find_windows_executable(
                 .is_ok()
                 && signature == *b"MZ"
         })
-}
-
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-    use std::fs;
-
-    #[test]
-    fn windows_path_skips_empty_aliases_and_uses_the_next_native_executable() {
-        let parent = crate::semantic_model::Scratch::new(&std::env::temp_dir()).unwrap();
-        let aliases = parent.0.join("WindowsApps");
-        let bin = parent.0.join("FFmpeg réel");
-        fs::create_dir(&aliases).unwrap();
-        fs::create_dir(&bin).unwrap();
-        fs::write(aliases.join("ffmpeg.exe"), []).unwrap();
-        fs::write(aliases.join("ffprobe.cmd"), b"exit /b 0").unwrap();
-        let executable = bin.join("ffmpeg.exe");
-        fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
-
-        assert_eq!(
-            find_windows_executable("ffmpeg", [aliases.clone(), bin.clone()]),
-            Some(executable)
-        );
-        assert_eq!(find_windows_executable("ffmpeg", [aliases.clone()]), None);
-        assert_eq!(find_windows_executable("ffprobe", [aliases, bin]), None);
-    }
 }

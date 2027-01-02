@@ -21,9 +21,8 @@ pub(super) fn needed(plan: &ExportPlan) -> bool {
         || plan.inputs.iter().map(input_cost).sum::<usize>() > INPUT_ARGUMENT_BUDGET
 }
 
-#[derive(Clone, Copy)]
 struct Section {
-    clip: Option<usize>,
+    layers: Vec<usize>,
     start: u64,
     end: u64,
 }
@@ -33,7 +32,10 @@ fn visual_sections(plan: &ExportPlan) -> Vec<Section> {
     for (index, clip) in plan.clips.iter().enumerate() {
         let start = plan.frame_at(clip.start);
         let end = plan.frame_at(clip.start + clip.duration);
-        if clip.video_stream().is_some() && start < end {
+        if clip.video_stream().is_some()
+            && start < end
+            && !clip.transform.is_some_and(|t| t.opacity == 0.0)
+        {
             boundaries.extend([(start, index, true), (end, index, false)]);
         }
     }
@@ -44,14 +46,12 @@ fn visual_sections(plan: &ExportPlan) -> Vec<Section> {
     let mut sections: Vec<Section> = Vec::new();
     for (end, index, begins) in boundaries {
         if end > start {
-            // The existing scale/pad fills the canvas with an opaque image. Only
-            // the highest visible clip contributes to a frame.
-            let clip = active.last().copied();
-            if let Some(last) = sections.last_mut().filter(|last| last.clip == clip) {
-                last.end = end;
-            } else {
-                sections.push(Section { clip, start, end });
-            }
+            // Letterboxing, motion and alpha all expose the underlying tracks.
+            sections.push(Section {
+                layers: active.iter().copied().collect(),
+                start,
+                end,
+            });
             start = end;
         }
         if begins {
@@ -112,9 +112,14 @@ fn render_video(
             return Ok(());
         }
         let (group, rest) = take_group(remaining, |section| {
-            section.clip.map_or(0, |index| {
-                input_cost(&plan.inputs[plan.clips[index].input_index])
-            })
+            section
+                .layers
+                .iter()
+                .map(|&index| {
+                    input_cost(&plan.inputs[plan.clips[index].input_index])
+                        .max(INPUT_ARGUMENT_BUDGET / GROUP_SIZE)
+                })
+                .sum()
         });
         remaining = rest;
         let frames = group.last().unwrap().end - group[0].start;
@@ -122,18 +127,34 @@ fn render_video(
         let mut inputs = Vec::new();
         for (index, section) in group.iter().enumerate() {
             let length = section.end - section.start;
-            if let Some(mut clip) = section.clip.map(|index| plan.clips[index]) {
+            let base = format!(
+                "color=c=black:s={width}x{height}:r={fps},trim=end_frame={length},format=yuv420p"
+            );
+            let mut layer = base;
+            for (depth, &id) in section.layers.iter().enumerate() {
+                let mut clip = plan.clips[id];
                 let clip_start = plan.frame_at(clip.start);
                 let skip = section.start - clip_start;
                 clip.input_index = add_input(&mut inputs, &plan.inputs[clip.input_index]);
                 let filter = video_clip_filter(clip, &fps, (width, height), skip..skip + length);
-                let _ = write!(graph, "{filter}[v{index}];");
-            } else {
+                if section.layers.len() == 1
+                    && clip.transform.is_none()
+                    && matches!(clip.kind, ExportInputKind::Video { .. })
+                {
+                    layer = format!(
+                        "{filter},pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,format=yuv420p"
+                    );
+                    break;
+                }
                 let _ = write!(
                     graph,
-                    "color=c=black:s={width}x{height}:r={fps},trim=end_frame={length},format=yuv420p[v{index}];",
+                    "{layer}[bg{index}_{depth}];{filter}[fg{index}_{depth}];"
                 );
+                let position = layer_position(clip);
+                layer =
+                    format!("[bg{index}_{depth}][fg{index}_{depth}]overlay={position}:shortest=1");
             }
+            let _ = write!(graph, "{layer}[v{index}];");
         }
         for index in 0..group.len() {
             let _ = write!(graph, "[v{index}]");
@@ -239,13 +260,11 @@ fn merge_pcm(
         file.seek(SeekFrom::Start(offset))?;
         if overlap > 0 {
             file.read_exact(&mut existing[..overlap])?;
-            for (incoming, existing) in incoming[..overlap]
-                .chunks_exact_mut(4)
-                .zip(existing[..overlap].chunks_exact(4))
-            {
-                let a = f32::from_le_bytes((*incoming).try_into().unwrap());
-                let b = f32::from_le_bytes(existing.try_into().unwrap());
-                incoming.copy_from_slice(&(a + b).to_le_bytes());
+            let (new_samples, _) = incoming[..overlap].as_chunks_mut::<4>();
+            let (old_samples, _) = existing[..overlap].as_chunks::<4>();
+            for (new, old) in new_samples.iter_mut().zip(old_samples) {
+                let mixed = f32::from_le_bytes(*new) + f32::from_le_bytes(*old);
+                *new = mixed.to_le_bytes();
             }
             file.seek(SeekFrom::Start(offset))?;
         }
@@ -383,17 +402,26 @@ pub(super) fn prepare_audio(
     Ok(AudioInput::Pcm)
 }
 
+pub(super) struct Codecs<'a> {
+    pub decoder: Option<&'a str>,
+    pub encoder: H264Encoder,
+    pub device: Option<&'a Path>,
+}
+
 pub(super) fn encode(
     plan: &ExportPlan,
     temporary: &TemporaryExport,
     graph_option: &str,
     audio: &AudioInput,
-    decoder: Option<&str>,
-    encoder: H264Encoder,
-    device: Option<&Path>,
+    codecs: Codecs<'_>,
     control: &ExportControl,
     progress: impl FnMut(f64),
 ) -> Result<(), String> {
+    let Codecs {
+        decoder,
+        encoder,
+        device,
+    } = codecs;
     let mut command = ffmpeg_render_command()?;
     command
         .args([
@@ -435,6 +463,7 @@ pub(super) fn encode(
         }
     };
     command.args(["-map", "0:v:0"]);
+    encoder.filter_direct_video(&mut command);
     append_mp4_output(
         &mut command,
         plan,

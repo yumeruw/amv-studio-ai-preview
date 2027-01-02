@@ -10,6 +10,8 @@ For updater-enabled builds, follow [Signed alpha updates](#signed-alpha-updates)
 
 ## Recette de publication
 
+Sous Windows, lancez `node scripts/build-windows-release.mjs` après `npm ci`. Pour vérifier l’exécutable seul, ajoutez `--no-bundle`. Le script remplace les chemins locaux pendant la compilation et vérifie le résultat avant de créer les installateurs. Gardez les versions de travail sur votre ordinateur.
+
 Sur la révision publique, lancez les workflows Windows et Linux et identifiez les quatre installateurs issus de la même révision. Validez l’installation, le démarrage, l’import et l’export d’un média synthétique, la désinstallation et l’absence d’inspecteur. Relevez les composants effectivement redistribués, leurs notices et leurs obligations, puis calculez les empreintes SHA-256. Créez la préversion depuis la révision testée. Indiquez l’état de la signature Windows dans ses notes et ajoutez les liens des fichiers publiés aux deux README.
 
 ## Signed alpha updates
@@ -22,7 +24,7 @@ The updater is disabled when its bundled public key is empty. The production key
 
 ### Create and back up the production key
 
-1. Use a trusted signing workstation and an encrypted location outside every checkout, sync folder and automation context. On that workstation, install the locked Tauri CLI (the release uses 2.12.5) from the reviewed checkout. Disconnect from the network for key generation and signing.
+1. Use a trusted signing workstation and an encrypted location outside every checkout, sync folder and automation context. On that workstation, install the Tauri CLI version pinned in the reviewed checkout’s `package-lock.json`. Disconnect from the network for key generation and signing.
 2. Run `npm run tauri -- signer generate --write-keys /secure/offline/amv-updater.key` in your own terminal. Use the hidden password prompt and a strong unique password. Keep the `.key` file and password out of shells with tracing, CI jobs, prompts, agent chats, logs and release uploads. Copy only the `.key.pub` text into `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`. Have a second maintainer compare the public-key fingerprint with the copy from the signing workstation.
 3. Keep at least two encrypted backups of the private key in separate controlled locations. Store the passphrase separately in an access-controlled vault. Test a restore offline by signing a disposable file and verifying against the pinned public key. If the private key is lost or compromised, stop serving the channel. A replacement key requires a manually distributed bootstrap for users with the old trust anchor. Treat suspected compromise as a release incident before re-enabling updates.
 

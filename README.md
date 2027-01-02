@@ -85,7 +85,9 @@ There’s no single tested memory minimum for every workflow. Performance depend
 
 The downloads above install **0.2.2-alpha.1**. You can already edit on multiple tracks, detect cuts, search by description and revise Studio proposals. Watch the edit before exporting. A short action can slip through or a cut can land on the wrong beat.
 
-**0.2.3 is in development.** It adds Beat This! for beat tracking and timeline export to XML and OpenTimelineIO. We recommend XML for DaVinci Resolve. In our OTIO import, Resolve linked one slow-motion shot to the wrong file.
+You can build **0.2.3** from the `main` branch while it’s in development. Try the [16-second demo](docs/MONTAGE_PRATIQUE.md) from the home screen (guide in French). You’ll find Beat This! in **Settings → Music analysis**. Neither button appears in 0.2.2.
+
+In 0.2.3 you can also export a timeline as XML or OpenTimelineIO. Choose XML for DaVinci Resolve. In our OTIO import, Resolve linked one slow-motion shot to the wrong file.
 
 We’re also testing flash and fade detection, project opening times and reuse of previous analyses. We’re exploring ways to follow a character across shots and compare cuts for the same passage.
 

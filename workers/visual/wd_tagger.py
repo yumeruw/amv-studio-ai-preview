@@ -21,6 +21,18 @@ from PIL import Image
 THRESHOLDS = {0: 0.35, 4: 0.85, 9: 0.0}
 
 
+def inference_threads(cpu_count, cuda):
+    # Keep the GPU path light. On larger CPU-only machines leave room for
+    # the editor and frame decoding without increasing the image batch size.
+    available = max(1, cpu_count or 1)
+    # The EVA02 CPU worker benefits from 16 threads on 20-thread machines.
+    # Retain at least four logical CPUs for playback on this larger tier.
+    if not cuda and available >= 20:
+        return 16
+    limit = 4 if cuda else max(4, available * 3 // 5)
+    return min(available, limit)
+
+
 def preprocess(image, side):
     ratio = side / max(image.size)
     size = tuple(max(1, round(dimension * ratio)) for dimension in image.size)
@@ -64,6 +76,17 @@ def has_credit_overlay(image):
     return False
 
 
+def solid_panel(rgb, mask):
+    """A filled box alone is not evidence for a title, even if WD predicts text."""
+    x, y, width, height = cv2.boundingRect(mask)
+    if min(width, height) < 10 or cv2.countNonZero(mask) < width * height * 0.94:
+        return False
+    # Ignore ringing at compressed edges. A title printed on the panel still
+    # has contrasting pixels inside it, even when the letters are joined.
+    inner = rgb[y + 4:y + height - 4, x + 4:x + width - 4]
+    return np.ptp(inner, axis=(0, 1)).max() < 45
+
+
 def content_layout(image):
     """Require a dominant background and aligned glyph-sized components away from subtitles."""
     rgb = np.asarray(image)
@@ -89,6 +112,8 @@ def content_layout(image):
     # Large logos and joined glyphs can be a single component. Use the
     # central foreground as corroboration for WD, with the subtitle area omitted.
     card_candidate = len(columns) >= width * 0.12 and middle.mean() >= 0.012
+    if card_candidate and solid_panel(rgb, mask):
+        return None
     if flat < 0.72:
         return "card_candidate" if card_candidate else None
     rows = text_rows(mask)
@@ -103,10 +128,11 @@ def content_layout(image):
 class Tagger:
     def __init__(self, model_dir, cuda_dirs):
         options = ort.SessionOptions()
-        options.intra_op_num_threads = min(4, os.cpu_count() or 1)
+        cuda = bool(cuda_dirs) and "CUDAExecutionProvider" in ort.get_available_providers()
+        options.intra_op_num_threads = inference_threads(os.cpu_count(), cuda)
         options.inter_op_num_threads = 1
         providers = ["CPUExecutionProvider"]
-        if cuda_dirs and "CUDAExecutionProvider" in ort.get_available_providers():
+        if cuda:
             if sys.platform == "win32":
                 self.dll_dirs = [os.add_dll_directory(path) for path in cuda_dirs]
                 for path in cuda_dirs:
@@ -214,7 +240,7 @@ class Tagger:
             credit_tag = any(tag["name"] in {"credits", "ending_credits", "opening_credits"}
                              and tag["frames"] >= 2 for tag in tags)
             artifact = "credits" if credit_tag or layouts.count("credits") >= 2 else "text_card"
-        return {"samples": count, "artifact": artifact, "tags": tags}
+        return {"samples": count, "artifact": artifact, "layout_revision": 1, "tags": tags}
 
 
 def main():

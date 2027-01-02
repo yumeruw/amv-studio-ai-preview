@@ -1,5 +1,7 @@
 import type { MontagePlan } from './automaticMontage';
-import type { ShotEngine } from './projectApi';
+import type { MediaReference, ShotEngine } from './projectApi';
+import { changedMediaPaths, remapDirection, remapPath, remapPlan, type PathChanges } from './mediaRelink.js';
+import { normalizeMediaPath } from './mediaImport.js';
 import type { StudioMusicEngine } from './studioPreferences';
 import type { StudioDirection } from './studioDirection';
 import { withoutShotSources, type ShotHardware } from './shotIndexProgress.js';
@@ -14,6 +16,8 @@ export type DerushState = {
 };
 
 export type StudioProjectState = {
+  // Restore a local selection only while the saved project's source list still matches.
+  selectionBase?: string[];
   song: string;
   sources: string[];
   density: number;
@@ -22,10 +26,56 @@ export type StudioProjectState = {
   intent?: string;
   plan?: MontagePlan;
   planInputs?: { song: string; sources: string[]; density: number; engine: string; fps: number; intent?: string };
+  mediaBindings?: Pick<MediaReference, 'id' | 'path'>[];
 };
 
 type StudioSnapshot = { plan?: MontagePlan; direction?: StudioDirection };
-type StudioHistory = { undo: StudioSnapshot[]; redo: StudioSnapshot[] };
+export type StudioHistory = { undo: StudioSnapshot[]; redo: StudioSnapshot[] };
+
+export function remapStudioHistory(history: StudioHistory, links: PathChanges): StudioHistory {
+  const update = ({ plan, direction }: StudioSnapshot) => ({
+    plan: remapPlan(plan, links),
+    direction: direction && remapDirection(direction, links),
+  });
+  return { undo: history.undo.map(update), redo: history.redo.map(update) };
+}
+
+export function remapStudioSources(sources: string[], links: PathChanges) {
+  const next = sources.map(path => remapPath(links, path));
+  return next.every((path, index) => path === sources[index]) ? sources : [...new Set(next)];
+}
+
+// The draft can outlive an unsaved relink. Match by project media ID when
+// reopening, even if the user discarded changes or restored an older file.
+function bindStudioMedia(value: StudioProjectState, media: MediaReference[]) {
+  const paths = new Set([value.song, ...value.sources]);
+  if (value.plan) {
+    paths.add(value.plan.music);
+    for (const cut of value.plan.cuts) paths.add(cut.source);
+  }
+  const keys = new Set([...paths].map(normalizeMediaPath));
+  const mediaBindings = media.filter(item => keys.has(normalizeMediaPath(item.path))).map(({ id, path }) => ({ id, path }));
+  return { ...value, mediaBindings };
+}
+
+function draftPathChanges(value: StudioProjectState, media: MediaReference[], links: PathChanges = new Map()) {
+  const bindings = value.mediaBindings;
+  if (!Array.isArray(bindings) || !bindings.every(item => typeof item?.id === 'string' && typeof item.path === 'string')) return links;
+  // A second relink can happen before the Studio is opened again. The IDs
+  // also cover edits discarded in the previous session.
+  return new Map([...links, ...changedMediaPaths(bindings, media)]);
+}
+
+export function remapStudioDraft(value: StudioProjectState, links: PathChanges, media: MediaReference[]): StudioProjectState {
+  const song = remapPath(links, value.song);
+  const sources = remapStudioSources(value.sources, links);
+  const plan = remapPlan(value.plan, links);
+  if (song === value.song && sources === value.sources && plan === value.plan) return value;
+  return bindStudioMedia({
+    ...value, song, sources, plan,
+    planInputs: plan && value.planInputs ? { ...value.planInputs, song, sources } : undefined,
+  }, media);
+}
 
 export function recordStudioHistory(history: StudioHistory, current: StudioSnapshot): StudioHistory {
   return { undo: [...history.undo.slice(-29), current], redo: [] };
@@ -60,7 +110,7 @@ function isPlan(value: unknown): value is MontagePlan {
   return Number.isFinite(plan.fps) && plan.fps > 0 && plan.fps <= 240
     && typeof plan.music === 'string' && Number.isSafeInteger(plan.frames) && plan.frames > 0
     && Number.isSafeInteger(plan.reused) && plan.reused >= 0 && Array.isArray(plan.cuts)
-    && plan.cuts.length > 0 && plan.cuts.every((cut) => typeof cut.source === 'string'
+    && plan.cuts.length > 0 && plan.cuts.every((cut) => typeof cut?.source === 'string'
       && Number.isSafeInteger(cut.sourceInUs) && cut.sourceInUs >= 0
       && Number.isSafeInteger(cut.startFrame) && cut.startFrame >= 0
       && Number.isSafeInteger(cut.frames) && cut.frames > 0
@@ -145,12 +195,12 @@ export function forgetRemovedAnalysisSources(removed: string[]) {
   } catch { /* Storage is a best-effort project preference. */ }
 }
 
-export function readStudioProjectState(projectPath: string, fps: number): StudioProjectState | undefined {
+export function readStudioProjectState(projectPath: string, fps: number, media?: MediaReference[]): StudioProjectState | undefined {
   const value = read<StudioProjectState>(key('amv.studio-project.v1', projectPath));
   if (!value || typeof value.song !== 'string' || !Array.isArray(value.sources)
     || !value.sources.every((item) => typeof item === 'string')
     || !Number.isFinite(value.density) || value.density < 0 || value.density > 100
-    || (value.engine !== 'rust' && value.engine !== 'librosa' && value.engine !== 'beat_this')) return undefined;
+    || (value.engine !== 'rust' && value.engine !== 'librosa' && value.engine !== 'beat_this' && value.engine !== 'hybrid')) return undefined;
   const inputs = value.planInputs;
   const intent = typeof value.intent === 'string' ? value.intent.slice(0, 400) : '';
   const validPlan = isPlan(value.plan) && value.plan.fps === fps && inputs?.song === value.song
@@ -158,16 +208,28 @@ export function readStudioProjectState(projectPath: string, fps: number): Studio
     && (inputs.intent ?? '') === intent
     && Array.isArray(inputs.sources) && inputs.sources.length === value.sources.length
     && inputs.sources.every((path, index) => path === value.sources[index]);
-  return { ...value, ...(value.intent === undefined ? {} : { intent }), sources: [...new Set(value.sources)], plan: validPlan ? value.plan : undefined };
+  const draft = { ...value, ...(value.intent === undefined ? {} : { intent }), sources: [...new Set(value.sources)], plan: validPlan ? value.plan : undefined };
+  if (!media) return draft;
+  const links = draftPathChanges(draft, media);
+  return links.size ? remapStudioDraft(draft, links, media) : draft;
 }
 
-export function writeStudioProjectState(projectPath: string, value: StudioProjectState) {
+// Called by the editor even when the Studio chunk has never been loaded.
+export function remapStoredStudioProject(projectPath: string, fps: number, links: PathChanges, media: MediaReference[]) {
+  if (!links.size) return;
+  const saved = readStudioProjectState(projectPath, fps);
+  if (!saved) return;
+  const next = remapStudioDraft(saved, draftPathChanges(saved, media, links), media);
+  if (next !== saved) writeStudioProjectState(projectPath, next);
+}
+
+export function writeStudioProjectState(projectPath: string, value: StudioProjectState, media?: MediaReference[]) {
   const storageKey = key('amv.studio-project.v1', projectPath);
-  try { localStorage.setItem(storageKey, JSON.stringify(value)); }
+  try { localStorage.setItem(storageKey, JSON.stringify(media ? bindStudioMedia(value, media) : value)); }
   catch {
     try {
       localStorage.setItem(storageKey, JSON.stringify({
-        song: value.song, sources: value.sources, density: value.density, engine: value.engine, engineAutomatic: value.engineAutomatic, intent: value.intent,
+        song: value.song, sources: value.sources, selectionBase: value.selectionBase, density: value.density, engine: value.engine, engineAutomatic: value.engineAutomatic, intent: value.intent,
       } satisfies StudioProjectState));
     } catch { /* The current project is still usable when browser storage is full or disabled. */ }
   }

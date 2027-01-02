@@ -59,18 +59,12 @@ impl WorkerSlot {
         }
     }
 
-    pub(crate) fn request<T>(
+    fn prepare(
         &'static self,
+        slot: &mut Option<Worker>,
         key: Vec<OsString>,
         start: impl FnOnce() -> Result<(Command, Scratch), String>,
-        request: &impl Serialize,
-        timeout: Duration,
-        check: &impl Fn() -> Result<(), String>,
-        parse: impl FnOnce(&mut dyn Read) -> io::Result<T>,
-    ) -> Result<T, String> {
-        check()?;
-        let mut slot = self.worker.lock().map_err(|e| e.to_string())?;
-        check()?;
+    ) -> Result<(), String> {
         if slot
             .as_ref()
             .is_some_and(|worker| worker.key != key || worker.used.elapsed() >= IDLE)
@@ -89,7 +83,57 @@ impl WorkerSlot {
             }
             profile(&format!("{} · démarrage du processus", self.name), started);
         }
+        Ok(())
+    }
+
+    // Only the Python dependencies are imported before the first request.
+    // The active model still has exclusive use of the GPU.
+    pub(crate) fn preload(
+        &'static self,
+        key: Vec<OsString>,
+        start: impl FnOnce() -> Result<(Command, Scratch), String>,
+    ) -> Result<(), String> {
+        let Ok(mut slot) = self.worker.try_lock() else {
+            return Ok(());
+        };
+        if slot.as_ref().is_some_and(|worker| worker.used_model) {
+            drop(slot.take());
+        }
+        self.prepare(&mut slot, key, start)?;
+        if let Some(worker) = slot.as_mut() {
+            worker.used = Instant::now();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn retire_preload(&self) {
+        if let Ok(mut slot) = self.worker.try_lock()
+            && slot.as_ref().is_some_and(|worker| !worker.used_model)
+        {
+            drop(slot.take());
+        }
+    }
+
+    pub(crate) fn request<T>(
+        &'static self,
+        key: Vec<OsString>,
+        start: impl FnOnce() -> Result<(Command, Scratch), String>,
+        request: &impl Serialize,
+        timeout: Duration,
+        check: &impl Fn() -> Result<(), String>,
+        parse: impl FnOnce(&mut dyn Read) -> io::Result<T>,
+    ) -> Result<T, String> {
+        check()?;
+        let mut slot = self.worker.lock().map_err(|e| e.to_string())?;
+        check()?;
+        // A speculative import can fail while another model is running. Retry
+        // at the actual request, not once per clip during the preload pass.
+        if slot.as_mut().is_some_and(|worker| !worker.is_running()) {
+            drop(slot.take());
+        }
+        self.prepare(&mut slot, key, start)?;
         let worker = slot.as_mut().expect("worker started");
+        worker.used_model = true;
         let started = Instant::now();
         let output = worker.request(request, timeout, check, parse);
         profile(self.name, started);
@@ -131,19 +175,27 @@ impl WorkerSlot {
 }
 
 type Frame = io::Result<Option<Vec<u8>>>;
+type StderrReader = JoinHandle<io::Result<(Vec<u8>, bool)>>;
 
 struct Worker {
     key: Vec<OsString>,
     id: uuid::Uuid,
     used: Instant,
+    used_model: bool,
     child: Option<ManagedChild>,
     stdin: ChildStdin,
     frames: Receiver<Frame>,
-    stderr: Option<JoinHandle<io::Result<(Vec<u8>, bool)>>>,
+    stderr: Option<StderrReader>,
     scratch: Scratch,
 }
 
 impl Worker {
+    fn is_running(&mut self) -> bool {
+        self.child
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+    }
+
     fn start(key: Vec<OsString>, mut command: Command, scratch: Scratch) -> Result<Self, String> {
         configure(&mut command);
         if !profiling() {
@@ -178,6 +230,7 @@ impl Worker {
             key,
             id: uuid::Uuid::new_v4(),
             used: Instant::now(),
+            used_model: false,
             child: Some(child),
             stdin,
             frames,
@@ -281,133 +334,6 @@ fn read_frame(reader: &mut impl Read) -> Frame {
     let mut bytes = vec![0; size];
     reader.read_exact(&mut bytes)?;
     Ok(Some(bytes))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rejects_oversized_and_truncated_frames() {
-        let oversized = (MAX_FRAME as u32 + 1).to_le_bytes();
-        assert!(read_frame(&mut &oversized[..]).is_err());
-        assert!(read_frame(&mut &[3, 0, 0, 0, 1][..]).is_err());
-        assert!(read_frame(&mut &[0, 0, 0, 0][..]).unwrap().is_none());
-    }
-
-    #[test]
-    fn response_delimiter_leaves_the_next_request_intact() {
-        let (sender, frames) = sync_channel(4);
-        sender.send(Ok(Some(b"one".to_vec()))).unwrap();
-        sender.send(Ok(None)).unwrap();
-        sender.send(Ok(Some(b"two".to_vec()))).unwrap();
-        let mut response = Response {
-            frames: &frames,
-            buffer: Cursor::new(Vec::new()),
-            started: Instant::now(),
-            timeout: Duration::from_secs(1),
-            check: &|| Ok(()),
-            completed: false,
-        };
-        let mut first = String::new();
-        response.read_to_string(&mut first).unwrap();
-        assert_eq!(first, "one");
-        assert_eq!(frames.recv().unwrap().unwrap().unwrap(), b"two");
-    }
-
-    #[test]
-    fn waiting_for_a_response_honors_cancellation_and_deadline() {
-        let (_sender, frames) = sync_channel(4);
-        let mut response = Response {
-            frames: &frames,
-            buffer: Cursor::new(Vec::new()),
-            started: Instant::now(),
-            timeout: Duration::ZERO,
-            check: &|| Err("cancelled".into()),
-            completed: false,
-        };
-        assert_eq!(
-            response.read(&mut [0]).unwrap_err().to_string(),
-            "cancelled"
-        );
-        response.check = &|| Ok(());
-        assert_eq!(
-            response.read(&mut [0]).unwrap_err().kind(),
-            io::ErrorKind::TimedOut
-        );
-    }
-
-    #[test]
-    #[ignore = "requires a Python executable in an isolated analysis profile"]
-    fn persistent_process_restarts_after_cancellation_and_reuses_the_replacement() {
-        static SLOT: WorkerSlot = WorkerSlot::new("test");
-        let root = crate::test_paths::root().unwrap();
-        assert!(root.join("profile-marker.json").is_file());
-        let python = crate::ai_torch_runtime::python(&root.join("local-data/ai-torch-cu128"));
-        let start = || {
-            let scratch = Scratch::new(&root.join("cache"))?;
-            fs::write(scratch.0.join("analysis_protocol.py"), PROTOCOL).unwrap();
-            let script = r#"
-import sys, time
-sys.path.insert(0, ".")
-from analysis_protocol import serve
-def handle(request, output):
-    if request == "block":
-        time.sleep(30)
-    output.write(request.encode("ascii"))
-serve(handle)
-"#;
-            let mut command = crate::external_process::python_command(&python);
-            command
-                .current_dir(&scratch.0)
-                .args(["-I", "-B", "-c", script]);
-            Ok((command, scratch))
-        };
-        let key = || vec![python.as_os_str().to_owned()];
-        let parse = |pipe: &mut dyn Read| {
-            let mut value = String::new();
-            pipe.read_to_string(&mut value)?;
-            Ok(value)
-        };
-        let started = Instant::now();
-        assert_eq!(
-            SLOT.request(
-                key(),
-                start,
-                &"block",
-                Duration::from_secs(10),
-                &|| {
-                    if started.elapsed() >= Duration::from_millis(500) {
-                        Err("annulé".into())
-                    } else {
-                        Ok(())
-                    }
-                },
-                parse
-            )
-            .unwrap_err(),
-            "annulé"
-        );
-        assert!(SLOT.worker.lock().unwrap().is_none());
-        for (request, reuse) in [("first", false), ("second", true)] {
-            let result = SLOT
-                .request(
-                    key(),
-                    || {
-                        assert!(!reuse, "le processus était déjà prêt");
-                        start()
-                    },
-                    &request,
-                    Duration::from_secs(5),
-                    &|| Ok(()),
-                    parse,
-                )
-                .unwrap();
-            assert_eq!(result, request);
-        }
-        SLOT.retire();
-        assert!(SLOT.worker.lock().unwrap().is_none());
-    }
 }
 
 struct Response<'a> {

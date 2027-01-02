@@ -47,6 +47,7 @@ from __future__ import annotations
 from collections import deque
 from typing import Optional
 
+import cv2
 import numpy as np
 
 import amv_tools_cutnet as cutnet
@@ -73,7 +74,8 @@ DEFAULT_THRESHOLD = 0.40
 
 def _small(gray: np.ndarray) -> np.ndarray:
     g = np.asarray(gray, dtype=np.float32).reshape(H, W)
-    return g.reshape(_SH, 2, _SW, 2).mean(axis=(1, 3))
+    # Exactly 2x2 boxes. Keep float32 so quarter levels survive the resize.
+    return cv2.resize(g, (_SW, _SH), interpolation=cv2.INTER_AREA)
 
 
 def _rows(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -92,12 +94,18 @@ def _span(a: np.ndarray, b: np.ndarray) -> tuple[int, int]:
 def motion_diff(a: np.ndarray, b: np.ndarray) -> float:
     """Mean abs difference in [0, 1] between two working-size frames, on
     their picture rows, after the best shift of up to ±``_R`` px."""
+    if np.array_equal(a, b):
+        return 0.0
     lo, hi = _span(a, b)
     if hi - lo > 2 * _R + 2:
         core = b[lo + _R:hi - _R, _R:_SW - _R]
         # every shift of ``a`` at once: (2R+1, 2R+1, h, w) views
         shifts = np.lib.stride_tricks.sliding_window_view(a[lo:hi], core.shape)
-        best = float(np.abs(shifts - core).mean(axis=(2, 3)).min())
+        # Reuse the difference buffer for all 49 offsets. For 80x45 images
+        # this avoids allocating a second half-megabyte array on every frame.
+        delta = shifts - core
+        np.abs(delta, out=delta)
+        best = float(delta.mean(axis=(2, 3)).min())
     else:
         best = float(np.abs(a[lo:hi] - b[lo:hi]).mean())
     return best / 255.0
@@ -106,8 +114,10 @@ def motion_diff(a: np.ndarray, b: np.ndarray) -> float:
 def hist_diff(a: np.ndarray, b: np.ndarray) -> float:
     """Gray histogram distance in [0, 1] on the picture rows."""
     lo, hi = _span(a, b)
-    ha = np.bincount((a[lo:hi] // 8).astype(np.int32).ravel(), minlength=32).astype(np.float64)
-    hb = np.bincount((b[lo:hi] // 8).astype(np.int32).ravel(), minlength=32).astype(np.float64)
+    # The 2x2 averages are in [0, 255]. Truncating before the shift gives
+    # exactly the same 32 bins as floor division of those floats by 8.
+    ha = np.bincount((a[lo:hi].astype(np.uint8) >> 3).ravel(), minlength=32).astype(np.float64)
+    hb = np.bincount((b[lo:hi].astype(np.uint8) >> 3).ravel(), minlength=32).astype(np.float64)
     return 0.5 * float(np.abs(ha / max(ha.sum(), 1) - hb / max(hb.sum(), 1)).sum())
 
 
@@ -257,7 +267,6 @@ def color_hist(rgb: np.ndarray) -> np.ndarray:
 def area_resize(img: np.ndarray, w: int, h: int) -> np.ndarray:
     """float32 area (box) downscale of an (H, W) or (H, W, C) array to
     (h, w[, C])."""
-    import cv2
     return cv2.resize(np.asarray(img, dtype=np.float32), (w, h), interpolation=cv2.INTER_AREA)
 
 
@@ -268,7 +277,6 @@ def net_input(gray, color) -> np.ndarray:
     src = np.asarray(src)
     if src.shape[:2] == (cutnet.IN_H, cutnet.IN_W) and src.ndim == 3:
         return src.astype(np.uint8, copy=False)
-    import cv2
     small = cv2.resize(src.astype(np.uint8, copy=False), (cutnet.IN_W, cutnet.IN_H), interpolation=cv2.INTER_AREA)
     return small if small.ndim == 3 else np.repeat(small[..., None], 3, axis=2)
 

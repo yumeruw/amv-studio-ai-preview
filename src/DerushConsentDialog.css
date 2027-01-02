@@ -32,6 +32,7 @@
   vertical-align: bottom;
   white-space: nowrap;
 }
+.derush-consent-duplicate { white-space: normal; overflow-wrap: anywhere; }
 .derush-consent-count { float: right; color: var(--app-muted); }
 .derush-consent p.derush-consent-path,
 .derush-consent ul { margin: 0 12px 10px 24px; overflow-wrap: anywhere; }

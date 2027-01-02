@@ -97,8 +97,8 @@ pub(crate) async fn read_intelligence_settings(
     app: tauri::AppHandle,
     scope: Option<InventoryScope>,
 ) -> Result<IntelligenceSettings, String> {
-    let data = crate::test_paths::dir(&app, "local-data")?;
-    let cache = crate::test_paths::dir(&app, "cache")?;
+    let data = crate::store_path::dir(&app, "local-data")?;
+    let cache = crate::store_path::dir(&app, "cache")?;
     tauri::async_runtime::spawn_blocking(move || {
         let music = data.join("music-python");
         let python = music.join("venv").join(if cfg!(windows) {

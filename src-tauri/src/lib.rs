@@ -16,20 +16,24 @@ use uuid::Uuid;
 mod ai_torch_runtime;
 mod analysis_worker;
 mod app_updates;
+mod demo_project;
 mod derush_consent;
 mod export_process;
 mod external_process;
 mod intelligence_settings;
 mod local_agent;
 mod media_dependencies;
+mod media_relink;
 mod media_server;
 mod music_analysis;
 mod owned_storage;
 mod pack_download;
+mod program_display;
 mod semantic_model;
 mod semantic_search;
 mod shot_analysis;
-mod test_paths;
+mod shot_fingerprint;
+mod store_path;
 mod timeline_export;
 mod transnet_weights;
 mod visual_analysis;
@@ -47,14 +51,18 @@ use timeline_export::{
 const SCHEMA_VERSION: u32 = 2;
 const RECENT_PROJECTS_VERSION: u32 = 1;
 const MAX_RECENT_PROJECTS: usize = 30;
+// Enough for 30 extended-length Windows paths, including JSON escaping.
+const MAX_RECENT_INDEX_BYTES: u64 = 4 * 1024 * 1024;
 // Project JSON contains metadata and references, never the media bytes.
 const MAX_PROJECT_BYTES: u64 = 32 * 1024 * 1024;
-const RECOVERY_FORMAT_VERSION: u32 = 1;
+const RECOVERY_FORMAT_VERSION: u32 = 2;
 const MAX_RECOVERY_SNAPSHOTS: usize = 20;
-const MAX_RECOVERY_SNAPSHOT_BYTES: u64 = 16 * 1024 * 1024;
+// One complete project plus the source path, fingerprint and recovery metadata.
+// The project itself remains subject to MAX_PROJECT_BYTES.
+const MAX_RECOVERY_SNAPSHOT_BYTES: u64 = MAX_PROJECT_BYTES + 1024 * 1024;
 const MAX_RECOVERY_STORAGE_BYTES: u64 = 128 * 1024 * 1024;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ProjectDocument {
     pub id: String,
     pub name: String,
@@ -75,7 +83,7 @@ pub struct ProjectDocument {
     pub studio_sources: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StudioDirection {
     music: String,
     global: String,
@@ -99,13 +107,13 @@ pub struct StudioDirection {
     replacement_rates: Option<ReplacementRates>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 struct ReplacementRates {
     min: f64,
     max: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 struct StudioStory {
     #[serde(skip_serializing_if = "Option::is_none")]
     lead: Option<String>,
@@ -123,21 +131,21 @@ struct StudioStory {
     events: Option<Vec<StudioStoryEvent>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum StudioChronology {
     Source,
     Free,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 struct StudioStoryEvent {
     description: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     section: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 struct StudioSectionIntent {
     mode: StudioDirectionMode,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -152,7 +160,7 @@ struct StudioSectionIntent {
     intensity: Option<f64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 struct StudioCriteria {
     #[serde(skip_serializing_if = "Option::is_none")]
     prefer: Option<String>,
@@ -164,21 +172,21 @@ struct StudioCriteria {
     progression: Option<StudioProgression>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum StudioProgression {
     Rise,
     Fall,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 struct StudioExcludedRange {
     source: String,
     start_us: u64,
     end_us: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum StudioDirectionMode {
     Inherit,
@@ -194,7 +202,7 @@ pub enum MediaType {
     Image,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct MediaReference {
     pub id: String,
     pub path: String,
@@ -207,15 +215,26 @@ pub struct MediaReference {
     pub missing: bool,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct TimelineData {
     #[serde(default)]
     pub tracks: Vec<TimelineTrack>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<TimelineMarker>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TimelineMarker {
+    pub id: String,
+    pub frame: u64,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TimelineTrack {
     pub id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
     pub name: String,
     pub kind: MediaType,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -243,7 +262,7 @@ impl Default for TrackAudioSettings {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TimelineClip {
     pub id: String,
     pub media_id: String,
@@ -253,9 +272,30 @@ pub struct TimelineClip {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playback_rate: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<ClipTransform>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<ClipAudioSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locked_for_agent: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct ClipTransform {
+    pub x: f64,
+    pub y: f64,
+    pub zoom: f64,
+    pub rotation: f64,
+    pub opacity: f64,
+}
+
+impl ClipTransform {
+    fn is_valid(self) -> bool {
+        (-100.0..=100.0).contains(&self.x)
+            && (-100.0..=100.0).contains(&self.y)
+            && (10.0..=400.0).contains(&self.zoom)
+            && (-180.0..=180.0).contains(&self.rotation)
+            && (0.0..=100.0).contains(&self.opacity)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -276,7 +316,7 @@ impl Default for ClipAudioSettings {
 }
 
 /// Frame position on an explicit rational timebase; no floating point time drift.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct FrameTime {
     pub value: i64,
     pub timebase_num: u32,
@@ -329,6 +369,7 @@ struct ProjectSession {
     proxies: HashSet<PathBuf>,
     proxy_access: HashSet<PathBuf>,
     media_paths: HashSet<PathBuf>,
+    relink_candidates: Option<std::sync::Arc<media_relink::Candidates>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -344,6 +385,39 @@ struct RecentProjectsIndex {
     paths: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct RecoveryBaseline {
+    sha256: [u8; 32],
+    modified_at: i64,
+}
+
+impl RecoveryBaseline {
+    fn fingerprint(bytes: &[u8]) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(bytes).into()
+    }
+
+    fn new(bytes: &[u8], document: &ProjectDocument) -> Self {
+        Self {
+            sha256: Self::fingerprint(bytes),
+            modified_at: document.modified_at,
+        }
+    }
+
+    fn matching_source(&self, path: &Path, project_id: &str) -> Option<(Vec<u8>, ProjectDocument)> {
+        let canonical = canonical_existing_project_path(path).ok()?;
+        if path_key(&canonical) != path_key(path) {
+            return None;
+        }
+        let bytes = read_project_file(&canonical).ok()?;
+        if Self::fingerprint(&bytes) != self.sha256 {
+            return None;
+        }
+        let saved = decode_project_content(&bytes).ok()?;
+        (saved.id == project_id && saved.modified_at == self.modified_at).then_some((bytes, saved))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct RecoverySnapshot {
     format_version: u32,
@@ -352,8 +426,12 @@ struct RecoverySnapshot {
     project: ProjectDocument,
     /// Canonical source path is runtime metadata and never enters `.amvproj`.
     source_path: Option<PathBuf>,
-    /// Exact bytes last known to the opened session. This is the conflict baseline.
+    /// v1 embedded a second, escaped copy of the entire project. Only read it
+    /// for migration. New snapshots fingerprint the original bytes instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     base_content: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    baseline: Option<RecoveryBaseline>,
     captured_at: i64,
 }
 
@@ -408,6 +486,11 @@ fn size_limit_error(limit: u64) -> io::Error {
 }
 
 fn read_limited_file(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let (file, size) = open_regular_file(path)?;
+    read_limited_handle(&file, size, limit)
+}
+
+fn open_regular_file(path: &Path) -> io::Result<(fs::File, u64)> {
     if !fs::metadata(path)?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -431,7 +514,11 @@ fn read_limited_file(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
             "Un fichier ordinaire est requis.",
         ));
     }
-    if metadata.len() > limit {
+    Ok((file, metadata.len()))
+}
+
+fn read_limited_handle(file: &fs::File, size: u64, limit: u64) -> io::Result<Vec<u8>> {
+    if size > limit {
         return Err(size_limit_error(limit));
     }
 
@@ -460,8 +547,30 @@ fn validate_project_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The same allowlist governs project creation, reopening and export.
+fn project_dimensions(resolution: &str) -> Option<(u32, u32)> {
+    match resolution {
+        "480p" => Some((854, 480)),
+        "720p" => Some((1280, 720)),
+        "1080p" => Some((1920, 1080)),
+        "1440p" => Some((2560, 1440)),
+        "2160p" => Some((3840, 2160)),
+        "480x854" => Some((480, 854)),
+        "720x1280" => Some((720, 1280)),
+        "1080x1920" => Some((1080, 1920)),
+        "1440x2560" => Some((1440, 2560)),
+        "2160x3840" => Some((2160, 3840)),
+        "480x480" => Some((480, 480)),
+        "720x720" => Some((720, 720)),
+        "1080x1080" => Some((1080, 1080)),
+        "1440x1440" => Some((1440, 1440)),
+        "2160x2160" => Some((2160, 2160)),
+        _ => None,
+    }
+}
+
 fn validate_params(resolution: &str, fps: f64) -> Result<(), String> {
-    if !matches!(resolution, "480p" | "720p" | "1080p" | "1440p" | "2160p") {
+    if project_dimensions(resolution).is_none() {
         return Err("Unsupported project resolution".into());
     }
     if project_frame_rate(fps).is_none() {
@@ -594,6 +703,21 @@ fn validate_document(document: &ProjectDocument) -> Result<(), String> {
     let mut paths = std::collections::HashSet::new();
     let mut track_ids = std::collections::HashSet::new();
     let mut clip_ids = std::collections::HashSet::new();
+    let mut marker_ids = std::collections::HashSet::new();
+    let mut marker_frames = std::collections::HashSet::new();
+    for marker in &document.timeline.markers {
+        if marker.id.trim().is_empty()
+            || marker.id.len() > 128
+            || marker.label.trim().is_empty()
+            || marker.label.chars().count() > 100
+            || marker.label.chars().any(char::is_control)
+            || marker.frame > 9_007_199_254_740_991
+            || !marker_ids.insert(marker.id.as_str())
+            || !marker_frames.insert(marker.frame)
+        {
+            return Err("Invalid or duplicate timeline marker".into());
+        }
+    }
     for media in &document.media {
         if media.path.trim().is_empty() {
             return Err("Media path cannot be empty".into());
@@ -619,10 +743,10 @@ fn validate_document(document: &ProjectDocument) -> Result<(), String> {
         if !track_ids.insert(track.id.as_str()) {
             return Err("Duplicate timeline track identifier".into());
         }
-        if let Some(audio) = &track.audio {
-            if !audio.volume_db.is_finite() || !(-60.0..=0.0).contains(&audio.volume_db) {
-                return Err("Timeline track audio volume must be between -60 and 0 dB".into());
-            }
+        if let Some(audio) = &track.audio
+            && (!audio.volume_db.is_finite() || !(-60.0..=0.0).contains(&audio.volume_db))
+        {
+            return Err("Timeline track audio volume must be between -60 and 0 dB".into());
         }
 
         let mut clip_intervals = Vec::with_capacity(track.clips.len());
@@ -633,10 +757,10 @@ fn validate_document(document: &ProjectDocument) -> Result<(), String> {
             if !clip_ids.insert(clip.id.as_str()) {
                 return Err("Duplicate timeline clip identifier".into());
             }
-            if let Some(audio) = &clip.audio {
-                if !audio.volume_db.is_finite() || !(-60.0..=0.0).contains(&audio.volume_db) {
-                    return Err("Timeline clip audio volume must be between -60 and 0 dB".into());
-                }
+            if let Some(audio) = &clip.audio
+                && (!audio.volume_db.is_finite() || !(-60.0..=0.0).contains(&audio.volume_db))
+            {
+                return Err("Timeline clip audio volume must be between -60 and 0 dB".into());
             }
             let media = media_by_id
                 .get(&clip.media_id.to_ascii_lowercase())
@@ -654,8 +778,14 @@ fn validate_document(document: &ProjectDocument) -> Result<(), String> {
             let source_in_seconds = validate_frame_time(&clip.source_in, "clip source_in")?;
             let duration_seconds = validate_frame_time(&clip.duration, "clip duration")?;
             let rate = clip.playback_rate.unwrap_or(1.0);
-            if !(0.9..=1.1).contains(&rate) || rate != 1.0 && media.media_type != MediaType::Video {
+            if !(0.25..=4.0).contains(&rate) || rate != 1.0 && media.media_type != MediaType::Video
+            {
                 return Err("Timeline clip playback rate is invalid".into());
+            }
+            if let Some(transform) = clip.transform
+                && (media.media_type == MediaType::Audio || !transform.is_valid())
+            {
+                return Err("Timeline clip transform is invalid".into());
             }
             if clip.start.value < 0 {
                 return Err("Timeline clip start cannot be negative".into());
@@ -670,21 +800,20 @@ fn validate_document(document: &ProjectDocument) -> Result<(), String> {
             if !end_seconds.is_finite() || end_seconds <= start_seconds {
                 return Err("Timeline clip interval is invalid".into());
             }
-            if media.media_type != MediaType::Image {
-                if let Some(source_duration) = media
+            if media.media_type != MediaType::Image
+                && let Some(source_duration) = media
                     .metadata
                     .as_ref()
                     .and_then(|metadata| metadata.get("duration_seconds"))
+            {
+                let source_duration = source_duration
+                    .as_f64()
+                    .ok_or_else(|| "Timeline source duration metadata is invalid".to_string())?;
+                if !source_duration.is_finite()
+                    || source_duration < 0.0
+                    || source_in_seconds + duration_seconds * rate > source_duration + 1e-7
                 {
-                    let source_duration = source_duration.as_f64().ok_or_else(|| {
-                        "Timeline source duration metadata is invalid".to_string()
-                    })?;
-                    if !source_duration.is_finite()
-                        || source_duration < 0.0
-                        || source_in_seconds + duration_seconds * rate > source_duration + 1e-7
-                    {
-                        return Err("Timeline clip exceeds the available media duration".into());
-                    }
+                    return Err("Timeline clip exceeds the available media duration".into());
                 }
             }
             clip_intervals.push((start_seconds, end_seconds));
@@ -760,6 +889,7 @@ fn is_windows_style_path(value: &str) -> bool {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LegacyProjectV1 {
     id: String,
     name: String,
@@ -770,15 +900,37 @@ struct LegacyProjectV1 {
 }
 
 fn decode_project(json: &str) -> Result<ProjectDocument, String> {
-    let value: Value =
-        serde_json::from_str(json).map_err(|e| format!("Project JSON is invalid: {e}"))?;
-    let version = value
-        .get("schema_version")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| "Project schema version is missing or invalid".to_string())?;
+    decode_project_with_version(json).map(|(document, _)| document)
+}
+
+fn decode_project_with_version(json: &str) -> Result<(ProjectDocument, u64), String> {
+    // The usual case is a current project. Deserialize it directly so thousands
+    // of clips are not first allocated as a second, generic JSON tree.
+    // Never retry a rejected document through Value. A map would silently
+    // discard duplicate fields, including a conflicting schema version.
+    #[derive(Deserialize)]
+    struct Version {
+        schema_version: u64,
+    }
+    let version = match serde_json::from_str::<ProjectDocument>(json) {
+        Ok(document) if document.schema_version == SCHEMA_VERSION => {
+            validate_document(&document)?;
+            return Ok((document, u64::from(SCHEMA_VERSION)));
+        }
+        Ok(document) => u64::from(document.schema_version),
+        Err(error) => {
+            let header = serde_json::from_str::<Version>(json)
+                .map_err(|e| format!("Project JSON is invalid: {e}"))?;
+            if header.schema_version == u64::from(SCHEMA_VERSION) {
+                return Err(format!("Project document is invalid: {error}"));
+            }
+            header.schema_version
+        }
+    };
     let document = match version {
         1 => {
-            let old: LegacyProjectV1 = serde_json::from_value(value)
+            // Migration rewrites the original. Reject any data v1 cannot preserve.
+            let old: LegacyProjectV1 = serde_json::from_str(json)
                 .map_err(|e| format!("Version 1 project is invalid: {e}"))?;
             if old.schema_version != 1 || !valid_project_id(&old.id) {
                 return Err("Invalid version 1 project".into());
@@ -798,12 +950,10 @@ fn decode_project(json: &str) -> Result<ProjectDocument, String> {
                 timeline: TimelineData::default(),
             }
         }
-        2 => serde_json::from_value(value)
-            .map_err(|e| format!("Project document is invalid: {e}"))?,
         other => return Err(format!("Unsupported project schema version {other}")),
     };
     validate_document(&document)?;
-    Ok(document)
+    Ok((document, version))
 }
 
 fn project_path(dir: &Path, id: &str) -> Result<PathBuf, String> {
@@ -870,9 +1020,16 @@ fn register_project_session(
     path: PathBuf,
     last_saved_content: Vec<u8>,
 ) -> Result<ProjectSessionResponse, String> {
-    let mut document = std::str::from_utf8(&last_saved_content)
-        .map_err(|error| format!("Project file is not valid UTF-8: {error}"))
-        .and_then(decode_project)?;
+    let document = decode_project_content(&last_saved_content)?;
+    register_decoded_project_session(sessions, path, last_saved_content, document)
+}
+
+fn register_decoded_project_session(
+    sessions: &ProjectSessions,
+    path: PathBuf,
+    last_saved_content: Vec<u8>,
+    mut document: ProjectDocument,
+) -> Result<ProjectSessionResponse, String> {
     let project_id = document.id.clone();
     for media in &mut document.media {
         media.missing = true;
@@ -892,6 +1049,7 @@ fn register_project_session(
                 proxies: HashSet::new(),
                 proxy_access: HashSet::new(),
                 media_paths: HashSet::new(),
+                relink_candidates: None,
             },
         );
 
@@ -929,6 +1087,7 @@ fn register_draft_session(
             proxies: HashSet::new(),
             proxy_access: HashSet::new(),
             media_paths: HashSet::new(),
+            relink_candidates: None,
         },
     );
     Ok(ProjectSessionResponse {
@@ -943,12 +1102,31 @@ fn resolve_project_session(
     session_id: &str,
     document_id: &str,
 ) -> Result<ProjectSession, String> {
-    let session = sessions
+    checked_project_session(sessions, session_id, document_id, Clone::clone)
+}
+
+fn require_saved_project(
+    sessions: &ProjectSessions,
+    session_id: &str,
+    document_id: &str,
+) -> Result<(), String> {
+    // Agent frame requests only need a session check. Never copy the project
+    // bytes, proxy sets and media permissions for each inspected frame.
+    checked_project_session(sessions, session_id, document_id, |_| ())
+}
+
+fn checked_project_session<T>(
+    sessions: &ProjectSessions,
+    session_id: &str,
+    document_id: &str,
+    snapshot: impl FnOnce(&ProjectSession) -> T,
+) -> Result<T, String> {
+    let registry = sessions
         .sessions
         .lock()
-        .map_err(|_| "Project session registry is unavailable".to_string())?
+        .map_err(|_| "Project session registry is unavailable".to_string())?;
+    let session = registry
         .get(session_id)
-        .cloned()
         .ok_or_else(|| "Unknown project session".to_string())?;
 
     if session.project_id != document_id {
@@ -957,34 +1135,20 @@ fn resolve_project_session(
     if session.path.as_os_str().is_empty() {
         return Err("saveProjectFirst".into());
     }
-    if !session.path.is_file() {
+    let path = session.path.clone();
+    let result = snapshot(session);
+    drop(registry);
+    if !path.is_file() {
         return Err("Project file was moved, deleted, or is inaccessible".into());
     }
 
-    let current_path = fs::canonicalize(&session.path)
+    let current_path = fs::canonicalize(&path)
         .map_err(|_| "Project file was moved, deleted, or is inaccessible".to_string())?;
-    if current_path != session.path {
+    if current_path != path {
         return Err("Project file location changed after it was opened".into());
     }
 
-    Ok(session)
-}
-
-fn remove_project_session(sessions: &ProjectSessions, session_id: &str) -> Result<(), String> {
-    let _save_guard = sessions
-        .save_lock
-        .lock()
-        .map_err(|_| "Project session save lock is unavailable".to_string())?;
-    let removed = sessions
-        .sessions
-        .lock()
-        .map_err(|_| "Project session registry is unavailable".to_string())?
-        .remove(session_id);
-    if removed.is_some() {
-        Ok(())
-    } else {
-        Err("Unknown project session".into())
-    }
+    Ok(result)
 }
 
 #[cfg(windows)]
@@ -1109,8 +1273,22 @@ fn replace_existing_temp_file(temp_path: &Path, final_path: &Path) -> io::Result
 #[cfg(windows)]
 fn windows_api_path(path: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
+    use std::path::{Component, Prefix};
 
+    // MoveFileExW stops translating separators once we add the extended prefix.
+    // Leave verbatim paths and device namespaces untouched.
+    let local_drive = matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
+    );
     let mut path = path.as_os_str().encode_wide().collect::<Vec<_>>();
+    if local_drive {
+        for unit in &mut path {
+            if *unit == b'/' as u16 {
+                *unit = b'\\' as u16;
+            }
+        }
+    }
     const EXTENDED_PREFIX: &[u16] = &[b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
     if !path.starts_with(EXTENDED_PREFIX) {
         if path.starts_with(&[b'\\' as u16, b'\\' as u16]) {
@@ -1252,6 +1430,31 @@ fn save_project_to_path_if_unchanged(
     )
 }
 
+struct LockedProjectFile(same_file::Handle);
+
+impl Drop for LockedProjectFile {
+    fn drop(&mut self) {
+        // A child being launched may briefly hold a copy of the descriptor.
+        let _ = self.0.as_file().unlock();
+    }
+}
+
+// Keep the lock on the checked file through replacement. Another instance
+// may have replaced the path between open and try_lock, even with equal bytes.
+fn lock_project_for_save(path: &Path, expected: &[u8]) -> io::Result<LockedProjectFile> {
+    let (file, size) = open_regular_file(path)?;
+    let handle = same_file::Handle::from_file(file)?;
+    handle.as_file().try_lock()?;
+    let locked = LockedProjectFile(handle);
+    if read_limited_handle(locked.0.as_file(), size, MAX_PROJECT_BYTES)? != expected
+        || fs::symlink_metadata(path)?.file_type().is_symlink()
+        || same_file::Handle::from_file(open_regular_file(path)?.0)? != locked.0
+    {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(locked)
+}
+
 fn save_project_to_path_with_expected_content(
     document: &ProjectDocument,
     final_path: &Path,
@@ -1280,37 +1483,28 @@ fn save_project_to_path_with_expected_content(
         });
     }
 
-    if let Some(expected_content) = expected_content {
-        let current_content = match read_project_file(final_path) {
-            Ok(content) => content,
+    let _locked = match expected_content {
+        None => None,
+        Some(expected) => match lock_project_for_save(final_path, expected) {
+            Ok(handle) => Some(handle),
             Err(error) => {
-                let cleanup = fs::remove_file(&temp_path);
-                return Err(match cleanup {
-                    Ok(()) => format!(
+                let mut message = if error.kind() == io::ErrorKind::WouldBlock {
+                    "Project file changed on disk or is being saved; save conflict detected"
+                        .to_string()
+                } else {
+                    format!(
                         "Project file was moved, deleted, or is inaccessible before save: {error}"
-                    ),
-                    Err(clean_error) => format!(
-                        "Project file could not be checked before save: {error}; temporary file cleanup failed: {clean_error}"
-                    ),
-                });
-            }
-        };
-        if current_content != expected_content {
-            let cleanup = fs::remove_file(&temp_path);
-            return Err(match cleanup {
-                Ok(()) => {
-                    "Project file changed on disk before save publication; save conflict detected"
-                        .into()
+                    )
+                };
+                if let Err(clean_error) = fs::remove_file(&temp_path) {
+                    message.push_str(&format!("; temporary file cleanup failed: {clean_error}"));
                 }
-                Err(clean_error) => format!(
-                    "Project file changed on disk before save publication; save conflict detected; temporary file cleanup failed: {clean_error}"
-                ),
-            });
-        }
-    }
+                return Err(message);
+            }
+        },
+    };
 
-    // These APIs publish a complete file, but neither compares the replaced
-    // bytes with expected_content. External writers can still race this step.
+    // Uncooperative external writers can still rename the path.
     let publish_result = match mode {
         ProjectWriteMode::Replace => publish_temp_file(&temp_path, final_path),
         ProjectWriteMode::CreateNew => publish_new_temp_file(&temp_path, final_path),
@@ -1348,7 +1542,7 @@ fn serialize_project_for_storage(document: &ProjectDocument) -> Result<Vec<u8>, 
 }
 
 fn recovery_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    test_paths::dir(app, "data").map(|path| path.join("recovery"))
+    store_path::dir(app, "data").map(|path| path.join("recovery"))
 }
 
 fn recovery_snapshot_file(dir: &Path, recovery_id: &str) -> Result<PathBuf, String> {
@@ -1384,11 +1578,24 @@ fn recovery_identity(snapshot: &RecoverySnapshot) -> String {
 fn read_recovery_snapshot(path: &Path) -> Result<RecoverySnapshot, String> {
     let bytes = read_limited_file(path, MAX_RECOVERY_SNAPSHOT_BYTES)
         .map_err(|error| format!("Could not read recovery snapshot: {error}"))?;
-    let snapshot: RecoverySnapshot = serde_json::from_slice(&bytes)
+    let mut snapshot: RecoverySnapshot = serde_json::from_slice(&bytes)
         .map_err(|error| format!("Recovery snapshot is corrupt: {error}"))?;
+    drop(bytes);
     recovery_snapshot_file(Path::new(""), &snapshot.recovery_id)?;
-    if snapshot.format_version != RECOVERY_FORMAT_VERSION {
-        return Err("Unsupported recovery snapshot version".into());
+    match snapshot.format_version {
+        1 if snapshot.baseline.is_none() => {
+            if let Some(base) = snapshot.base_content.take() {
+                let saved = decode_project(&base)
+                    .map_err(|error| format!("Recovery baseline is invalid: {error}"))?;
+                if saved.id != snapshot.project_id {
+                    return Err("Recovery baseline belongs to a different project".into());
+                }
+                snapshot.baseline = Some(RecoveryBaseline::new(base.as_bytes(), &saved));
+            }
+            snapshot.format_version = RECOVERY_FORMAT_VERSION;
+        }
+        RECOVERY_FORMAT_VERSION if snapshot.base_content.is_none() => {}
+        _ => return Err("Unsupported recovery snapshot version".into()),
     }
     if snapshot.project_id != snapshot.project.id {
         return Err("Recovery project identifier is inconsistent".into());
@@ -1406,14 +1613,7 @@ fn read_recovery_snapshot(path: &Path) -> Result<RecoverySnapshot, String> {
         }
     }
     validate_document(&snapshot.project)?;
-    if let Some(base) = &snapshot.base_content {
-        let base_document = decode_project(base)
-            .map_err(|error| format!("Recovery baseline is invalid: {error}"))?;
-        if base_document.id != snapshot.project_id {
-            return Err("Recovery baseline belongs to a different project".into());
-        }
-    }
-    if snapshot.source_path.is_some() != snapshot.base_content.is_some() {
+    if snapshot.source_path.is_some() != snapshot.baseline.is_some() {
         return Err("Recovery source path and saved baseline are inconsistent".into());
     }
     Ok(snapshot)
@@ -1471,13 +1671,13 @@ fn recover_interrupted_recovery_writes(dir: &Path) -> Vec<String> {
             Ok(true) => match read_recovery_snapshot(&destination) {
                 Ok(existing)
                     if recovery_identity(&existing) == recovery_identity(&snapshot)
-                        && existing.project_id == snapshot.project_id =>
+                        && existing.recovery_id == snapshot.recovery_id
+                        && existing.project_id == snapshot.project_id
+                        && existing.baseline == snapshot.baseline =>
                 {
                     if snapshot.captured_at > existing.captured_at {
                         true
-                    } else if snapshot.base_content == existing.base_content
-                        && recovery_documents_match(&snapshot.project, &existing.project)
-                    {
+                    } else if recovery_documents_match(&snapshot.project, &existing.project) {
                         false
                     } else {
                         warnings
@@ -1516,13 +1716,19 @@ fn recover_interrupted_recovery_writes(dir: &Path) -> Vec<String> {
 fn write_recovery_snapshot_to_dir(
     dir: &Path,
     mut snapshot: RecoverySnapshot,
+    session_id: Option<&str>,
 ) -> Result<RecoverySnapshotResponse, String> {
     fs::create_dir_all(dir)
         .map_err(|error| format!("Could not create recovery directory: {error}"))?;
     let _ = recover_interrupted_recovery_writes(dir);
     snapshot.captured_at = now_millis()?;
     let identity = recovery_identity(&snapshot);
-    let hash = recovery_identity_hash(&identity);
+    // Opening the original after choosing "Later" must never overwrite that
+    // other session's draft. Restoration passes its explicit recovery ID.
+    let hash = match session_id {
+        Some(session) => recovery_identity_hash(&format!("{identity}:{session}")),
+        None => recovery_identity_hash(&identity),
+    };
     let mut destination = None;
     for suffix in 0..1000_u32 {
         let recovery_id = if suffix == 0 {
@@ -1536,27 +1742,37 @@ fn write_recovery_snapshot_to_dir(
             destination = Some(candidate);
             break;
         }
-        if let Ok(existing) = read_recovery_snapshot(&candidate) {
-            if recovery_identity(&existing) == identity
-                && existing.project_id == snapshot.project_id
-            {
-                if existing.base_content == snapshot.base_content
-                    && recovery_documents_match(&existing.project, &snapshot.project)
-                {
-                    return Ok(RecoverySnapshotResponse {
-                        recovery_id: existing.recovery_id,
-                        captured_at: existing.captured_at,
-                    });
-                }
-                snapshot.recovery_id = recovery_id;
-                destination = Some(candidate);
-                break;
+        if let Ok(existing) = read_recovery_snapshot(&candidate)
+            && existing.recovery_id == recovery_id
+            && recovery_identity(&existing) == identity
+            && existing.project_id == snapshot.project_id
+            && existing.baseline == snapshot.baseline
+        {
+            if recovery_documents_match(&existing.project, &snapshot.project) {
+                return Ok(RecoverySnapshotResponse {
+                    recovery_id: existing.recovery_id,
+                    captured_at: existing.captured_at,
+                });
             }
+            snapshot.captured_at = snapshot
+                .captured_at
+                .max(existing.captured_at.saturating_add(1));
+            snapshot.recovery_id = recovery_id;
+            destination = Some(candidate);
+            break;
         }
         // Corrupt records and improbable hash collisions are preserved intact.
     }
     let destination =
         destination.ok_or_else(|| "Could not allocate a recovery snapshot".to_string())?;
+    publish_recovery_snapshot(dir, &destination, snapshot)
+}
+
+fn publish_recovery_snapshot(
+    dir: &Path,
+    destination: &Path,
+    snapshot: RecoverySnapshot,
+) -> Result<RecoverySnapshotResponse, String> {
     let bytes = serde_json::to_vec(&snapshot)
         .map_err(|error| format!("Could not serialize recovery snapshot: {error}"))?;
     if bytes.len() as u64 > MAX_RECOVERY_SNAPSHOT_BYTES {
@@ -1576,8 +1792,10 @@ fn write_recovery_snapshot_to_dir(
             .is_some_and(|extension| extension == "amvrecovery")
         {
             count += 1;
-            total_bytes = total_bytes
-                .saturating_add(entry.metadata().map(|metadata| metadata.len()).unwrap_or(0));
+            let metadata = entry
+                .metadata()
+                .map_err(|error| format!("Could not inspect recovery storage: {error}"))?;
+            total_bytes = total_bytes.saturating_add(metadata.len());
         }
     }
     let previous_size = destination
@@ -1607,7 +1825,7 @@ fn write_recovery_snapshot_to_dir(
         let _ = fs::remove_file(&temp);
         return Err(format!("Could not write recovery snapshot: {error}"));
     }
-    if let Err(error) = publish_temp_file(&temp, &destination) {
+    if let Err(error) = publish_temp_file(&temp, destination) {
         let _ = fs::remove_file(&temp);
         return Err(format!(
             "Could not publish recovery snapshot; previous recovery was preserved: {error}"
@@ -1646,7 +1864,17 @@ fn list_recovery_snapshots_in_dir(dir: &Path) -> RecoveryListResponse {
             continue;
         }
         let snapshot = match read_recovery_snapshot(&path) {
-            Ok(snapshot) => snapshot,
+            Ok(snapshot)
+                if recovery_snapshot_file(dir, &snapshot.recovery_id).is_ok_and(|p| p == path) =>
+            {
+                snapshot
+            }
+            Ok(_) => {
+                response
+                    .warnings
+                    .push("One recovery snapshot could not be read: identifier mismatch".into());
+                continue;
+            }
             Err(error) => {
                 response
                     .warnings
@@ -1654,23 +1882,22 @@ fn list_recovery_snapshots_in_dir(dir: &Path) -> RecoveryListResponse {
                 continue;
             }
         };
-        let (source_state, last_saved_at) = match (&snapshot.source_path, &snapshot.base_content) {
+        let (source_state, last_saved_at) = match (&snapshot.source_path, &snapshot.baseline) {
             (Some(source_path), Some(base)) if source_path.is_file() => {
-                let source_content = read_project_file(source_path).ok();
-                let unchanged = source_content.as_deref() == Some(base.as_bytes());
-                let base_document = decode_project(base).ok();
-                if unchanged
-                    && base_document
-                        .as_ref()
-                        .is_some_and(|saved| recovery_documents_match(&snapshot.project, saved))
-                {
+                let saved = base.matching_source(source_path, &snapshot.project_id);
+                if saved.as_ref().is_some_and(|(_, document)| {
+                    recovery_documents_match(&snapshot.project, document)
+                }) {
                     // The normal project already contains this exact montage; it
                     // is safe to hide the redundant backup without deleting it.
                     continue;
                 }
-                let state = if unchanged { "unchanged" } else { "changed" };
-                let saved_at = base_document.map(|document| document.modified_at);
-                (state.to_string(), saved_at)
+                let state = if saved.is_some() {
+                    "unchanged"
+                } else {
+                    "changed"
+                };
+                (state.to_string(), Some(base.modified_at))
             }
             (Some(_), _) => ("missing".to_string(), None),
             _ => ("unsaved".to_string(), None),
@@ -1689,51 +1916,51 @@ fn list_recovery_snapshots_in_dir(dir: &Path) -> RecoveryListResponse {
     }
     response
         .snapshots
-        .sort_by(|left, right| right.captured_at.cmp(&left.captured_at));
+        .sort_by_key(|snapshot| std::cmp::Reverse(snapshot.captured_at));
     response
 }
 
 fn recovery_documents_match(left: &ProjectDocument, right: &ProjectDocument) -> bool {
-    let (Ok(mut left), Ok(mut right)) = (
-        serialize_project_for_storage(left).and_then(|bytes| {
-            serde_json::from_slice::<Value>(&bytes).map_err(|error| error.to_string())
-        }),
-        serialize_project_for_storage(right).and_then(|bytes| {
-            serde_json::from_slice::<Value>(&bytes).map_err(|error| error.to_string())
-        }),
-    ) else {
-        return false;
-    };
-    for value in [&mut left, &mut right] {
-        if let Some(object) = value.as_object_mut() {
-            object.remove("modified_at");
-        }
-    }
-    left == right
+    left.name == right.name && recovery_content_matches_ignoring_name(left, right)
 }
 
 fn recovery_content_matches_ignoring_name(left: &ProjectDocument, right: &ProjectDocument) -> bool {
-    let (Ok(mut left), Ok(mut right)) = (
-        serialize_project_for_storage(left).and_then(|bytes| {
-            serde_json::from_slice::<Value>(&bytes).map_err(|error| error.to_string())
-        }),
-        serialize_project_for_storage(right).and_then(|bytes| {
-            serde_json::from_slice::<Value>(&bytes).map_err(|error| error.to_string())
-        }),
-    ) else {
+    // The usual edit changes the timeline. Reject it before cloning all clips
+    // just to normalize fields unrelated to the timeline.
+    if left.id != right.id || left.timeline != right.timeline {
         return false;
-    };
-    for value in [&mut left, &mut right] {
-        if let Some(object) = value.as_object_mut() {
-            object.remove("modified_at");
-            object.remove("name");
-        }
     }
-    left == right
+    // Both documents have already passed validation. Compare their complete
+    // typed contents, normalizing only save metadata and runtime availability.
+    // Derived equality includes future fields without maintaining a field list.
+    let mut comparable = left.clone();
+    comparable.modified_at = right.modified_at;
+    comparable.name.clone_from(&right.name);
+    for (media, reference) in comparable.media.iter_mut().zip(&right.media) {
+        media.missing = reference.missing;
+    }
+    comparable == *right
 }
 
-fn remove_recovery_snapshot_file(dir: &Path, recovery_id: &str) -> Result<(), String> {
-    let path = find_recovery_snapshot_file(dir, recovery_id)?;
+fn remove_recovery_snapshot_file(
+    dir: &Path,
+    recovery_id: &str,
+    expected_captured_at: Option<i64>,
+) -> Result<(), String> {
+    let path = recovery_snapshot_file(dir, recovery_id)?;
+    if let Some(expected) = expected_captured_at {
+        // Undo is automatic. Never discard an intervening write or another
+        // copy, even if the filename still matches our last successful save.
+        if !path.try_exists().map_err(|error| error.to_string())? {
+            return Ok(());
+        }
+        let current = read_recovery_snapshot(&path)?;
+        if current.recovery_id != recovery_id || current.captured_at != expected {
+            return Ok(());
+        }
+    } else if !path.is_file() {
+        return Err("Recovery snapshot no longer exists".into());
+    }
     fs::remove_file(path).map_err(|error| format!("Could not remove recovery snapshot: {error}"))
 }
 
@@ -1742,7 +1969,7 @@ fn save_recovery_snapshot(
     dir: &Path,
     session_id: Option<&str>,
     recovery_id: Option<&str>,
-    document: ProjectDocument,
+    mut document: ProjectDocument,
 ) -> Result<Option<RecoverySnapshotResponse>, String> {
     let _save_guard = sessions
         .save_lock
@@ -1751,9 +1978,10 @@ fn save_recovery_snapshot(
     validate_document(&document)?;
     let existing = match recovery_id {
         Some(id) => {
+            let _ = recover_interrupted_recovery_writes(dir);
             let file = find_recovery_snapshot_file(dir, id)?;
             let snapshot = read_recovery_snapshot(&file)?;
-            if snapshot.project_id != document.id {
+            if snapshot.recovery_id != id || snapshot.project_id != document.id {
                 return Err("Recovery document identifier does not match its snapshot".into());
             }
             Some(snapshot)
@@ -1761,56 +1989,90 @@ fn save_recovery_snapshot(
         None => None,
     };
 
-    let (source_path, base_content) =
-        if let Some(session_id) = session_id {
-            let session = sessions
-                .sessions
-                .lock()
-                .map_err(|_| "Project session registry is unavailable".to_string())?
-                .get(session_id)
-                .cloned()
-                .ok_or_else(|| "Unknown project session for recovery snapshot".to_string())?;
-            if session.project_id != document.id {
-                return Err("Recovery document identifier does not match its session".into());
-            }
-            if let Some(existing) = &existing {
-                if existing.source_path.as_ref().is_none_or(|path| {
-                    normalized_path_key(path) != normalized_path_key(&session.path)
-                }) {
-                    return Err("Recovery snapshot belongs to a different project location".into());
-                }
-            }
-            let base = String::from_utf8(session.last_saved_content)
-                .map_err(|_| "Project session baseline is not valid UTF-8".to_string())?;
-            (Some(session.path), Some(base))
-        } else if let Some(existing) = existing {
-            (existing.source_path, existing.base_content)
-        } else {
-            (None, None)
-        };
-
-    if let Some(base) = base_content.as_deref() {
-        let saved_document = decode_project(base)
+    let saved = if let Some(id) = session_id {
+        let sessions = sessions
+            .sessions
+            .lock()
+            .map_err(|_| "Project session registry is unavailable".to_string())?;
+        let session = sessions
+            .get(id)
+            .ok_or_else(|| "Unknown project session for recovery snapshot".to_string())?;
+        if session.project_id != document.id {
+            return Err("Recovery document identifier does not match its session".into());
+        }
+        // A registered draft has media permissions but no file or baseline.
+        (!session.path.as_os_str().is_empty())
+            .then(|| (session.path.clone(), session.last_saved_content.clone()))
+    } else {
+        None
+    };
+    let (source_path, baseline) = if let Some((path, bytes)) = saved {
+        let saved_document = decode_project_content(&bytes)
             .map_err(|error| format!("Project session baseline is invalid: {error}"))?;
+        let baseline = RecoveryBaseline::new(&bytes, &saved_document);
+        if let Some(previous) = &existing {
+            if previous
+                .source_path
+                .as_ref()
+                .is_none_or(|source| normalized_path_key(source) != normalized_path_key(&path))
+            {
+                return Err("Recovery snapshot belongs to a different project location".into());
+            }
+            if previous.baseline.as_ref() != Some(&baseline) {
+                return Err("Recovery snapshot belongs to a different saved version".into());
+            }
+        }
         if recovery_documents_match(&document, &saved_document) {
             return Ok(None);
         }
+        (Some(path), Some(baseline))
+    } else if let Some(previous) = &existing {
+        (previous.source_path.clone(), previous.baseline.clone())
+    } else {
+        (None, None)
+    };
+
+    if let Some(previous) = &existing
+        && recovery_documents_match(&previous.project, &document)
+    {
+        return Ok(Some(RecoverySnapshotResponse {
+            recovery_id: previous.recovery_id.clone(),
+            captured_at: previous.captured_at,
+        }));
     }
 
-    let canonical_project = decode_project(
-        std::str::from_utf8(&serialize_project_for_storage(&document)?)
-            .map_err(|error| format!("Recovery serialization is invalid: {error}"))?,
-    )?;
-    let snapshot = RecoverySnapshot {
+    for media in &mut document.media {
+        media.missing = false;
+    }
+    // Measure the typed document without building and re-parsing a second
+    // generic JSON tree. Runtime media flags make this an upper bound; check
+    // the precise on-disk representation only near the size limit.
+    let bound = serde_json::to_vec_pretty(&document)
+        .map_err(|error| format!("Could not serialize recovery snapshot: {error}"))?
+        .len();
+    if bound as u64 > MAX_PROJECT_BYTES {
+        serialize_project_for_storage(&document)?;
+    }
+    let mut snapshot = RecoverySnapshot {
         format_version: RECOVERY_FORMAT_VERSION,
-        recovery_id: String::new(),
+        recovery_id: recovery_id.unwrap_or_default().into(),
         project_id: document.id.clone(),
-        project: canonical_project,
+        project: document,
         source_path,
-        base_content,
+        base_content: None,
+        baseline,
         captured_at: now_millis()?,
     };
-    let response = write_recovery_snapshot_to_dir(dir, snapshot)?;
+    let response = if let Some(previous) = existing {
+        snapshot.captured_at = snapshot
+            .captured_at
+            .max(previous.captured_at.saturating_add(1));
+        let path = recovery_snapshot_file(dir, &previous.recovery_id)?;
+        drop(previous);
+        publish_recovery_snapshot(dir, &path, snapshot)?
+    } else {
+        write_recovery_snapshot_to_dir(dir, snapshot, session_id)?
+    };
     Ok(Some(response))
 }
 
@@ -1845,15 +2107,13 @@ fn clear_matching_recovery_after_save(
             (Some(source), Some(saved)) => {
                 normalized_path_key(source) == normalized_path_key(saved)
             }
-            (None, Some(_)) => snapshot.base_content.is_none(),
+            (None, Some(_)) => snapshot.baseline.is_none(),
             _ => false,
         };
-        if same_location {
-            if let Err(error) = fs::remove_file(path) {
-                eprintln!(
-                    "Warning: saved project, but could not remove redundant recovery snapshot: {error}"
-                );
-            }
+        if same_location && let Err(error) = fs::remove_file(path) {
+            eprintln!(
+                "Warning: saved project, but could not remove redundant recovery snapshot: {error}"
+            );
         }
     }
 }
@@ -1871,12 +2131,11 @@ fn clear_recovery_id_after_save(dir: &Path, recovery_id: &str, document: &Projec
     }
     if snapshot.project_id == document.id
         && (matches || recovery_content_matches_ignoring_name(&snapshot.project, document))
+        && let Err(error) = fs::remove_file(path)
     {
-        if let Err(error) = fs::remove_file(path) {
-            eprintln!(
-                "Warning: saved recovered project, but could not remove its recovery copy: {error}"
-            );
-        }
+        eprintln!(
+            "Warning: saved recovered project, but could not remove its recovery copy: {error}"
+        );
     }
 }
 
@@ -1885,43 +2144,29 @@ fn restore_recovery_snapshot(
     dir: &Path,
     recovery_id: &str,
 ) -> Result<RecoveryRestoreResponse, String> {
+    let _save_guard = sessions
+        .save_lock
+        .lock()
+        .map_err(|_| "Project save lock is unavailable".to_string())?;
     let path = find_recovery_snapshot_file(dir, recovery_id)?;
     let snapshot = read_recovery_snapshot(&path)?;
     if snapshot.recovery_id != recovery_id {
         return Err("Recovery identifier does not match the stored snapshot".into());
     }
-    let mut document = snapshot.project.clone();
+    let mut document = snapshot.project;
     let mut session_id = None;
     let mut result_path = None;
     let mut source_changed = false;
-    if let (Some(source_path), Some(base_content)) = (&snapshot.source_path, &snapshot.base_content)
-    {
-        let current_matches = source_path.is_file()
-            && read_project_file(source_path)
-                .is_ok_and(|current| current == base_content.as_bytes());
-        if current_matches {
-            // Open reads one coherent disk version; compare that registered version
-            // to the recovery baseline before allowing normal in-place saves.
-            let opened = open_project_file(sessions, source_path)?;
-            let registered = sessions
-                .sessions
-                .lock()
-                .map_err(|_| "Project session registry is unavailable".to_string())?
-                .get(&opened.session_id)
-                .cloned();
-            if registered
-                .is_some_and(|session| session.last_saved_content == base_content.as_bytes())
-            {
-                session_id = Some(opened.session_id);
-                result_path = Some(opened.path);
-            } else {
-                let _ = remove_project_session(sessions, &opened.session_id);
-                source_changed = true;
-            }
+    if let (Some(source_path), Some(baseline)) = (&snapshot.source_path, &snapshot.baseline) {
+        // Reattach to the exact bytes just checked, never a second read or a
+        // migration. Subsequent in-place saves still compare the original bytes.
+        if let Some((bytes, saved)) = baseline.matching_source(source_path, &snapshot.project_id) {
+            let opened =
+                register_decoded_project_session(sessions, source_path.clone(), bytes, saved)?;
+            session_id = Some(opened.session_id);
+            result_path = Some(opened.path);
         } else {
             source_changed = true;
-        }
-        if result_path.is_none() {
             absolutize_project_media(&mut document, source_path);
         }
     }
@@ -1937,26 +2182,14 @@ fn restore_recovery_snapshot(
     })
 }
 
-#[cfg(test)]
-fn load_project_from_path(path: &Path) -> Result<ProjectDocument, String> {
-    let content = read_project_file(path).map_err(|e| format!("Could not read project: {e}"))?;
-    load_project_from_content(&content, path)
-}
-
-#[cfg(test)]
-fn load_project_from_content(
-    content: &[u8],
-    project_path: &Path,
-) -> Result<ProjectDocument, String> {
-    let mut document = decode_project_content(content)?;
-    update_media_missing(&mut document, project_path);
-    Ok(document)
-}
-
 fn decode_project_content(content: &[u8]) -> Result<ProjectDocument, String> {
+    decode_project_content_with_version(content).map(|(document, _)| document)
+}
+
+fn decode_project_content_with_version(content: &[u8]) -> Result<(ProjectDocument, u64), String> {
     let json = std::str::from_utf8(content)
         .map_err(|error| format!("Project file is not valid UTF-8: {error}"))?;
-    decode_project(json)
+    decode_project_with_version(json)
 }
 
 fn resolve_media_path(media_path: &str, project_path: &Path) -> PathBuf {
@@ -2021,17 +2254,39 @@ fn refresh_approved_media(
     project_path: &Path,
     approved: &HashSet<PathBuf>,
 ) {
-    for media in &mut document.media {
-        let path = resolve_media_path(&media.path, project_path);
-        media.missing = !approved.contains(&path)
-            || !canonical_local_media_path(&path).is_ok_and(|path| path.is_file());
+    if approved.is_empty() {
+        for media in &mut document.media {
+            media.missing = true;
+        }
+        return;
     }
+    let check = |items: &mut [MediaReference]| {
+        for media in items {
+            let path = resolve_media_path(&media.path, project_path);
+            media.missing = !approved.contains(&path)
+                || !canonical_local_media_path(&path).is_ok_and(|path| path.is_file());
+        }
+    };
+    // Keep every path and junction check, but overlap independent disk waits.
+    // Use this worker for the first batch and at most three additional threads.
+    let count = document.media.len();
+    if count < 32 {
+        return check(&mut document.media);
+    }
+    let batch = count.div_ceil(4);
+    let (first, rest) = document.media.split_at_mut(batch);
+    std::thread::scope(|scope| {
+        for chunk in rest.chunks_mut(batch) {
+            scope.spawn(move || check(chunk));
+        }
+        check(first);
+    });
 }
 
 fn media_approval_file(app: &tauri::AppHandle, project: &Path) -> Result<PathBuf, String> {
     use sha2::{Digest, Sha256};
     let key = serde_json::to_vec(project).map_err(|error| error.to_string())?;
-    Ok(test_paths::dir(app, "config")?
+    Ok(store_path::dir(app, "config")?
         .join("media-approvals-v1")
         .join(format!("{:x}", Sha256::digest(key))))
 }
@@ -2071,37 +2326,20 @@ fn has_media_approval(app: &tauri::AppHandle, document: &ProjectDocument, projec
         .is_some_and(|content| content == fingerprint.as_bytes())
 }
 
-fn confirm_media(app: &tauri::AppHandle, french: bool, selected: Option<&[PathBuf]>) -> bool {
+fn confirm_project_media(app: &tauri::AppHandle, french: bool) -> bool {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
-    let (message, allow, decline) = match (french, selected.is_none()) {
-        (true, true) => (
+    let (message, allow, decline) = match french {
+        true => (
             "Autoriser les références médias de ce projet ? Certains chemins peuvent accéder à un emplacement réseau.",
             "Autoriser les médias",
             "Ouvrir sans les médias",
         ),
-        (false, true) => (
+        false => (
             "Allow this project's media references? Some paths may access a network location.",
             "Allow media",
             "Open without media",
         ),
-        (true, false) => (
-            "Autoriser l’accès aux médias sélectionnés pour cette session ?",
-            "Autoriser",
-            "Annuler",
-        ),
-        (false, false) => (
-            "Allow access to the selected media for this session?",
-            "Allow",
-            "Cancel",
-        ),
     };
-    let mut message = message.to_owned();
-    if let Some(paths) = selected {
-        for path in paths {
-            message.push_str("\n");
-            message.push_str(&path.to_string_lossy().escape_debug().to_string());
-        }
-    }
     app.dialog()
         .message(message)
         .buttons(MessageDialogButtons::OkCancelCustom(
@@ -2118,13 +2356,16 @@ fn authorize_opened_media(
 ) -> Result<(), String> {
     let path = Path::new(&response.path);
     let paths = project_media_paths(&response.document, path);
-    if paths.is_empty()
-        || (!has_media_approval(app, &response.document, path) && !confirm_media(app, french, None))
-    {
+    if paths.is_empty() {
         return Ok(());
     }
-    if !path.as_os_str().is_empty() {
-        if let Err(error) = remember_media_approval(app, &response.document, path) {
+    if !has_media_approval(app, &response.document, path) {
+        if !confirm_project_media(app, french) {
+            return Ok(());
+        }
+        if !path.as_os_str().is_empty()
+            && let Err(error) = remember_media_approval(app, &response.document, path)
+        {
             eprintln!("Could not remember media approval: {error}");
         }
     }
@@ -2219,37 +2460,25 @@ fn windows_local_media_path(path: &Path, links_left: u8) -> io::Result<PathBuf> 
 fn migrate_project_content_if_needed(
     path: &Path,
     source_content: Vec<u8>,
-) -> Result<Vec<u8>, String> {
-    let source_json = std::str::from_utf8(&source_content)
-        .map_err(|error| format!("Project file is not valid UTF-8: {error}"))?;
-    let mut document = decode_project(source_json)?;
-    migrate_decoded_project_if_needed(path, &source_content, &mut document)
+) -> Result<(ProjectDocument, Vec<u8>), String> {
+    let (mut document, version) = decode_project_content_with_version(&source_content)?;
+    let saved_content = if version == u64::from(SCHEMA_VERSION) {
+        source_content
+    } else {
+        persist_legacy_migration(path, &source_content, &mut document)?
+    };
+    Ok((document, saved_content))
 }
 
-fn migrate_decoded_project_if_needed(
+fn persist_legacy_migration(
     path: &Path,
     source_content: &[u8],
     document: &mut ProjectDocument,
 ) -> Result<Vec<u8>, String> {
-    let version = serde_json::from_slice::<Value>(source_content)
-        .ok()
-        .and_then(|value| value.get("schema_version").and_then(Value::as_u64));
-    if version == Some(SCHEMA_VERSION as u64) {
-        return Ok(source_content.to_vec());
-    }
-
     for media in &mut document.media {
         media.missing = false;
     }
     save_project_to_path_if_unchanged(document, path, source_content)
-}
-
-fn open_project_document_at_path(path: &Path) -> Result<(PathBuf, Vec<u8>), String> {
-    let canonical_path = canonical_existing_project_path(path)?;
-    let source_content =
-        read_project_file(&canonical_path).map_err(|e| format!("Could not read project: {e}"))?;
-    let saved_content = migrate_project_content_if_needed(&canonical_path, source_content)?;
-    Ok((canonical_path, saved_content))
 }
 
 fn create_project_file(
@@ -2320,14 +2549,19 @@ fn open_project_file(
         .save_lock
         .lock()
         .map_err(|_| "Project session save lock is unavailable".to_string())?;
-    let (canonical_path, saved_content) = open_project_document_at_path(path)?;
-    register_project_session(sessions, canonical_path, saved_content)
+    let canonical_path = canonical_existing_project_path(path)?;
+    let source_content =
+        read_project_file(&canonical_path).map_err(|e| format!("Could not read project: {e}"))?;
+    let (document, saved_content) =
+        migrate_project_content_if_needed(&canonical_path, source_content)?;
+    register_decoded_project_session(sessions, canonical_path, saved_content, document)
 }
 
-fn save_project_in_session(
+fn save_session_and_finish(
     sessions: &ProjectSessions,
     session_id: &str,
     mut document: ProjectDocument,
+    finish: impl FnOnce(&ProjectSessionResponse) -> Result<(), String>,
 ) -> Result<ProjectSessionResponse, String> {
     let _save_guard = sessions
         .save_lock
@@ -2338,14 +2572,17 @@ fn save_project_in_session(
     let current_content = read_project_file(&session.path).map_err(|error| {
         format!("Could not read the file to check for a save conflict: {error}")
     })?;
-    let current_document = std::str::from_utf8(&current_content)
-        .map_err(|error| format!("Project file changed and is no longer valid UTF-8: {error}"))
-        .and_then(decode_project)
-        .map_err(|error| format!("Project file changed and is no longer valid: {error}"))?;
-    if current_document.id != session.project_id {
-        return Err("Project file content no longer matches its session".into());
-    }
+    // The session baseline was validated on open or save. Only a different
+    // file needs decoding for diagnostics. Recheck the bytes under the file
+    // lock immediately before replacement in save_project_to_path_if_unchanged.
     if current_content != session.last_saved_content {
+        let current_document = std::str::from_utf8(&current_content)
+            .map_err(|error| format!("Project file changed and is no longer valid UTF-8: {error}"))
+            .and_then(decode_project)
+            .map_err(|error| format!("Project file changed and is no longer valid: {error}"))?;
+        if current_document.id != session.project_id {
+            return Err("Project file content no longer matches its session".into());
+        }
         return Err(
             "Project file changed on disk since this session opened it; save conflict detected"
                 .into(),
@@ -2373,29 +2610,34 @@ fn save_project_in_session(
         return Err("Project session changed during save".into());
     }
     registered_session.last_saved_content = next_saved_content;
+    drop(registry);
 
-    Ok(ProjectSessionResponse {
+    let response = ProjectSessionResponse {
         session_id: session_id.to_string(),
         path: session.path.to_string_lossy().into_owned(),
         document,
-    })
+    };
+    // Keep recovery cleanup in the same critical section as the write, but
+    // let media readers use the registry while the filesystem work finishes.
+    finish(&response)?;
+    Ok(response)
 }
 
 fn projects_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    test_paths::dir(app, "projects")
+    store_path::dir(app, "projects")
 }
 
 fn recent_projects_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let config_dir = test_paths::dir(app, "config")?;
+    let config_dir = store_path::dir(app, "config")?;
     Ok(config_dir.join("recent-projects.json"))
 }
 
 fn read_recent_project_paths(index_path: &Path) -> Result<Vec<PathBuf>, String> {
-    if !index_path.exists() {
-        return Ok(Vec::new());
-    }
-    let content = fs::read(index_path)
-        .map_err(|error| format!("Could not read recent projects index: {error}"))?;
+    let content = match read_limited_file(index_path, MAX_RECENT_INDEX_BYTES) {
+        Ok(content) => content,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("Could not read recent projects index: {error}")),
+    };
     let index: RecentProjectsIndex = serde_json::from_slice(&content)
         .map_err(|error| format!("Recent projects index is invalid: {error}"))?;
     if index.version != RECENT_PROJECTS_VERSION {
@@ -2404,7 +2646,14 @@ fn read_recent_project_paths(index_path: &Path) -> Result<Vec<PathBuf>, String> 
             index.version
         ));
     }
-    Ok(index.paths.into_iter().map(PathBuf::from).collect())
+    // Apply the same rules as opening a project before probing any path on disk.
+    Ok(index
+        .paths
+        .into_iter()
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute() && validate_project_extension(path).is_ok())
+        .take(MAX_RECENT_PROJECTS)
+        .collect())
 }
 
 fn write_atomic_bytes(target_path: &Path, content: &[u8]) -> Result<(), String> {
@@ -2481,12 +2730,10 @@ fn keep_existing_recent_project_paths(paths: Vec<PathBuf>) -> (Vec<PathBuf>, boo
 fn prune_missing_recent_project_paths(index_path: &Path) -> Result<Vec<PathBuf>, String> {
     let paths = read_recent_project_paths(index_path)?;
     let (existing_paths, changed) = keep_existing_recent_project_paths(paths);
-    if changed {
-        if let Err(error) = write_recent_project_paths(index_path, &existing_paths) {
-            // A cleanup failure must not hide valid recent projects from the
-            // current listing. The stale entries are still filtered in memory.
-            eprintln!("Warning: could not persist recent project cleanup: {error}");
-        }
+    if changed && let Err(error) = write_recent_project_paths(index_path, &existing_paths) {
+        // A cleanup failure must not hide valid recent projects from the
+        // current listing. The stale entries are still filtered in memory.
+        eprintln!("Warning: could not persist recent project cleanup: {error}");
     }
     Ok(existing_paths)
 }
@@ -2500,11 +2747,14 @@ fn record_recent_project_at(index_path: &Path, project_path: &Path) -> Result<()
             Vec::new()
         }
     };
-    let (mut paths, _) = keep_existing_recent_project_paths(previous_paths);
-    let project_key = normalized_path_key(&canonical_path);
+    let (mut paths, _) = keep_existing_recent_project_paths(previous_paths.clone());
+    let project_key = path_key(&canonical_path);
     paths.retain(|path| normalized_path_key(path) != project_key);
     paths.insert(0, canonical_path);
     paths.truncate(MAX_RECENT_PROJECTS);
+    if paths == previous_paths {
+        return Ok(());
+    }
     write_recent_project_paths(index_path, &paths)
 }
 
@@ -2658,33 +2908,36 @@ async fn open_project_at_path(
 }
 
 #[tauri::command]
-fn save_project_session(
+async fn save_project_session(
     app: tauri::AppHandle,
     session_id: String,
     document: ProjectDocument,
-    sessions: State<'_, ProjectSessions>,
 ) -> Result<ProjectSessionResponse, String> {
     let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
-    let response = save_project_in_session(sessions.inner(), &session_id, document)?;
-    remember_approved_project(&app, &response)?;
-    if let Ok(dir) = recovery_dir(&app) {
-        clear_matching_recovery_after_save(
-            &dir,
-            &response.document,
-            Some(Path::new(&response.path)),
-        );
-    }
-    match recent_projects_file(&app).and_then(|index_path| {
-        remember_recent_project(sessions.inner(), &index_path, Path::new(&response.path))
-    }) {
-        Ok(()) => {}
-        Err(error) => {
+    tauri::async_runtime::spawn_blocking(move || {
+        let sessions = app.state::<ProjectSessions>();
+        let response = save_session_and_finish(sessions.inner(), &session_id, document, |saved| {
+            remember_approved_project(&app, saved)?;
+            if let Ok(dir) = recovery_dir(&app) {
+                clear_matching_recovery_after_save(
+                    &dir,
+                    &saved.document,
+                    Some(Path::new(&saved.path)),
+                );
+            }
+            Ok(())
+        })?;
+        if let Err(error) = recent_projects_file(&app).and_then(|index_path| {
+            remember_recent_project(sessions.inner(), &index_path, Path::new(&response.path))
+        }) {
             eprintln!(
                 "Warning: project was saved but could not update its recent position: {error}"
-            )
+            );
         }
-    }
-    Ok(response)
+        Ok(response)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 fn remember_approved_project(
@@ -2698,31 +2951,33 @@ fn remember_approved_project(
     if active
         .get(&response.session_id)
         .is_some_and(|session| references.is_subset(&session.media_paths))
+        && let Err(error) = remember_media_approval(app, &response.document, path)
     {
-        if let Err(error) = remember_media_approval(app, &response.document, path) {
-            eprintln!("Could not remember media approval: {error}");
-        }
+        eprintln!("Could not remember media approval: {error}");
     }
     Ok(())
 }
 
 #[tauri::command]
-fn save_project_recovery(
+async fn save_project_recovery(
     app: tauri::AppHandle,
     session_id: Option<String>,
     recovery_id: Option<String>,
     document: ProjectDocument,
-    sessions: State<'_, ProjectSessions>,
 ) -> Result<Option<RecoverySnapshotResponse>, String> {
     let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
-    let dir = recovery_dir(&app)?;
-    save_recovery_snapshot(
-        sessions.inner(),
-        &dir,
-        session_id.as_deref(),
-        recovery_id.as_deref(),
-        document,
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        let sessions = app.state::<ProjectSessions>();
+        save_recovery_snapshot(
+            sessions.inner(),
+            &recovery_dir(&app)?,
+            session_id.as_deref(),
+            recovery_id.as_deref(),
+            document,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -2765,14 +3020,12 @@ async fn restore_project_recovery(
         authorize_opened_media(&app, &mut session, locale.as_deref() == Some("fr"))?;
         response.document = session.document;
         response.session_id = Some(session.session_id);
-        if let Some(path) = &response.path {
-            if let Ok(index_path) = recent_projects_file(&app) {
-                if let Err(error) =
-                    remember_recent_project(sessions.inner(), &index_path, Path::new(path))
-                {
-                    eprintln!("Warning: recovered project could not be added to recents: {error}");
-                }
-            }
+        if let Some(path) = &response.path
+            && let Ok(index_path) = recent_projects_file(&app)
+            && let Err(error) =
+                remember_recent_project(sessions.inner(), &index_path, Path::new(path))
+        {
+            eprintln!("Warning: recovered project could not be added to recents: {error}");
         }
         Ok(response)
     })
@@ -2781,9 +3034,22 @@ async fn restore_project_recovery(
 }
 
 #[tauri::command]
-fn discard_project_recovery(app: tauri::AppHandle, recovery_id: String) -> Result<(), String> {
+async fn discard_project_recovery(
+    app: tauri::AppHandle,
+    recovery_id: String,
+    expected_captured_at: Option<i64>,
+) -> Result<(), String> {
     let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
-    remove_recovery_snapshot_file(&recovery_dir(&app)?, &recovery_id)
+    tauri::async_runtime::spawn_blocking(move || {
+        let sessions = app.state::<ProjectSessions>();
+        let _save_guard = sessions
+            .save_lock
+            .lock()
+            .map_err(|_| "Project save lock is unavailable".to_string())?;
+        remove_recovery_snapshot_file(&recovery_dir(&app)?, &recovery_id, expected_captured_at)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -3053,8 +3319,28 @@ fn list_projects_blocking(
         }
     };
 
+    let (mut projects, mut project_keys) = list_recent_summaries(recent_paths);
+    if projects.len() == MAX_RECENT_PROJECTS {
+        return Ok(projects);
+    }
+
+    match projects_dir(app).and_then(|dir| list_projects_in_dir(&dir)) {
+        Ok(legacy_projects) => {
+            for project in legacy_projects {
+                if project_keys.insert(normalized_path_key(Path::new(&project.path))) {
+                    projects.push(project);
+                }
+            }
+        }
+        Err(error) => eprintln!("Warning: could not load historical projects: {error}"),
+    }
+    projects.truncate(MAX_RECENT_PROJECTS);
+    Ok(projects)
+}
+
+fn list_recent_summaries(recent_paths: Vec<PathBuf>) -> (Vec<ProjectSummary>, HashSet<String>) {
     let mut projects = Vec::new();
-    let mut project_keys = std::collections::HashSet::new();
+    let mut project_keys = HashSet::new();
     for path in recent_paths {
         let canonical_path = match canonical_existing_project_path(&path) {
             Ok(path) => path,
@@ -3066,6 +3352,10 @@ fn list_projects_blocking(
                 continue;
             }
         };
+        let key = path_key(&canonical_path);
+        if project_keys.contains(&key) {
+            continue;
+        }
         let content = match read_project_file(&canonical_path) {
             Ok(content) => content,
             Err(error) => {
@@ -3086,22 +3376,13 @@ fn list_projects_blocking(
                 continue;
             }
         };
-        project_keys.insert(normalized_path_key(&canonical_path));
+        project_keys.insert(key);
         projects.push(project_summary(document, &canonical_path));
-    }
-
-    match projects_dir(app).and_then(|dir| list_projects_in_dir(&dir)) {
-        Ok(legacy_projects) => {
-            for project in legacy_projects {
-                if project_keys.insert(normalized_path_key(Path::new(&project.path))) {
-                    projects.push(project);
-                }
-            }
+        if projects.len() == MAX_RECENT_PROJECTS {
+            break;
         }
-        Err(error) => eprintln!("Warning: could not load historical projects: {error}"),
     }
-    projects.truncate(MAX_RECENT_PROJECTS);
-    Ok(projects)
+    (projects, project_keys)
 }
 
 fn project_summary(document: ProjectDocument, path: &Path) -> ProjectSummary {
@@ -3122,7 +3403,7 @@ fn list_projects_in_dir(dir: &Path) -> Result<Vec<ProjectSummary>, String> {
     if !dir.exists() {
         return Ok(Vec::new());
     }
-    let entries = fs::read_dir(&dir).map_err(|e| format!("Could not list projects: {e}"))?;
+    let entries = fs::read_dir(dir).map_err(|e| format!("Could not list projects: {e}"))?;
     let mut projects = Vec::new();
     for entry in entries {
         let entry = match entry {
@@ -3150,7 +3431,8 @@ fn list_projects_in_dir(dir: &Path) -> Result<Vec<ProjectSummary>, String> {
                 continue;
             }
         };
-        let mut document = match decode_project_content(&source_content) {
+        // Listing must not migrate or otherwise modify projects on disk.
+        let document = match decode_project_content(&source_content) {
             Ok(document) => document,
             Err(error) => {
                 eprintln!(
@@ -3160,28 +3442,10 @@ fn list_projects_in_dir(dir: &Path) -> Result<Vec<ProjectSummary>, String> {
                 continue;
             }
         };
-        // Persist a migration only after successful decode and validation.
-        let was_legacy = serde_json::from_slice::<Value>(&source_content)
-            .ok()
-            .and_then(|v| v.get("schema_version").and_then(Value::as_u64))
-            != Some(SCHEMA_VERSION as u64);
-        if was_legacy {
-            for media in &mut document.media {
-                media.missing = false;
-            }
-            if let Err(error) =
-                migrate_decoded_project_if_needed(&path, &source_content, &mut document)
-            {
-                eprintln!(
-                    "Warning: could not persist migration for '{}': {error}",
-                    path.display()
-                );
-            }
-        }
         let canonical_path = fs::canonicalize(&path).unwrap_or(path);
         projects.push(project_summary(document, &canonical_path));
     }
-    projects.sort_by(|a, b| b.modified_at.cmp(&a.modified_at));
+    projects.sort_by_key(|project| std::cmp::Reverse(project.modified_at));
     projects.truncate(30);
     Ok(projects)
 }
@@ -3193,8 +3457,7 @@ fn open_project(app: tauri::AppHandle, id: String) -> Result<ProjectDocument, St
     let path = project_path(&dir, &id)?;
     let source_content =
         read_project_file(&path).map_err(|e| format!("Could not read project: {e}"))?;
-    let saved_content = migrate_project_content_if_needed(&path, source_content)?;
-    let mut document = decode_project_content(&saved_content)?;
+    let (mut document, _) = migrate_project_content_if_needed(&path, source_content)?;
     refresh_approved_media(&mut document, &path, &HashSet::new());
     Ok(document)
 }
@@ -3222,6 +3485,8 @@ fn save_project(
 #[derive(Deserialize)]
 struct MediaPathsRequest {
     paths: Vec<String>,
+    #[serde(rename = "requestId")]
+    request_id: Option<String>,
 }
 
 #[tauri::command]
@@ -3427,13 +3692,6 @@ fn media_metadata(output: &FfprobeOutput) -> Result<(MediaType, Option<Value>), 
     Ok((media_type, value))
 }
 
-#[cfg(test)]
-fn decode_ffprobe_metadata(json: &str) -> Result<(MediaType, Option<Value>), String> {
-    let output = serde_json::from_str(json)
-        .map_err(|error| format!("La réponse de FFprobe est invalide : {error}"))?;
-    media_metadata(&output)
-}
-
 fn probe_av_media(path: &Path) -> Result<(MediaType, Option<Value>), String> {
     media_metadata(&probe_av_streams(path)?)
         .map_err(|error| format!("Analyse impossible pour « {} » : {error}", path.display()))
@@ -3515,6 +3773,14 @@ fn validate_wave_length(path: &Path) -> Result<(), String> {
 }
 
 fn create_media_reference(path: String) -> Result<MediaReference, String> {
+    create_media_reference_controlled(path, &|| Ok(()))
+}
+
+fn create_media_reference_controlled(
+    path: String,
+    check: &impl Fn() -> Result<(), String>,
+) -> Result<MediaReference, String> {
+    check()?;
     let file = canonical_local_media_path(Path::new(&path))
         .map_err(|error| format!("Le fichier média est inaccessible : {error}"))?;
     if !file.is_file() {
@@ -3533,37 +3799,41 @@ fn create_media_reference(path: String) -> Result<MediaReference, String> {
         .unwrap_or_default()
         .to_ascii_lowercase();
     validate_wave_length(&file)?;
-    let (media_type, metadata) = match extension.as_str() {
+    let image = match extension.as_str() {
         "mp4" | "mkv" | "mov" | "avi" | "webm" | "m4v" | "wav" | "mp3" | "flac" | "aac" | "m4a"
         | "ogg" | "ts" | "mts" | "m2ts" | "mpg" | "mpeg" | "flv" | "wmv" | "opus" | "aiff"
-        | "aif" | "wma" => probe_av_media(&file)?,
-        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "tif" | "tiff" | "avif" => {
-            let output = probe_av_streams(&file)?;
-            let stream = output
-                .video_stream()
-                .ok_or_else(|| format!("Aucune image exploitable dans « {name} »."))?;
-            if !stream.codec_name.as_deref().is_some_and(|codec| {
-                matches!(
-                    codec,
-                    "png" | "mjpeg" | "webp" | "bmp" | "gif" | "tiff" | "av1"
-                )
-            }) || output.audio_stream().is_some()
-                || stream.width.unwrap_or(0) == 0
-                || stream.height.unwrap_or(0) == 0
-            {
-                return Err(format!(
-                    "Le contenu de « {name} » n'est pas une image prise en charge."
-                ));
-            }
-            (MediaType::Image, None)
-        }
+        | "aif" | "wma" => false,
+        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "tif" | "tiff" | "avif" => true,
         _ => {
             return Err(format!(
                 "Extension de média non prise en charge : {extension}"
             ));
         }
     };
-    let streams = probe_av_streams(&file)?;
+    // Derive metadata and the stream to decode from the same probe.
+    let streams = probe_av_streams_controlled(&file, check)?;
+    let (media_type, metadata) = if image {
+        let stream = streams
+            .video_stream()
+            .ok_or_else(|| format!("Aucune image exploitable dans « {name} »."))?;
+        if !stream.codec_name.as_deref().is_some_and(|codec| {
+            matches!(
+                codec,
+                "png" | "mjpeg" | "webp" | "bmp" | "gif" | "tiff" | "av1"
+            )
+        }) || streams.audio_stream().is_some()
+            || stream.width.unwrap_or(0) == 0
+            || stream.height.unwrap_or(0) == 0
+        {
+            return Err(format!(
+                "Le contenu de « {name} » n'est pas une image prise en charge."
+            ));
+        }
+        (MediaType::Image, None)
+    } else {
+        media_metadata(&streams)
+            .map_err(|error| format!("Analyse impossible pour « {} » : {error}", file.display()))?
+    };
     let primary = if media_type == MediaType::Audio {
         streams.audio_stream()
     } else {
@@ -3597,7 +3867,7 @@ fn create_media_reference(path: String) -> Result<MediaReference, String> {
         &mut command,
         "FFmpeg",
         Some(std::time::Duration::from_secs(30)),
-        || Ok(()),
+        check,
         |stdout| export_process::drain_bounded(stdout, 4096).map(|_| ()),
     )
     .map_err(|error| format!("Le média « {name} » ne peut pas être décodé : {error}"))?;
@@ -3611,22 +3881,76 @@ fn create_media_reference(path: String) -> Result<MediaReference, String> {
     })
 }
 
-fn create_media_references_from_paths(paths: Vec<String>) -> Result<Vec<MediaReference>, String> {
-    let mut refs = Vec::new();
-    for path in paths {
-        refs.push(create_media_reference(path)?);
+fn create_media_references_from_paths(
+    paths: Vec<String>,
+    progress: impl Fn(usize),
+    check: &(impl Fn() -> Result<(), String> + Sync),
+) -> Result<Vec<MediaReference>, String> {
+    // Each probe starts external decoders. Bound concurrency and preserve
+    // request order, including which error is reported to the editor.
+    let mut refs = Vec::with_capacity(paths.len());
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(3));
+    for batch in paths.chunks(workers) {
+        check()?;
+        std::thread::scope(|scope| -> Result<(), String> {
+            let jobs = batch
+                .iter()
+                .skip(1)
+                .map(|path| {
+                    std::thread::Builder::new().spawn_scoped(scope, || {
+                        create_media_reference_controlled(path.clone(), check)
+                    })
+                })
+                .collect::<Vec<_>>();
+            refs.push(create_media_reference_controlled(batch[0].clone(), check)?);
+            for (path, job) in batch.iter().skip(1).zip(jobs) {
+                refs.push(match job {
+                    Ok(handle) => handle.join().map_err(|_| "mediaImportFailed")??,
+                    Err(_) => create_media_reference_controlled(path.clone(), check)?,
+                });
+            }
+            Ok(())
+        })?;
+        check()?;
+        progress(refs.len());
     }
+    check()?;
     Ok(refs)
+}
+
+#[tauri::command]
+fn cancel_media_import(
+    window: tauri::WebviewWindow,
+    jobs: State<'_, MediaReadJobs>,
+    request_id: String,
+) {
+    jobs.imports.cancel(window.label(), &request_id);
 }
 
 #[tauri::command]
 async fn create_media_references(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    on_progress: tauri::ipc::Channel<usize>,
     req: MediaPathsRequest,
     session_id: String,
     locale: Option<String>,
 ) -> Result<Vec<MediaReference>, String> {
+    let jobs = app.state::<MediaReadJobs>();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let job = jobs.imports.start(
+        req.request_id,
+        window.label(),
+        &cancelled,
+        "mediaImportFailed",
+    )?;
     tauri::async_runtime::spawn_blocking(move || {
+        let check = || check_media_read(&cancelled);
+        if job.is_some() {
+            on_progress.send(0).map_err(|error| error.to_string())?;
+        }
+        let _job = job;
+        check()?;
         let project_path = media_project_path(&app, &session_id)?;
         let base = Path::new(project_path.as_deref().unwrap_or_default());
         let paths: Vec<_> = req
@@ -3637,9 +3961,24 @@ async fn create_media_references(
         if paths.iter().any(|path| !path.is_absolute()) {
             return Err("mediaPreviewDenied".into());
         }
-        if paths.iter().any(|path| {
-            require_media_reference(&app, &session_id, &path.to_string_lossy()).is_err()
-        }) && !confirm_media(&app, locale.as_deref() == Some("fr"), Some(&paths))
+        let pending = {
+            let sessions = app.state::<ProjectSessions>();
+            let sessions = sessions.sessions.lock().map_err(|e| e.to_string())?;
+            let session = sessions.get(&session_id).ok_or("mediaPreviewDenied")?;
+            paths
+                .iter()
+                .filter(|path| !session.media_paths.contains(*path))
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        check()?;
+        if !pending.is_empty()
+            && !derush_consent::confirm_import(
+                &window,
+                locale.as_deref() == Some("fr"),
+                &pending.into_iter().collect::<Vec<_>>(),
+                &cancelled,
+            )?
         {
             return Ok(Vec::new());
         }
@@ -3648,12 +3987,15 @@ async fn create_media_references(
                 .iter()
                 .map(|path| path.to_string_lossy().into_owned())
                 .collect(),
+            |completed| {
+                let _ = on_progress.send(completed);
+            },
+            &check,
         )?;
         let state = app.state::<ProjectSessions>();
-        state
-            .sessions
-            .lock()
-            .map_err(|e| e.to_string())?
+        let mut sessions = state.sessions.lock().map_err(|e| e.to_string())?;
+        check()?;
+        sessions
             .get_mut(&session_id)
             .ok_or("mediaPreviewDenied")?
             .media_paths
@@ -3748,21 +4090,21 @@ fn canonical_audio_preview_path(
 }
 
 #[tauri::command]
-fn allow_video_preview(
+async fn allow_video_preview(
     app: tauri::AppHandle,
     path: String,
     session_id: String,
 ) -> Result<String, String> {
-    authorize_media_preview(&app, MediaType::Video, &path, &session_id)
+    authorize_media_preview(app, MediaType::Video, path, session_id).await
 }
 
 #[tauri::command]
-fn allow_audio_preview(
+async fn allow_audio_preview(
     app: tauri::AppHandle,
     path: String,
     session_id: String,
 ) -> Result<String, String> {
-    authorize_media_preview(&app, MediaType::Audio, &path, &session_id)
+    authorize_media_preview(app, MediaType::Audio, path, session_id).await
 }
 
 #[tauri::command]
@@ -3860,7 +4202,7 @@ fn generated_media_url(
 }
 
 fn check_original_media_path(app: &tauri::AppHandle, path: &Path) -> Result<(), String> {
-    let proxy_cache = test_paths::dir(app, "cache")?.join("validated-video-proxies");
+    let proxy_cache = store_path::dir(app, "cache")?.join("validated-video-proxies");
     // Proxy aliases and cache files may only be granted by proxy generation.
     if proxy_cache
         .canonicalize()
@@ -3871,18 +4213,28 @@ fn check_original_media_path(app: &tauri::AppHandle, path: &Path) -> Result<(), 
     Ok(())
 }
 
-fn authorize_media_preview(
-    app: &tauri::AppHandle,
+async fn authorize_media_preview(
+    app: tauri::AppHandle,
     media_type: MediaType,
-    path: &str,
-    session: &str,
+    path: String,
+    session: String,
 ) -> Result<String, String> {
-    let project_path = require_media_reference(app, session, path)?;
-    resolve_media_preview(media_type, path, project_path.as_deref(), |path| {
-        check_original_media_path(app, path)?;
-        add_approved_media_path(app, session, path)?;
-        grant_media(app, path, session).map(|_| ())
+    // Path resolution and opening the file can stall on a sleeping drive.
+    // Keep the entire check off the window thread, including queued requests.
+    tauri::async_runtime::spawn_blocking(move || {
+        let project_path = require_media_reference(&app, &session, &path)?;
+        resolve_media_preview(media_type, &path, project_path.as_deref(), |canonical| {
+            check_original_media_path(&app, canonical)?;
+            // A switch or a close may have happened during disk access.
+            if require_media_reference(&app, &session, &path)? != project_path {
+                return Err("mediaPreviewDenied".into());
+            }
+            add_approved_media_path(&app, &session, canonical)?;
+            grant_media(&app, canonical, &session).map(|_| ())
+        })
     })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 fn resolve_media_preview(
@@ -3977,9 +4329,50 @@ impl Drop for VideoThumbnailSlot<'_> {
 }
 
 #[derive(Default)]
-struct VideoThumbnailJobs(Mutex<HashMap<String, (String, Arc<AtomicBool>)>>);
+struct MediaReadJobs {
+    thumbnails: Arc<MediaReadQueue>,
+    imports: Arc<MediaReadQueue>,
+}
 
-impl VideoThumbnailJobs {
+impl MediaReadJobs {
+    fn cancel_owner(&self, owner: &str) {
+        self.thumbnails.cancel_owner(owner);
+        self.imports.cancel_owner(owner);
+    }
+}
+
+#[derive(Default)]
+struct MediaReadQueue(Mutex<HashMap<String, (String, Arc<AtomicBool>)>>);
+
+impl MediaReadQueue {
+    fn start(
+        self: &Arc<Self>,
+        id: Option<String>,
+        owner: &str,
+        flag: &Arc<AtomicBool>,
+        busy: &str,
+    ) -> Result<Option<MediaReadJob>, String> {
+        let Some(id) = id else { return Ok(None) };
+        Uuid::parse_str(&id).map_err(|error| error.to_string())?;
+        let mut jobs = self.0.lock().map_err(|error| error.to_string())?;
+        if jobs.contains_key(&id) || jobs.len() >= 16 {
+            return Err(busy.into());
+        }
+        jobs.insert(id.clone(), (owner.to_owned(), flag.clone()));
+        Ok(Some(MediaReadJob {
+            queue: self.clone(),
+            id,
+        }))
+    }
+
+    fn cancel(&self, owner: &str, id: &str) {
+        if let Ok(jobs) = self.0.lock()
+            && let Some((_, flag)) = jobs.get(id).filter(|(label, _)| label == owner)
+        {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+
     fn cancel_owner(&self, owner: &str) {
         if let Ok(jobs) = self.0.lock() {
             for (_, flag) in jobs.values().filter(|(label, _)| label == owner) {
@@ -3989,12 +4382,23 @@ impl VideoThumbnailJobs {
     }
 }
 
-struct VideoThumbnailJob(tauri::AppHandle, String);
+fn check_media_read(flag: &AtomicBool) -> Result<(), String> {
+    if flag.load(Ordering::Relaxed) {
+        Err("cancelled".into())
+    } else {
+        Ok(())
+    }
+}
 
-impl Drop for VideoThumbnailJob {
+struct MediaReadJob {
+    queue: Arc<MediaReadQueue>,
+    id: String,
+}
+
+impl Drop for MediaReadJob {
     fn drop(&mut self) {
-        if let Ok(mut jobs) = self.0.state::<VideoThumbnailJobs>().0.lock() {
-            jobs.remove(&self.1);
+        if let Ok(mut jobs) = self.queue.0.lock() {
+            jobs.remove(&self.id);
         }
     }
 }
@@ -4314,7 +4718,7 @@ async fn get_audio_waveform(
     session_id: String,
 ) -> Result<String, String> {
     let project_path = require_media_reference(&app, &session_id, &path)?;
-    let cache_dir = test_paths::dir(&app, "cache")?.join("audio-waveforms");
+    let cache_dir = store_path::dir(&app, "cache")?.join("audio-waveforms");
     let owner = app.clone();
     let waveform_path = tauri::async_runtime::spawn_blocking(move || {
         let source =
@@ -4608,18 +5012,6 @@ fn extract_video_frames_to_bmp(
     )
 }
 
-#[cfg(test)]
-fn create_video_thumbnail_cache_at(
-    path: &Path,
-    cache_dir: &Path,
-    seek_seconds: f64,
-) -> Result<PathBuf, String> {
-    let version = video_thumbnail_source_version(path)?;
-    let result = read_video_thumbnail(path, cache_dir, version, seek_seconds, &|| Ok(()));
-    maybe_trim_video_thumbnails(cache_dir);
-    result
-}
-
 fn video_thumbnail_source_version(path: &Path) -> Result<MediaVersion, String> {
     let metadata = fs::metadata(path)
         .map_err(|error| format!("Impossible de lire les informations de la vidéo : {error}"))?;
@@ -4859,7 +5251,7 @@ async fn get_image_thumbnail(
     session_id: String,
 ) -> Result<String, String> {
     let project_path = require_media_reference(&app, &session_id, &path)?;
-    let cache_dir = test_paths::dir(&app, "cache")?.join("media-thumbnails");
+    let cache_dir = store_path::dir(&app, "cache")?.join("media-thumbnails");
     let owner = app.clone();
     let thumbnail_path = tauri::async_runtime::spawn_blocking(move || {
         let source = canonical_image_thumbnail_source(
@@ -4875,12 +5267,12 @@ async fn get_image_thumbnail(
 }
 
 #[tauri::command]
-fn allow_image_preview(
+async fn allow_image_preview(
     app: tauri::AppHandle,
     path: String,
     session_id: String,
 ) -> Result<String, String> {
-    authorize_media_preview(&app, MediaType::Image, &path, &session_id)
+    authorize_media_preview(app, MediaType::Image, path, session_id).await
 }
 
 #[tauri::command]
@@ -4890,7 +5282,7 @@ async fn get_video_thumbnail(
     session_id: String,
 ) -> Result<String, String> {
     let project_path = require_media_reference(&app, &session_id, &path)?;
-    let cache_dir = test_paths::dir(&app, "cache")?.join("media-thumbnails");
+    let cache_dir = store_path::dir(&app, "cache")?.join("media-thumbnails");
     let owner = app.clone();
     let thumbnail_path = tauri::async_runtime::spawn_blocking(move || {
         let source = canonical_video_thumbnail_source(
@@ -4903,23 +5295,6 @@ async fn get_video_thumbnail(
     .await
     .map_err(|error| format!("La création de la miniature a échoué : {error}"))??;
     generated_media_url(&app, &thumbnail_path, &session_id)
-}
-
-#[cfg(test)]
-fn create_video_thumbnail_batch(
-    source: &Path,
-    cache_dir: &Path,
-    times_seconds: Vec<f64>,
-    allow_partial: bool,
-) -> Result<Vec<Option<PathBuf>>, String> {
-    read_video_thumbnail_batch(
-        source,
-        cache_dir,
-        times_seconds,
-        allow_partial,
-        &|| Ok(()),
-        |_, _| Ok(()),
-    )
 }
 
 fn read_video_thumbnail_batch(
@@ -4986,17 +5361,10 @@ enum VideoThumbnailEvent {
 #[tauri::command]
 fn cancel_video_thumbnails(
     webview: tauri::Webview,
-    jobs: State<'_, VideoThumbnailJobs>,
+    jobs: State<'_, MediaReadJobs>,
     request_id: String,
 ) {
-    if let Ok(jobs) = jobs.0.lock() {
-        if let Some((_, flag)) = jobs
-            .get(&request_id)
-            .filter(|(owner, _)| owner == webview.label())
-        {
-            flag.store(true, Ordering::Relaxed);
-        }
-    }
+    jobs.thumbnails.cancel(webview.label(), &request_id);
 }
 
 #[tauri::command]
@@ -5009,6 +5377,7 @@ async fn get_video_thumbnails(
     allow_partial: Option<bool>,
     request_id: Option<String>,
     on_thumbnail: Option<tauri::ipc::JavaScriptChannelId>,
+    fingerprints: Option<bool>,
 ) -> Result<Vec<Option<String>>, String> {
     let project_path = require_media_reference(&app, &session_id, &path)?;
     if times_seconds.is_empty() || times_seconds.len() > VIDEO_THUMBNAIL_BATCH_LIMIT {
@@ -5022,30 +5391,19 @@ async fn get_video_thumbnails(
     {
         return Err("Un instant demandé pour la miniature vidéo est invalide.".into());
     }
-    let cache_dir = test_paths::dir(&app, "cache")?.join("media-thumbnails");
+    let cache_dir = store_path::dir(&app, "cache")?.join("media-thumbnails");
     let cancelled = Arc::new(AtomicBool::new(false));
-    let job = if let Some(id) = request_id {
-        Uuid::parse_str(&id).map_err(|error| error.to_string())?;
-        let state = app.state::<VideoThumbnailJobs>();
-        let mut jobs = state.0.lock().map_err(|error| error.to_string())?;
-        if jobs.contains_key(&id) || jobs.len() >= 16 {
-            return Err("La file de miniatures est occupée.".into());
-        }
-        jobs.insert(id.clone(), (webview.label().to_owned(), cancelled.clone()));
-        Some(VideoThumbnailJob(app.clone(), id))
-    } else {
-        None
-    };
+    let jobs = app.state::<MediaReadJobs>();
+    let job = jobs.thumbnails.start(
+        request_id,
+        webview.label(),
+        &cancelled,
+        "La file de miniatures est occupée.",
+    )?;
     let on_thumbnail = on_thumbnail.map(|channel| channel.channel_on(webview));
     tauri::async_runtime::spawn_blocking(move || {
         let _job = job;
-        let check = || {
-            if cancelled.load(Ordering::Relaxed) {
-                Err("cancelled".into())
-            } else {
-                Ok(())
-            }
-        };
+        let check = || check_media_read(&cancelled);
         if let Some(channel) = &on_thumbnail {
             channel
                 .send(VideoThumbnailEvent::Started)
@@ -5065,9 +5423,12 @@ async fn get_video_thumbnails(
             allow_partial.unwrap_or(false),
             &check,
             |index, path| {
-                let url = path
-                    .map(|path| generated_media_url(&app, path, &session_id))
-                    .transpose()?;
+                let url = if fingerprints.unwrap_or(false) {
+                    path.and_then(shot_fingerprint::thumbnail)
+                } else {
+                    path.map(|path| generated_media_url(&app, path, &session_id))
+                        .transpose()?
+                };
                 if let Some(channel) = &on_thumbnail {
                     channel
                         .send(VideoThumbnailEvent::Frame {
@@ -5091,7 +5452,7 @@ async fn get_project_thumbnail(
     app: tauri::AppHandle,
     path: String,
 ) -> Result<Option<String>, String> {
-    let cache_dir = test_paths::dir(&app, "cache")?.join("media-thumbnails");
+    let cache_dir = store_path::dir(&app, "cache")?.join("media-thumbnails");
     let owner = app.clone();
     let thumbnail_path = tauri::async_runtime::spawn_blocking(move || {
         let project_path = canonical_existing_project_path(Path::new(&path))?;
@@ -5132,6 +5493,9 @@ async fn get_project_thumbnail(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if let Some(code) = music_analysis::beat_this::worker_exit_code() {
+        std::process::exit(code);
+    }
     let context = tauri::generate_context!();
     let (context, media_server) = {
         let mut context = context;
@@ -5148,7 +5512,7 @@ pub fn run() {
         .manage(ProjectSessions::default())
         .manage(ExportJobs::default())
         .manage(ProxyJobs::default())
-        .manage(VideoThumbnailJobs::default())
+        .manage(MediaReadJobs::default())
         .manage(MusicJobs::default())
         .manage(ShotJobs::default())
         .manage(derush_consent::DerushConsent::default())
@@ -5162,11 +5526,12 @@ pub fn run() {
                 api.prevent_close();
             }
             if matches!(event, tauri::WindowEvent::Destroyed) {
+                if window.label() == "main" {
+                    program_display::close_all(window.app_handle());
+                }
                 window.state::<ExportJobs>().cancel_owner(window.label());
                 window.state::<ProxyJobs>().cancel_owner(window.label());
-                window
-                    .state::<VideoThumbnailJobs>()
-                    .cancel_owner(window.label());
+                window.state::<MediaReadJobs>().cancel_owner(window.label());
             }
         })
         .on_page_load(|webview, payload| {
@@ -5178,7 +5543,7 @@ pub fn run() {
                     .state::<ProxyJobs>()
                     .cancel_owner(webview.window().label());
                 webview
-                    .state::<VideoThumbnailJobs>()
+                    .state::<MediaReadJobs>()
                     .cancel_owner(webview.label());
             }
         })
@@ -5189,7 +5554,7 @@ pub fn run() {
                 app_updates::AppUpdates::register_profile(&window);
             }
             #[cfg(windows)]
-            external_process::set_managed_media_root(test_paths::dir(app.handle(), "local-data")?);
+            external_process::set_managed_media_root(store_path::dir(app.handle(), "local-data")?);
             if let Some((server, listener)) = media_server {
                 server.serve(listener);
                 app.manage(server);
@@ -5197,6 +5562,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            program_display::open_program_display,
+            program_display::close_program_display,
             app_updates::app_update_status,
             app_updates::check_app_update,
             app_updates::download_app_update,
@@ -5204,6 +5571,7 @@ pub fn run() {
             app_updates::apply_app_update,
             create_draft_session,
             create_project_at_path,
+            demo_project::create_demo_project,
             create_project_from_document_at_path,
             open_project_at_path,
             save_project_session,
@@ -5221,7 +5589,13 @@ pub fn run() {
             open_project,
             save_project,
             create_media_references,
+            cancel_media_import,
             pick_session_media,
+            media_relink::refresh_project_media,
+            media_relink::pick_relink_folder,
+            media_relink::verify_relink_media,
+            media_relink::confirm_relink_media,
+            media_relink::clear_relink_candidates,
             allow_video_preview,
             allow_audio_preview,
             playable_media_url,
@@ -5237,12 +5611,14 @@ pub fn run() {
             cancel_music_analysis,
             check_beat_this_installation,
             music_analysis::python::librosa_status,
+            music_analysis::beat_this_present,
             media_dependencies::media_dependencies_status,
             intelligence_settings::read_intelligence_settings,
             analyze_video_shots,
             shot_analysis::list_indexed_sources,
             shot_analysis::authorize_derush_sources,
             derush_consent::read_derush_consent,
+            derush_consent::derush_consent_ready,
             derush_consent::resolve_derush_consent,
             shot_analysis::set_derush_retired,
             shot_analysis::relink_derush_source,
@@ -5264,6 +5640,7 @@ pub fn run() {
             local_agent::finish_agent,
             local_agent::agent_completion,
             local_agent::agent_frames,
+            local_agent::shot_advice::review_shot,
             cancel_video_shots,
             pick_shot_folder,
             get_project_thumbnail,
@@ -5272,6 +5649,7 @@ pub fn run() {
             generate_proxy_video,
             cancel_proxy_video,
             cancel_timeline_export,
+            timeline_export::exchange::export_editable_timeline,
             export_timeline_mp4
         ])
         .build(context)
@@ -5293,3285 +5671,4 @@ fn retire_idle_workers(app: &tauri::AppHandle) {
     analysis_worker::TAGGER.retire();
     analysis_worker::CUTS.retire();
     app.state::<local_agent::AgentState>().stop(None);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::external_process::media_tool_available;
-    use std::env;
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_project_folder_opener_keeps_paths_with_spaces_as_one_argument() {
-        let folder = Path::new("/tmp/AMV Studio test project");
-        let command = project_folder_opener(folder);
-
-        assert_eq!(command.get_program(), "xdg-open");
-        assert_eq!(command.get_args().collect::<Vec<_>>(), [folder.as_os_str()]);
-    }
-
-    fn temp_dir() -> PathBuf {
-        let dir = env::temp_dir().join(format!("amv-tests-{}", Uuid::new_v4()));
-        fs::create_dir(&dir).unwrap();
-        dir
-    }
-
-    fn ffmpeg_available() -> bool {
-        media_tool_available("ffmpeg")
-    }
-
-    fn create_test_image(path: &Path, width: u32, height: u32, format: &str) -> bool {
-        if !ffmpeg_available() {
-            return false;
-        }
-        let source = format!("color=c=0x7864a0:s={width}x{height}");
-        let mut command = media_command("ffmpeg").unwrap();
-        command.args([
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            &source,
-            "-frames:v",
-            "1",
-        ]);
-        if format == "jpeg" {
-            command.args(["-q:v", "2"]);
-        }
-        command.arg("-y");
-        command.arg(path);
-        command
-            .output()
-            .is_ok_and(|output| output.status.success() && path.is_file())
-    }
-
-    fn create_test_video(path: &Path, width: u32, height: u32) -> bool {
-        if !ffmpeg_available() {
-            return false;
-        }
-        let source = format!("color=c=0x7864a0:s={width}x{height}:d=2");
-        let mut command = media_command("ffmpeg").unwrap();
-        command.args([
-            "-v", "error", "-f", "lavfi", "-i", &source, "-t", "2", "-c:v", "mpeg4", "-pix_fmt",
-            "yuv420p", "-an", "-y",
-        ]);
-        command.arg(path);
-        command
-            .output()
-            .is_ok_and(|output| output.status.success() && path.is_file())
-    }
-
-    fn create_test_audio(path: &Path, duration_seconds: u32) -> bool {
-        if !ffmpeg_available() {
-            return false;
-        }
-        let source = format!(
-            "aevalsrc=sin(2*PI*440*t)*(0.15+0.85*abs(sin(2*PI*0.4*t))):s=44100:d={duration_seconds}"
-        );
-        let mut command = media_command("ffmpeg").unwrap();
-        command.args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            &source,
-            "-c:a",
-            "pcm_s16le",
-            "-y",
-        ]);
-        command.arg(path);
-        command
-            .output()
-            .is_ok_and(|output| output.status.success() && path.is_file())
-    }
-
-    fn cached_bmp_dimensions(path: &Path) -> (u32, u32) {
-        let bytes = fs::read(path).unwrap();
-        assert!(bytes.len() > 54);
-        assert_eq!(&bytes[..2], b"BM");
-        let width = i32::from_le_bytes(bytes[18..22].try_into().unwrap());
-        let height = i32::from_le_bytes(bytes[22..26].try_into().unwrap());
-        (width as u32, height.unsigned_abs())
-    }
-
-    fn sample() -> ProjectDocument {
-        let now = 1_800_000_000_000;
-        ProjectDocument {
-            studio_direction: None,
-            studio_sources: None,
-            id: Uuid::new_v4().to_string(),
-            name: "Test".into(),
-            resolution: "1080p".into(),
-            fps: 30.0,
-            created_at: now,
-            modified_at: now,
-            schema_version: SCHEMA_VERSION,
-            media: vec![],
-            timeline: TimelineData::default(),
-        }
-    }
-
-    #[test]
-    fn studio_directions_round_trip_in_the_project_file() {
-        let mut document = sample();
-        document.studio_direction = Some(
-            serde_json::from_value(serde_json::json!({
-                "music": "track.wav",
-                "global": "paysages",
-                "globalCriteria": {"mood": "nostalgie", "progression": "rise"},
-                "globalAvoid": "génériques",
-                "story": {
-                    "lead": "une navigatrice",
-                    "supporting": "un compagnon",
-                    "arc": "de la peur au calme",
-                    "chronology": "free",
-                    "events": [{"section": "4000000:8000000", "description": "hisser une voile"}],
-                    "preferences": "couper sur le mouvement",
-                    "decisions": "terminer en plan large"
-                },
-                "replacementRates": {"min": 0.95, "max": 1.05},
-                "excluded": [{"source": "episode.mp4", "start_us": 500, "end_us": 1500}],
-                "density": 50,
-                "sections": {
-                    "0:4000000": {"mode": "custom", "description": "forêt", "pace": 25},
-                    "4000000:8000000": {"mode": "custom", "description": "océan", "intensity": 70,
-                        "prefer": "une navigatrice", "action": "hisser une voile"}
-                },
-                "cuts": {"90": "bateau"}
-            }))
-            .unwrap(),
-        );
-        let stored = serde_json::to_string(&document).unwrap();
-        let reopened = decode_project(&stored).unwrap();
-        assert_eq!(
-            serde_json::to_value(reopened.studio_direction).unwrap(),
-            serde_json::to_value(&document.studio_direction).unwrap(),
-        );
-        assert!(decode_project(&stored.replace("\"density\":50.0", "\"density\":150.0")).is_err());
-        assert!(decode_project(&stored.replace("\"end_us\":1500", "\"end_us\":499")).is_err());
-        assert!(decode_project(&stored.replace("\"max\":1.05", "\"max\":1.5")).is_err());
-        let older_direction = r#"{"music":"track.wav","global":"","density":50,"sections":{"0:10":{"mode":"custom","prefer":"forêt"}}}"#;
-        assert!(serde_json::from_str::<StudioDirection>(older_direction).is_ok());
-        let legacy = serde_json::to_string(&sample()).unwrap();
-        assert!(!legacy.contains("studio_direction"));
-        assert!(decode_project(&legacy).unwrap().studio_direction.is_none());
-    }
-
-    #[test]
-    fn studio_sources_and_transferred_clip_lock_round_trip() {
-        let mut document = sample_with_clip();
-        let sources = vec![
-            "C:\\collection\\arc3\\plan.mp4".into(),
-            "/media/arc3/plan.mp4".into(),
-        ];
-        document.studio_sources = Some(sources.clone());
-        document.timeline.tracks[0].clips[0].locked_for_agent = Some(true);
-        let reopened = decode_project(&serde_json::to_string(&document).unwrap()).unwrap();
-        assert_eq!(reopened.studio_sources, Some(sources));
-        assert_eq!(
-            reopened.timeline.tracks[0].clips[0].locked_for_agent,
-            Some(true)
-        );
-        let legacy = decode_project(&serde_json::to_string(&sample_with_clip()).unwrap()).unwrap();
-        assert!(legacy.studio_sources.is_none());
-        assert!(
-            legacy.timeline.tracks[0].clips[0]
-                .locked_for_agent
-                .is_none()
-        );
-    }
-
-    fn recovery_fixture(
-        document: ProjectDocument,
-        source_path: Option<PathBuf>,
-        base_content: Option<Vec<u8>>,
-    ) -> RecoverySnapshot {
-        RecoverySnapshot {
-            format_version: RECOVERY_FORMAT_VERSION,
-            recovery_id: String::new(),
-            project_id: document.id.clone(),
-            project: document,
-            source_path,
-            base_content: base_content.map(|bytes| String::from_utf8(bytes).unwrap()),
-            captured_at: now_millis().unwrap(),
-        }
-    }
-
-    #[test]
-    fn project_size_limit_accepts_exact_boundary_and_rejects_one_extra_byte() {
-        let dir = temp_dir();
-        let path = dir.join("boundary.amvproj");
-        let document = sample();
-        let mut bytes = serialize_project_for_storage(&document).unwrap();
-        bytes.resize(MAX_PROJECT_BYTES as usize, b' ');
-        fs::write(&path, &bytes).unwrap();
-        let sessions = ProjectSessions::default();
-        let opened = open_project_file(&sessions, &path).unwrap();
-        assert_eq!(opened.document.id, document.id);
-
-        bytes.push(b' ');
-        fs::write(&path, &bytes).unwrap();
-        let error = open_project_file(&sessions, &path).unwrap_err();
-        assert!(error.contains("taille maximale de 32 Mio"));
-        let error =
-            save_project_in_session(&sessions, &opened.session_id, opened.document).unwrap_err();
-        assert!(error.contains("taille maximale de 32 Mio"));
-        assert_eq!(fs::read(&path).unwrap(), bytes);
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn snapshot_size_limit_keeps_an_unreadable_temporary_copy() {
-        let dir = temp_dir();
-        let mut snapshot = recovery_fixture(sample(), None, None);
-        snapshot.recovery_id = "recovery-size-test".into();
-        let path = recovery_snapshot_file(&dir, &snapshot.recovery_id).unwrap();
-        let temp = dir.join(".recovery-size-test.interrupted.tmp");
-        let mut bytes = serde_json::to_vec(&snapshot).unwrap();
-        bytes.resize(MAX_RECOVERY_SNAPSHOT_BYTES as usize, b' ');
-        fs::write(&path, &bytes).unwrap();
-        assert_eq!(
-            read_recovery_snapshot(&path).unwrap().recovery_id,
-            snapshot.recovery_id
-        );
-
-        bytes.push(b' ');
-        fs::write(&temp, &bytes).unwrap();
-        assert!(
-            read_recovery_snapshot(&temp)
-                .unwrap_err()
-                .contains("taille maximale de 16 Mio")
-        );
-        let listing = list_recovery_snapshots_in_dir(&dir);
-        assert_eq!(listing.snapshots.len(), 1);
-        assert!(
-            listing
-                .warnings
-                .iter()
-                .any(|warning| warning.contains("taille maximale de 16 Mio"))
-        );
-        assert_eq!(fs::read(&temp).unwrap(), bytes);
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn recovery_does_not_replace_or_delete_a_distinct_older_temporary_copy() {
-        let dir = temp_dir();
-        let mut latest = recovery_fixture(sample(), None, None);
-        latest.recovery_id = "recovery-two-versions".into();
-        let path = recovery_snapshot_file(&dir, &latest.recovery_id).unwrap();
-        let temp = dir.join(".recovery-two-versions.interrupted.tmp");
-        let mut older = latest.clone();
-        older.captured_at -= 1;
-        older.project.name = "Autre version du montage".into();
-        let latest_bytes = serde_json::to_vec(&latest).unwrap();
-        let older_bytes = serde_json::to_vec(&older).unwrap();
-        fs::write(&path, &latest_bytes).unwrap();
-        fs::write(&temp, &older_bytes).unwrap();
-
-        let listing = list_recovery_snapshots_in_dir(&dir);
-        assert_eq!(listing.snapshots.len(), 1);
-        assert!(!listing.warnings.is_empty());
-        assert_eq!(fs::read(&path).unwrap(), latest_bytes);
-        assert_eq!(fs::read(&temp).unwrap(), older_bytes);
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn oversized_external_source_does_not_block_detached_recovery() {
-        let dir = temp_dir();
-        let path = dir.join("source.amvproj");
-        let recoveries = dir.join("recovery");
-        let sessions = ProjectSessions::default();
-        save_project_to_path(&sample(), &path, ProjectWriteMode::CreateNew).unwrap();
-        let opened = open_project_file(&sessions, &path).unwrap();
-        let mut edited = opened.document;
-        edited.name = "Montage non enregistré".into();
-        let saved = save_recovery_snapshot(
-            &sessions,
-            &recoveries,
-            Some(&opened.session_id),
-            None,
-            edited,
-        )
-        .unwrap()
-        .unwrap();
-        OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_len(MAX_PROJECT_BYTES + 1)
-            .unwrap();
-
-        let listing = list_recovery_snapshots_in_dir(&recoveries);
-        assert_eq!(listing.snapshots[0].source_state, "changed");
-        let restored =
-            restore_recovery_snapshot(&sessions, &recoveries, &saved.recovery_id).unwrap();
-        assert!(restored.source_changed);
-        assert!(restored.session_id.is_none());
-        assert_eq!(restored.document.name, "Montage non enregistré");
-        assert_eq!(fs::metadata(&path).unwrap().len(), MAX_PROJECT_BYTES + 1);
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn recovery_snapshot_round_trips_without_touching_the_original_project() {
-        let dir = temp_dir();
-        let project_path = dir.join("montage.amvproj");
-        let recovery_dir = dir.join("app-data").join("recovery");
-        let sessions = ProjectSessions::default();
-        let initial = sample();
-        save_project_to_path(&initial, &project_path, ProjectWriteMode::CreateNew).unwrap();
-        let original = fs::read(&project_path).unwrap();
-        let opened = open_project_file(&sessions, &project_path).unwrap();
-        let mut edited = opened.document.clone();
-        edited.name = "Montage récupérable".into();
-
-        let written = save_recovery_snapshot(
-            &sessions,
-            &recovery_dir,
-            Some(&opened.session_id),
-            None,
-            edited.clone(),
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(fs::read(&project_path).unwrap(), original);
-        assert_eq!(
-            list_recovery_snapshots_in_dir(&recovery_dir)
-                .snapshots
-                .len(),
-            1
-        );
-
-        // A fresh in-memory state represents a process restart.
-        let restarted_sessions = ProjectSessions::default();
-        let restored =
-            restore_recovery_snapshot(&restarted_sessions, &recovery_dir, &written.recovery_id)
-                .unwrap();
-        assert_eq!(restored.document.name, "Montage récupérable");
-        assert!(restored.session_id.is_some());
-        assert_eq!(
-            list_recovery_snapshots_in_dir(&recovery_dir)
-                .snapshots
-                .len(),
-            1
-        );
-        assert_eq!(fs::read(&project_path).unwrap(), original);
-        let _ =
-            remove_project_session(&restarted_sessions, restored.session_id.as_deref().unwrap());
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn legacy_v1_project_can_be_recovered_after_its_existing_migration() {
-        let dir = temp_dir();
-        let project_path = dir.join("legacy.amvproj");
-        let recovery_dir = dir.join("recovery");
-        fs::write(
-            &project_path,
-            br#"{"id":"1700000000-123456789","name":"Legacy","resolution":"1080p","fps":30,"created_at":1700000000,"schema_version":1}"#,
-        )
-        .unwrap();
-        let sessions = ProjectSessions::default();
-        let opened = open_project_file(&sessions, &project_path).unwrap();
-        assert_eq!(opened.document.schema_version, SCHEMA_VERSION);
-        let migrated_bytes = fs::read(&project_path).unwrap();
-        let mut edited = opened.document.clone();
-        edited.name = "Legacy recovered".into();
-        let saved = save_recovery_snapshot(
-            &sessions,
-            &recovery_dir,
-            Some(&opened.session_id),
-            None,
-            edited,
-        )
-        .unwrap()
-        .unwrap();
-        let restored = restore_recovery_snapshot(
-            &ProjectSessions::default(),
-            &recovery_dir,
-            &saved.recovery_id,
-        )
-        .unwrap();
-        assert_eq!(restored.document.name, "Legacy recovered");
-        assert!(restored.session_id.is_some());
-        assert_eq!(fs::read(&project_path).unwrap(), migrated_bytes);
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn unchanged_project_does_not_create_recovery_io() {
-        let dir = temp_dir();
-        let project_path = dir.join("unchanged.amvproj");
-        let recovery_dir = dir.join("recovery");
-        let sessions = ProjectSessions::default();
-        save_project_to_path(&sample(), &project_path, ProjectWriteMode::CreateNew).unwrap();
-        let opened = open_project_file(&sessions, &project_path).unwrap();
-        let result = save_recovery_snapshot(
-            &sessions,
-            &recovery_dir,
-            Some(&opened.session_id),
-            None,
-            opened.document,
-        )
-        .unwrap();
-        assert!(result.is_none());
-        assert!(!recovery_dir.exists());
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn recovery_of_externally_changed_original_is_detached_and_non_destructive() {
-        let dir = temp_dir();
-        let project_path = dir.join("external.amvproj");
-        let recovery_dir = dir.join("recovery");
-        let sessions = ProjectSessions::default();
-        let original = sample();
-        save_project_to_path(&original, &project_path, ProjectWriteMode::CreateNew).unwrap();
-        let opened = open_project_file(&sessions, &project_path).unwrap();
-        let mut recovered = opened.document.clone();
-        recovered.name = "Travail récupéré".into();
-        let written = save_recovery_snapshot(
-            &sessions,
-            &recovery_dir,
-            Some(&opened.session_id),
-            None,
-            recovered.clone(),
-        )
-        .unwrap()
-        .unwrap();
-        let mut external = original.clone();
-        external.name = "Modification externe".into();
-        save_project_to_path(&external, &project_path, ProjectWriteMode::Replace).unwrap();
-        let external_bytes = fs::read(&project_path).unwrap();
-
-        let restarted_sessions = ProjectSessions::default();
-        let listing = list_recovery_snapshots_in_dir(&recovery_dir);
-        assert_eq!(listing.snapshots[0].source_state, "changed");
-        let restored =
-            restore_recovery_snapshot(&restarted_sessions, &recovery_dir, &written.recovery_id)
-                .unwrap();
-        assert!(restored.source_changed);
-        assert!(restored.session_id.is_none());
-        assert_eq!(restored.document.name, "Travail récupéré");
-        assert_eq!(fs::read(&project_path).unwrap(), external_bytes);
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn recovery_keeps_same_named_projects_at_distinct_paths_separate() {
-        let dir = temp_dir();
-        let recovery_dir = dir.join("recovery");
-        let first_path = dir.join("one").join("same.amvproj");
-        let second_path = dir.join("two").join("same.amvproj");
-        fs::create_dir_all(first_path.parent().unwrap()).unwrap();
-        fs::create_dir_all(second_path.parent().unwrap()).unwrap();
-        let sessions = ProjectSessions::default();
-        let document = sample();
-        save_project_to_path(&document, &first_path, ProjectWriteMode::CreateNew).unwrap();
-        save_project_to_path(&document, &second_path, ProjectWriteMode::CreateNew).unwrap();
-        let first = open_project_file(&sessions, &first_path).unwrap();
-        let second = open_project_file(&sessions, &second_path).unwrap();
-        let mut first_edit = first.document.clone();
-        first_edit.name = "Edition 1".into();
-        let mut second_edit = second.document.clone();
-        second_edit.name = "Edition 2".into();
-        let first_saved = save_recovery_snapshot(
-            &sessions,
-            &recovery_dir,
-            Some(&first.session_id),
-            None,
-            first_edit,
-        )
-        .unwrap()
-        .unwrap();
-        let second_saved = save_recovery_snapshot(
-            &sessions,
-            &recovery_dir,
-            Some(&second.session_id),
-            None,
-            second_edit,
-        )
-        .unwrap()
-        .unwrap();
-        assert_ne!(first_saved.recovery_id, second_saved.recovery_id);
-        assert_eq!(
-            list_recovery_snapshots_in_dir(&recovery_dir)
-                .snapshots
-                .len(),
-            2
-        );
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn corrupt_recovery_is_reported_without_hiding_valid_snapshots() {
-        let dir = temp_dir();
-        let recovery_dir = dir.join("recovery");
-        let valid = recovery_fixture(sample(), None, None);
-        let written = write_recovery_snapshot_to_dir(&recovery_dir, valid).unwrap();
-        fs::write(recovery_dir.join("broken.amvrecovery"), b"not json").unwrap();
-        let listing = list_recovery_snapshots_in_dir(&recovery_dir);
-        assert_eq!(listing.snapshots.len(), 1);
-        assert_eq!(listing.snapshots[0].recovery_id, written.recovery_id);
-        assert_eq!(listing.warnings.len(), 1);
-        assert!(
-            restore_recovery_snapshot(&ProjectSessions::default(), &recovery_dir, "broken")
-                .is_err()
-        );
-        assert!(recovery_snapshot_file(&recovery_dir, "../broken").is_err());
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn completed_snapshot_left_by_process_interruption_is_recovered_atomically() {
-        let dir = temp_dir();
-        let recovery_dir = dir.join("recovery");
-        fs::create_dir_all(&recovery_dir).unwrap();
-        let mut project = sample();
-        project.name = "Interruption juste avant publication".into();
-        let mut snapshot = recovery_fixture(project, None, None);
-        snapshot.recovery_id = "recovery-crash-test".into();
-        let temp = recovery_dir.join(format!(".{}.{}.tmp", snapshot.recovery_id, Uuid::new_v4()));
-        let expected = snapshot.project.clone();
-        fs::write(&temp, serde_json::to_vec(&snapshot).unwrap()).unwrap();
-
-        let listing = list_recovery_snapshots_in_dir(&recovery_dir);
-        assert_eq!(listing.snapshots.len(), 1);
-        assert_eq!(listing.snapshots[0].project_name, expected.name);
-        assert!(!temp.exists());
-        let final_path = recovery_snapshot_file(&recovery_dir, "recovery-crash-test").unwrap();
-        assert_eq!(
-            read_recovery_snapshot(&final_path).unwrap().project.id,
-            expected.id
-        );
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn valid_replace_backup_is_restored_if_interruption_left_no_published_snapshot() {
-        let dir = temp_dir();
-        let recovery_dir = dir.join("recovery");
-        fs::create_dir_all(&recovery_dir).unwrap();
-        let mut project = sample();
-        project.name = "Dernière copie encore valide".into();
-        let mut snapshot = recovery_fixture(project, None, None);
-        snapshot.recovery_id = "recovery-replace-test".into();
-        let backup = recovery_dir.join(format!(
-            ".{}.amvrecovery.{}.bak",
-            snapshot.recovery_id,
-            Uuid::new_v4()
-        ));
-        fs::write(&backup, serde_json::to_vec(&snapshot).unwrap()).unwrap();
-
-        let listing = list_recovery_snapshots_in_dir(&recovery_dir);
-        assert_eq!(listing.snapshots.len(), 1);
-        assert_eq!(
-            listing.snapshots[0].project_name,
-            "Dernière copie encore valide"
-        );
-        assert!(!backup.exists());
-        assert!(
-            recovery_snapshot_file(&recovery_dir, "recovery-replace-test")
-                .unwrap()
-                .is_file()
-        );
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn failed_recovery_write_preserves_the_project_and_other_recoveries() {
-        let dir = temp_dir();
-        let project_path = dir.join("safe.amvproj");
-        let recovery_dir_as_file = dir.join("not-a-directory");
-        let sessions = ProjectSessions::default();
-        let original_doc = sample();
-        save_project_to_path(&original_doc, &project_path, ProjectWriteMode::CreateNew).unwrap();
-        let original = fs::read(&project_path).unwrap();
-        let opened = open_project_file(&sessions, &project_path).unwrap();
-        fs::write(&recovery_dir_as_file, b"keep").unwrap();
-        let mut edited = opened.document.clone();
-        edited.name = "Recovered".into();
-        assert!(
-            save_recovery_snapshot(
-                &sessions,
-                &recovery_dir_as_file,
-                Some(&opened.session_id),
-                None,
-                edited
-            )
-            .is_err()
-        );
-        assert_eq!(fs::read(&project_path).unwrap(), original);
-        assert_eq!(fs::read(&recovery_dir_as_file).unwrap(), b"keep");
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn normal_save_removes_only_the_matching_recovery_snapshot() {
-        let dir = temp_dir();
-        let project_path = dir.join("saved.amvproj");
-        let recovery_dir = dir.join("recovery");
-        let sessions = ProjectSessions::default();
-        let initial = sample();
-        save_project_to_path(&initial, &project_path, ProjectWriteMode::CreateNew).unwrap();
-        let opened = open_project_file(&sessions, &project_path).unwrap();
-        let mut edited = opened.document.clone();
-        edited.name = "Saved changes".into();
-        let _ = save_recovery_snapshot(
-            &sessions,
-            &recovery_dir,
-            Some(&opened.session_id),
-            None,
-            edited.clone(),
-        )
-        .unwrap();
-        let saved = save_project_in_session(&sessions, &opened.session_id, edited).unwrap();
-        clear_matching_recovery_after_save(
-            &recovery_dir,
-            &saved.document,
-            Some(Path::new(&saved.path)),
-        );
-        assert!(
-            list_recovery_snapshots_in_dir(&recovery_dir)
-                .snapshots
-                .is_empty()
-        );
-        assert_eq!(
-            load_project_from_path(&project_path).unwrap().name,
-            "Saved changes"
-        );
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn free_project_recovery_restores_without_creating_a_project_file() {
-        let dir = temp_dir();
-        let recovery_dir = dir.join("recovery");
-        let document = sample();
-        let mut edited = document.clone();
-        edited.name = "Travail libre".into();
-        let saved = save_recovery_snapshot(
-            &ProjectSessions::default(),
-            &recovery_dir,
-            None,
-            None,
-            edited.clone(),
-        )
-        .unwrap()
-        .unwrap();
-        let restored = restore_recovery_snapshot(
-            &ProjectSessions::default(),
-            &recovery_dir,
-            &saved.recovery_id,
-        )
-        .unwrap();
-        assert_eq!(restored.document.name, "Travail libre");
-        assert!(restored.session_id.is_none());
-        assert!(restored.path.is_none());
-        assert!(
-            fs::read_dir(&dir)
-                .unwrap()
-                .all(|entry| entry.unwrap().file_name() != "free.amvproj")
-        );
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn deleted_original_restores_as_a_detached_project_and_keeps_media_references() {
-        let dir = temp_dir();
-        let project_path = dir.join("missing.amvproj");
-        let recovery_dir = dir.join("recovery");
-        let sessions = ProjectSessions::default();
-        let mut original = sample();
-        original.media.push(MediaReference {
-            id: Uuid::new_v4().to_string(),
-            path: "assets/clip.mp4".into(),
-            name: "clip.mp4".into(),
-            media_type: MediaType::Video,
-            metadata: None,
-            missing: false,
-        });
-        save_project_to_path(&original, &project_path, ProjectWriteMode::CreateNew).unwrap();
-        let opened = open_project_file(&sessions, &project_path).unwrap();
-        let mut edited = opened.document.clone();
-        edited.name = "Still recoverable".into();
-        let saved = save_recovery_snapshot(
-            &sessions,
-            &recovery_dir,
-            Some(&opened.session_id),
-            None,
-            edited,
-        )
-        .unwrap()
-        .unwrap();
-        fs::remove_file(&project_path).unwrap();
-        let restored = restore_recovery_snapshot(
-            &ProjectSessions::default(),
-            &recovery_dir,
-            &saved.recovery_id,
-        )
-        .unwrap();
-        assert!(restored.source_changed);
-        assert!(restored.session_id.is_none());
-        assert_eq!(restored.document.media.len(), 1);
-        assert!(restored.document.media[0].missing);
-        assert_eq!(
-            Path::new(&restored.document.media[0].path),
-            dir.canonicalize().unwrap().join("assets/clip.mp4"),
-        );
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn nearby_recovery_requests_are_serialized_and_keep_one_latest_snapshot() {
-        let dir = temp_dir();
-        let project_path = dir.join("parallel.amvproj");
-        let recovery_dir = dir.join("recovery");
-        let sessions = std::sync::Arc::new(ProjectSessions::default());
-        save_project_to_path(&sample(), &project_path, ProjectWriteMode::CreateNew).unwrap();
-        let opened = open_project_file(&sessions, &project_path).unwrap();
-        let mut first = opened.document.clone();
-        first.name = "Recovery A".into();
-        let mut second = opened.document.clone();
-        second.name = "Recovery B".into();
-        let first_sessions = sessions.clone();
-        let first_dir = recovery_dir.clone();
-        let first_session_id = opened.session_id.clone();
-        let a = std::thread::spawn(move || {
-            save_recovery_snapshot(
-                &first_sessions,
-                &first_dir,
-                Some(&first_session_id),
-                None,
-                first,
-            )
-        });
-        let second_sessions = sessions.clone();
-        let second_session_id = opened.session_id.clone();
-        let b = std::thread::spawn(move || {
-            save_recovery_snapshot(
-                &second_sessions,
-                &recovery_dir,
-                Some(&second_session_id),
-                None,
-                second,
-            )
-        });
-        a.join().unwrap().unwrap();
-        b.join().unwrap().unwrap();
-        let listing = list_recovery_snapshots_in_dir(&dir.join("recovery"));
-        assert_eq!(listing.snapshots.len(), 1);
-        let snapshot_path =
-            recovery_snapshot_file(&dir.join("recovery"), &listing.snapshots[0].recovery_id)
-                .unwrap();
-        let final_snapshot = read_recovery_snapshot(&snapshot_path).unwrap();
-        assert!(matches!(
-            final_snapshot.project.name.as_str(),
-            "Recovery A" | "Recovery B"
-        ));
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn recovery_storage_limit_refuses_new_snapshots_without_pruning_old_ones() {
-        let dir = temp_dir();
-        let recovery_dir = dir.join("recovery");
-        let sessions = ProjectSessions::default();
-        for index in 0..MAX_RECOVERY_SNAPSHOTS {
-            let mut document = sample();
-            document.name = format!("Project {index}");
-            save_recovery_snapshot(&sessions, &recovery_dir, None, None, document).unwrap();
-        }
-        let before = list_recovery_snapshots_in_dir(&recovery_dir)
-            .snapshots
-            .len();
-        let result = save_recovery_snapshot(&sessions, &recovery_dir, None, None, sample());
-        assert!(result.is_err());
-        assert_eq!(
-            list_recovery_snapshots_in_dir(&recovery_dir)
-                .snapshots
-                .len(),
-            before
-        );
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn invalid_recovery_update_does_not_replace_the_last_valid_snapshot() {
-        let dir = temp_dir();
-        let recovery_dir = dir.join("recovery");
-        let mut project = sample();
-        project.name = "Valid recovery".into();
-        let saved =
-            write_recovery_snapshot_to_dir(&recovery_dir, recovery_fixture(project, None, None))
-                .unwrap();
-        let path = recovery_snapshot_file(&recovery_dir, &saved.recovery_id).unwrap();
-        let old_bytes = fs::read(&path).unwrap();
-        let mut invalid = sample();
-        invalid.name = "".into();
-        assert!(
-            save_recovery_snapshot(
-                &ProjectSessions::default(),
-                &recovery_dir,
-                None,
-                Some(&saved.recovery_id),
-                invalid
-            )
-            .is_err()
-        );
-        assert_eq!(fs::read(&path).unwrap(), old_bytes);
-        assert_eq!(
-            read_recovery_snapshot(&path).unwrap().project.name,
-            "Valid recovery"
-        );
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn project_trash_plan_excludes_recovery_of_a_copy_with_the_same_id() {
-        let dir = temp_dir();
-        let sessions = ProjectSessions::default();
-        let document = sample();
-        let recoveries = dir.join("recoveries");
-        let approval = dir.join("approval");
-        fs::write(&approval, b"owned approval").unwrap();
-        let mut fixtures = Vec::new();
-        for name in ["original.amvproj", "copy.amvproj"] {
-            let path = dir.join(name);
-            save_project_to_path(&document, &path, ProjectWriteMode::CreateNew).unwrap();
-            let opened = open_project_file(&sessions, &path).unwrap();
-            let mut unsaved = opened.document.clone();
-            unsaved.name = "Unsaved name".into();
-            let recovery = save_recovery_snapshot(
-                &sessions,
-                &recoveries,
-                Some(&opened.session_id),
-                None,
-                unsaved,
-            )
-            .unwrap()
-            .unwrap();
-            fixtures.push((
-                canonical_existing_project_path(&path).unwrap(),
-                recovery_snapshot_file(&recoveries, &recovery.recovery_id).unwrap(),
-            ));
-        }
-        let plan = exclusive_project_files(&fixtures[0].0, &recoveries, &approval, &document.id);
-        assert_eq!(plan.len(), 2);
-        assert!(plan.contains(&approval) && plan.contains(&fixtures[0].1));
-        assert!(!plan.contains(&fixtures[1].1));
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn confirmed_recovery_discard_removes_only_the_selected_snapshot() {
-        let dir = temp_dir();
-        let recovery_dir = dir.join("recovery");
-        let first =
-            write_recovery_snapshot_to_dir(&recovery_dir, recovery_fixture(sample(), None, None))
-                .unwrap();
-        let second =
-            write_recovery_snapshot_to_dir(&recovery_dir, recovery_fixture(sample(), None, None))
-                .unwrap();
-        assert_ne!(first.recovery_id, second.recovery_id);
-        remove_recovery_snapshot_file(&recovery_dir, &first.recovery_id).unwrap();
-        let listing = list_recovery_snapshots_in_dir(&recovery_dir);
-        assert_eq!(listing.snapshots.len(), 1);
-        assert_eq!(listing.snapshots[0].recovery_id, second.recovery_id);
-        cleanup(&dir);
-    }
-
-    fn document_with_media_path(path: &str) -> ProjectDocument {
-        let mut document = sample();
-        document.media.push(MediaReference {
-            id: Uuid::new_v4().to_string(),
-            path: path.into(),
-            name: "clip.mp4".into(),
-            media_type: MediaType::Video,
-            metadata: None,
-            missing: false,
-        });
-        document
-    }
-
-    fn load_media_missing(project_path: &Path, media_path: &str) -> bool {
-        let content = serde_json::to_vec(&document_with_media_path(media_path)).unwrap();
-        load_project_from_content(&content, project_path)
-            .unwrap()
-            .media[0]
-            .missing
-    }
-
-    #[test]
-    fn project_media_approval_tracks_references_and_skips_unapproved_media() {
-        let dir = temp_dir();
-        let project_path = dir.join("project.amvproj");
-        fs::write(dir.join("clip.mp4"), b"fixture").unwrap();
-        let mut document = document_with_media_path("clip.mp4");
-        let original = media_approval_fingerprint(&document, &project_path).unwrap();
-        document.name.push_str(" renamed");
-        assert_eq!(
-            media_approval_fingerprint(&document, &project_path).unwrap(),
-            original
-        );
-        refresh_approved_media(&mut document, &project_path, &HashSet::new());
-        assert!(document.media[0].missing);
-        let approved = project_media_paths(&document, &project_path);
-        refresh_approved_media(&mut document, &project_path, &approved);
-        assert!(!document.media[0].missing);
-        document.studio_sources = Some(vec!["other.mp4".into()]);
-        assert_ne!(
-            media_approval_fingerprint(&document, &project_path).unwrap(),
-            original
-        );
-        document.studio_sources = None;
-        document.media[0].path = "replacement.mp4".into();
-        assert_ne!(
-            media_approval_fingerprint(&document, &project_path).unwrap(),
-            original
-        );
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn project_media_approval_cannot_be_granted_by_project_json() {
-        let dir = temp_dir();
-        let project_path = dir.join("project.amvproj");
-        fs::write(dir.join("clip.mp4"), b"fixture").unwrap();
-        let mut document = serde_json::to_value(document_with_media_path("clip.mp4")).unwrap();
-        document["media_approved"] = serde_json::json!(true);
-        document["media_paths"] = serde_json::json!(["clip.mp4"]);
-        document["media_authorizations"] = serde_json::json!({"approved": true});
-        let sessions = ProjectSessions::default();
-        let opened = register_project_session(
-            &sessions,
-            project_path,
-            serde_json::to_vec(&document).unwrap(),
-        )
-        .unwrap();
-        assert!(opened.document.media[0].missing);
-        assert!(
-            sessions.sessions.lock().unwrap()[&opened.session_id]
-                .media_paths
-                .is_empty()
-        );
-        cleanup(&dir);
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn project_media_rejects_non_local_windows_namespaces_before_drive_lookup() {
-        for path in [
-            r"\\media.invalid\library\clip.mp4",
-            r"\\?\UNC\media.invalid\library\clip.mp4",
-            "//media.invalid/library/clip.mp4",
-            r"\\.\C:\clip.mp4",
-            r"C:clip.mp4",
-        ] {
-            assert_eq!(windows_media_drive(&mut Path::new(path).components()), None);
-        }
-        for path in [
-            r"C:\media\clip.mp4",
-            r"\\?\C:\media\clip.mp4",
-            "C:/media/clip.mp4",
-        ] {
-            assert_eq!(
-                windows_media_drive(&mut Path::new(path).components()),
-                Some(b'C')
-            );
-        }
-    }
-
-    #[test]
-    fn project_media_local_link_resolves_to_its_target_for_preview() {
-        let dir = temp_dir();
-        let project_path = dir.join("project.amvproj");
-        let originals = dir.join("originals");
-        let video = originals.join("clip.mp4");
-        let link = dir.join("linked");
-        fs::create_dir(&originals).unwrap();
-        fs::write(&project_path, b"project fixture").unwrap();
-        fs::write(&video, b"video fixture").unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink("originals", &link).unwrap();
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-
-            // Directory junctions exercise reparse-point resolution without symlink privileges.
-            let result = Command::new("cmd.exe")
-                .args(["/D", "/C"])
-                .raw_arg(r#"mklink /J "%AMV_TEST_MEDIA_LINK%" "%AMV_TEST_MEDIA_TARGET%""#)
-                .env("AMV_TEST_MEDIA_LINK", &link)
-                .env("AMV_TEST_MEDIA_TARGET", &originals)
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success(),
-                "{}",
-                String::from_utf8_lossy(&result.stderr)
-            );
-        }
-
-        assert!(!load_media_missing(&project_path, "linked/clip.mp4"));
-        let target = fs::canonicalize(video).unwrap();
-        let preview = resolve_media_preview(
-            MediaType::Video,
-            "linked/clip.mp4",
-            project_path.to_str(),
-            |allowed| {
-                assert_eq!(allowed, target);
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert_eq!(Path::new(&preview), target);
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn absolute_media_paths_are_checked_as_written() {
-        let dir = temp_dir();
-        let project_path = dir.join("project.amvproj");
-        let existing_media = dir.join("existing.mp4");
-        fs::write(&existing_media, b"media").unwrap();
-
-        assert!(!load_media_missing(
-            &project_path,
-            existing_media.to_str().unwrap()
-        ));
-        assert!(load_media_missing(
-            &project_path,
-            dir.join("missing.mp4").to_str().unwrap()
-        ));
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn image_thumbnail_sources_validate_formats_and_project_relative_paths() {
-        let dir = temp_dir();
-        let project_path = dir.join("project.amvproj");
-        fs::write(&project_path, b"project").unwrap();
-        let nested_images = dir.join("images");
-        fs::create_dir(&nested_images).unwrap();
-        let image_path = nested_images.join("cover.PNG");
-        fs::write(&image_path, b"test fixture").unwrap();
-
-        assert!(is_supported_image_path(&image_path));
-        assert!(is_supported_image_path(Path::new("image.JpEg")));
-        assert!(!is_supported_image_path(Path::new("image.svg")));
-        assert_eq!(
-            canonical_image_thumbnail_source(Path::new("images/cover.PNG"), Some(&project_path))
-                .unwrap(),
-            fs::canonicalize(image_path).unwrap()
-        );
-        assert!(
-            canonical_image_thumbnail_source(Path::new("missing.png"), Some(&project_path))
-                .is_err()
-        );
-        assert!(canonical_image_thumbnail_source(Path::new("relative.png"), None).is_err());
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn image_thumbnail_cache_key_tracks_source_path_size_and_modification_time() {
-        let path = Path::new("C:\\media\\cover.png");
-        let original = image_thumbnail_cache_key(path, 100, 1_000);
-        assert_eq!(original, image_thumbnail_cache_key(path, 100, 1_000));
-        assert_ne!(original, image_thumbnail_cache_key(path, 101, 1_000));
-        assert_ne!(original, image_thumbnail_cache_key(path, 100, 1_001));
-        assert_ne!(
-            original,
-            image_thumbnail_cache_key(Path::new("C:\\media\\other.png"), 100, 1_000)
-        );
-    }
-
-    #[test]
-    fn video_thumbnail_sources_validate_formats_and_project_relative_paths() {
-        let dir = temp_dir();
-        let project_path = dir.join("session.amvproj");
-        fs::write(&project_path, b"project").unwrap();
-        let video_dir = dir.join("media");
-        fs::create_dir(&video_dir).unwrap();
-        let video_path = video_dir.join("clip.MP4");
-        fs::write(&video_path, b"video").unwrap();
-
-        let resolved =
-            canonical_video_thumbnail_source(Path::new("media/clip.MP4"), Some(&project_path))
-                .unwrap();
-        assert_eq!(resolved, fs::canonicalize(video_path).unwrap());
-        assert!(
-            canonical_video_thumbnail_source(Path::new("missing.mp4"), Some(&project_path))
-                .is_err()
-        );
-        assert!(
-            canonical_video_thumbnail_source(Path::new("image.png"), Some(&project_path)).is_err()
-        );
-        assert!(canonical_video_thumbnail_source(Path::new("clip.mp4"), None).is_err());
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn video_thumbnail_cache_key_tracks_source_version_and_separates_image_cache() {
-        let path = Path::new("C:\\media\\clip.mp4");
-        let original = video_thumbnail_cache_key_at(path, 100, 1_000, 0.0);
-        assert_eq!(
-            original,
-            video_thumbnail_cache_key_at(path, 100, 1_000, 0.0)
-        );
-        assert_eq!(
-            video_thumbnail_cache_key_at(path, 100, 1_000, 0.5001),
-            video_thumbnail_cache_key_at(path, 100, 1_000, 0.5004),
-            "near-identical requests share the millisecond cache bucket"
-        );
-        assert_ne!(
-            video_thumbnail_cache_key_at(path, 100, 1_000, 0.5),
-            video_thumbnail_cache_key_at(path, 100, 1_000, 1.5),
-            "source times must not share the same thumbnail"
-        );
-        assert_ne!(
-            original,
-            video_thumbnail_cache_key_at(path, 101, 1_000, 0.0)
-        );
-        assert_ne!(
-            original,
-            video_thumbnail_cache_key_at(path, 100, 1_001, 0.0)
-        );
-        assert!(original.starts_with(VIDEO_THUMBNAIL_CACHE_VERSION));
-        assert_ne!(
-            original,
-            image_thumbnail_cache_key(path, 100, 1_000),
-            "video thumbnails share the cache directory but have distinct cache keys"
-        );
-    }
-
-    #[test]
-    #[ignore = "benchmark with explicit local video sources and a disposable cache"]
-    fn benchmark_video_thumbnails() {
-        use std::{sync::mpsc, time::Instant};
-
-        let sources =
-            std::env::split_paths(&std::env::var_os("AMV_THUMBNAIL_TEST_VIDEOS").unwrap())
-                .map(|path| canonical_video_thumbnail_source(&path, None).unwrap())
-                .collect::<Vec<_>>();
-        assert!(!sources.is_empty());
-        let scratch = crate::semantic_model::Scratch::new(&std::env::temp_dir()).unwrap();
-        let durations = sources
-            .iter()
-            .map(|source| {
-                probe_av_media(source).unwrap().1.unwrap()["duration_seconds"]
-                    .as_f64()
-                    .unwrap()
-            })
-            .collect::<Vec<_>>();
-        let counts = std::env::var("AMV_THUMBNAIL_TEST_COUNTS")
-            .unwrap_or_else(|_| "160,500,1000,3000".into());
-        let repetitions = std::env::var("AMV_THUMBNAIL_TEST_REPETITIONS")
-            .map_or(2, |value| value.parse::<usize>().unwrap());
-        for count in counts
-            .split(',')
-            .map(|value| value.parse::<usize>().unwrap())
-        {
-            for repetition in 1..=repetitions {
-                let cache = scratch.0.join(format!("{count}-{repetition}"));
-                let jobs = sources
-                    .iter()
-                    .zip(&durations)
-                    .enumerate()
-                    .flat_map(|(source_index, (source, duration))| {
-                        let samples = (source_index..count)
-                            .step_by(sources.len())
-                            .map(|index| 0.1 + (*duration - 0.2) * index as f64 / count as f64)
-                            .collect::<Vec<_>>();
-                        samples
-                            .chunks(4)
-                            .map(|times| (source.clone(), times.to_vec()))
-                            .collect::<Vec<_>>()
-                    })
-                    .collect::<Vec<_>>();
-                for pass in ["empty", "warm"] {
-                    let start = Instant::now();
-                    let (send, receive) = mpsc::channel();
-                    std::thread::scope(|scope| {
-                        for worker in 0..2 {
-                            let send = send.clone();
-                            let cache = &cache;
-                            let jobs = &jobs;
-                            scope.spawn(move || {
-                                for (source, times) in jobs.iter().skip(worker).step_by(2) {
-                                    read_video_thumbnail_batch(
-                                        source,
-                                        cache,
-                                        times.clone(),
-                                        false,
-                                        &|| Ok(()),
-                                        |_, path| {
-                                            assert!(path.is_some());
-                                            send.send(1).unwrap();
-                                            Ok(())
-                                        },
-                                    )
-                                    .unwrap();
-                                }
-                            });
-                        }
-                        drop(send);
-                        let mut completed = 0;
-                        let mut first = None;
-                        for images in receive {
-                            first.get_or_insert_with(|| start.elapsed().as_secs_f64());
-                            completed += images;
-                        }
-                        assert_eq!(completed, count);
-                        println!(
-                            "{count} repetition={repetition} {pass} first={:.3}s total={:.3}s",
-                            first.unwrap(),
-                            start.elapsed().as_secs_f64()
-                        );
-                    });
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn grouped_thumbnail_decodes_match_separate_precise_seeks() {
-        if !ffmpeg_available() {
-            return;
-        }
-        let dir = temp_dir();
-        let source = dir.join("video.mp4");
-        let output = media_command("ffmpeg")
-            .unwrap()
-            .args([
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc2=s=320x180:d=2",
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
-            ])
-            .arg(&source)
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        let group = [
-            (0.131, dir.join("group0.bmp")),
-            (1.123, dir.join("group1.bmp")),
-        ];
-        extract_video_frames_to_bmp(&source, &group, &|| Ok(())).unwrap();
-        assert_ne!(
-            fs::read(&group[0].1).unwrap(),
-            fs::read(&group[1].1).unwrap()
-        );
-        for (index, (time, path)) in group.iter().enumerate() {
-            let single = dir.join(format!("single{index}.bmp"));
-            extract_video_frames_to_bmp(&source, &[(*time, single.clone())], &|| Ok(())).unwrap();
-            assert!(is_valid_cached_thumbnail(path));
-            assert_eq!(fs::read(path).unwrap(), fs::read(single).unwrap());
-        }
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn video_thumbnail_cache_generates_bounded_frames_and_reuses_them() {
-        let dir = temp_dir();
-        let cache_dir = dir.join("media-thumbnails");
-        let landscape_path = dir.join("landscape.mp4");
-        let portrait_path = dir.join("portrait.mp4");
-        if !create_test_video(&landscape_path, 320, 180)
-            || !create_test_video(&portrait_path, 96, 192)
-        {
-            cleanup(&dir);
-            return;
-        }
-
-        let landscape = canonical_video_thumbnail_source(&landscape_path, None).unwrap();
-        let portrait = canonical_video_thumbnail_source(&portrait_path, None).unwrap();
-        let landscape_cache = create_video_thumbnail_cache(&landscape, &cache_dir).unwrap();
-        let portrait_cache = create_video_thumbnail_cache(&portrait, &cache_dir).unwrap();
-        let early_frame = create_video_thumbnail_cache_at(&landscape, &cache_dir, 0.25).unwrap();
-        let late_frame = create_video_thumbnail_cache_at(&landscape, &cache_dir, 1.25).unwrap();
-        assert_ne!(
-            early_frame, late_frame,
-            "different source instants need distinct cache entries"
-        );
-        assert!(is_valid_cached_thumbnail(&early_frame));
-        assert!(is_valid_cached_thumbnail(&late_frame));
-        assert_eq!(
-            create_video_thumbnail_cache_at(&landscape, &cache_dir, 0.25).unwrap(),
-            early_frame,
-            "repeated source-time requests reuse the on-disk frame"
-        );
-        let (landscape_width, landscape_height) = cached_bmp_dimensions(&landscape_cache);
-        let (portrait_width, portrait_height) = cached_bmp_dimensions(&portrait_cache);
-
-        assert!(landscape_width <= IMAGE_THUMBNAIL_MAX_SIZE as u32);
-        assert!(landscape_height <= IMAGE_THUMBNAIL_MAX_SIZE as u32);
-        assert!(landscape_width > landscape_height);
-        assert!(portrait_height > portrait_width);
-        assert!((landscape_width as f64 / landscape_height as f64 - 16.0 / 9.0).abs() < 0.1);
-        assert!((portrait_width as f64 / portrait_height as f64 - 0.5).abs() < 0.1);
-        assert_eq!(
-            create_video_thumbnail_cache(&landscape, &cache_dir).unwrap(),
-            landscape_cache,
-            "reopening should reuse the persistent video thumbnail cache"
-        );
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn partial_thumbnail_batch_keeps_positions_when_one_seek_cannot_decode() {
-        let dir = temp_dir();
-        let cache = dir.join("media-thumbnails");
-        let source = dir.join("clip.mp4");
-        assert!(create_test_video(&source, 160, 90));
-        let samples = vec![0.25, 60.0, 1.25];
-        let thumbnails =
-            create_video_thumbnail_batch(&source, &cache, samples.clone(), true).unwrap();
-        assert_eq!(thumbnails.len(), 3);
-        assert!(is_valid_cached_thumbnail(thumbnails[0].as_ref().unwrap()));
-        assert!(thumbnails[1].is_none());
-        assert!(is_valid_cached_thumbnail(thumbnails[2].as_ref().unwrap()));
-        assert!(create_video_thumbnail_batch(&source, &cache, samples, false).is_err());
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn audio_waveform_cache_generates_a_real_waveform_and_reuses_it() {
-        let dir = temp_dir();
-        let audio_path = dir.join("variable-level.wav");
-        let cache_dir = dir.join("audio-waveforms");
-        if !create_test_audio(&audio_path, 8) {
-            cleanup(&dir);
-            return;
-        }
-
-        let audio = canonical_audio_preview_path(&audio_path, None).unwrap();
-        let waveform = create_audio_waveform_cache(&audio, &cache_dir).unwrap();
-        let mut header = [0_u8; 24];
-        fs::File::open(&waveform)
-            .unwrap()
-            .read_exact(&mut header)
-            .unwrap();
-        let width = u32::from_be_bytes(header[16..20].try_into().unwrap());
-        let height = u32::from_be_bytes(header[20..24].try_into().unwrap());
-        assert_eq!(
-            (width, height),
-            (
-                8 * AUDIO_WAVEFORM_PIXELS_PER_SECOND as u32,
-                AUDIO_WAVEFORM_HEIGHT
-            )
-        );
-        assert!(is_valid_cached_waveform(&waveform));
-        assert_eq!(
-            create_audio_waveform_cache(&audio, &cache_dir).unwrap(),
-            waveform,
-            "reopening the clip should reuse the cached waveform"
-        );
-        cleanup(&dir);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_image_thumbnail_cache_handles_png_jpeg_large_and_multiple_images() {
-        let dir = temp_dir();
-        let cache_dir = dir.join("cache");
-        let project_path = dir.join("session.amvproj");
-        let landscape_path = dir.join("landscape.png");
-        let portrait_path = dir.join("portrait.jpeg");
-        fs::write(&project_path, b"project").unwrap();
-        if !create_test_image(&landscape_path, 4000, 2000, "png")
-            || !create_test_image(&portrait_path, 600, 1200, "jpeg")
-        {
-            cleanup(&dir);
-            return;
-        }
-
-        let landscape = canonical_image_thumbnail_source(&landscape_path, None).unwrap();
-        let portrait = canonical_image_thumbnail_source(&portrait_path, None).unwrap();
-        let relative_image_dir = dir.join("assets");
-        fs::create_dir(&relative_image_dir).unwrap();
-        let relative_image_path = relative_image_dir.join("portrait.jpeg");
-        fs::copy(&portrait, &relative_image_path).unwrap();
-        let landscape_cache = create_image_thumbnail_cache(&landscape, &cache_dir).unwrap();
-        let portrait_cache = create_image_thumbnail_cache(&portrait, &cache_dir).unwrap();
-        let (landscape_width, landscape_height) = cached_bmp_dimensions(&landscape_cache);
-        let (portrait_width, portrait_height) = cached_bmp_dimensions(&portrait_cache);
-
-        assert!(landscape_width <= IMAGE_THUMBNAIL_MAX_SIZE as u32);
-        assert!(landscape_height <= IMAGE_THUMBNAIL_MAX_SIZE as u32);
-        assert!(landscape_width > landscape_height);
-        assert!(portrait_height > portrait_width);
-        assert!((landscape_width as f64 / landscape_height as f64 - 2.0).abs() < 0.1);
-        assert!((portrait_width as f64 / portrait_height as f64 - 0.5).abs() < 0.1);
-        assert_eq!(
-            create_image_thumbnail_cache(&landscape, &cache_dir).unwrap(),
-            landscape_cache,
-            "reopening should reuse the persistent thumbnail cache"
-        );
-
-        let relative = canonical_image_thumbnail_source(
-            Path::new("assets/portrait.jpeg"),
-            Some(&project_path),
-        )
-        .unwrap();
-        assert_eq!(relative, fs::canonicalize(relative_image_path).unwrap());
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn relative_media_paths_resolve_from_the_project_directory() {
-        let dir = temp_dir();
-        let project_path = dir.join("project.amvproj");
-        fs::create_dir(dir.join("media")).unwrap();
-        fs::write(dir.join("media/clip.mp4"), b"media").unwrap();
-
-        assert!(!load_media_missing(&project_path, "media/clip.mp4"));
-        assert!(load_media_missing(&project_path, "media/missing.mp4"));
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn relative_media_resolution_is_independent_of_process_current_directory() {
-        static CURRENT_DIR_TEST_LOCK: Mutex<()> = Mutex::new(());
-        let _guard = CURRENT_DIR_TEST_LOCK.lock().unwrap();
-        let dir = temp_dir();
-        let project_dir = dir.join("project-folder");
-        let cwd_with_matching_path = dir.join("cwd-a");
-        let other_cwd = dir.join("cwd-b");
-        fs::create_dir_all(project_dir.join("media")).unwrap();
-        fs::create_dir_all(cwd_with_matching_path.join("media")).unwrap();
-        fs::create_dir_all(&other_cwd).unwrap();
-        fs::write(cwd_with_matching_path.join("media/clip.mp4"), b"unrelated").unwrap();
-
-        let project_path = project_dir.join("project.amvproj");
-        let content = serde_json::to_vec(&document_with_media_path("media/clip.mp4")).unwrap();
-        let original_cwd = env::current_dir().unwrap();
-        let first_result = (|| {
-            env::set_current_dir(&cwd_with_matching_path).unwrap();
-            let first = load_project_from_content(&content, &project_path)
-                .unwrap()
-                .media[0]
-                .missing;
-            env::set_current_dir(&other_cwd).unwrap();
-            let second = load_project_from_content(&content, &project_path)
-                .unwrap()
-                .media[0]
-                .missing;
-            Ok::<_, String>((first, second))
-        })();
-        env::set_current_dir(original_cwd).unwrap();
-        let (first, second) = first_result.unwrap();
-
-        assert!(first);
-        assert_eq!(first, second);
-        cleanup(&dir);
-    }
-
-    fn sample_with_clip() -> ProjectDocument {
-        let mut document = sample();
-        let media_id = Uuid::new_v4().to_string();
-        document.media.push(MediaReference {
-            id: media_id.clone(),
-            path: "C:\\media\\clip.mp4".into(),
-            name: "clip.mp4".into(),
-            media_type: MediaType::Video,
-            metadata: None,
-            missing: false,
-        });
-        document.timeline.tracks.push(TimelineTrack {
-            id: Uuid::new_v4().to_string(),
-            name: "Video 1".into(),
-            kind: MediaType::Video,
-            audio: None,
-            clips: vec![TimelineClip {
-                playback_rate: None,
-                locked_for_agent: None,
-                id: Uuid::new_v4().to_string(),
-                media_id,
-                start: FrameTime {
-                    value: 0,
-                    timebase_num: 1,
-                    timebase_den: 30,
-                },
-                source_in: FrameTime {
-                    value: 0,
-                    timebase_num: 1,
-                    timebase_den: 30,
-                },
-                duration: FrameTime {
-                    value: 120,
-                    timebase_num: 1,
-                    timebase_den: 30,
-                },
-                audio: None,
-            }],
-        });
-        document
-    }
-    fn cleanup(path: &Path) {
-        let _ = fs::remove_dir_all(path);
-    }
-
-    fn create_request(name: &str) -> CreateRequest {
-        CreateRequest {
-            name: name.into(),
-            resolution: "1080p".into(),
-            fps: 30.0,
-        }
-    }
-
-    #[test]
-    fn creates_project_at_custom_location_and_returns_canonical_session() {
-        let dir = temp_dir();
-        let path = dir.join("custom-name.amvproj");
-        let sessions = ProjectSessions::default();
-
-        let created = create_project_file(&sessions, &path, create_request("Custom")).unwrap();
-
-        assert!(path.is_file());
-        assert_eq!(
-            created.path,
-            fs::canonicalize(&path).unwrap().to_string_lossy()
-        );
-        assert_eq!(load_project_from_path(&path).unwrap().name, "Custom");
-        assert_eq!(sessions.sessions.lock().unwrap().len(), 1);
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn create_from_free_document_preserves_supported_work_and_uses_destination_name() {
-        let dir = temp_dir();
-        let path = dir.join("Saved AMV.amvproj");
-        let sessions = ProjectSessions::default();
-        let mut document = sample();
-        document.name = "Session libre".into();
-        document.media.push(MediaReference {
-            id: Uuid::new_v4().to_string(),
-            path: dir.join("source.mp4").to_string_lossy().into_owned(),
-            name: "source.mp4".into(),
-            media_type: MediaType::Video,
-            metadata: None,
-            missing: false,
-        });
-
-        let draft = register_draft_session(&sessions, document.clone()).unwrap();
-        assert!(draft.path.is_empty());
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
-        assert_eq!(
-            save_project_in_session(&sessions, &draft.session_id, document.clone()).unwrap_err(),
-            "saveProjectFirst"
-        );
-        let created =
-            create_project_from_document_file(&sessions, &path, document.clone(), None).unwrap();
-        assert_eq!(created.document.name, "Saved AMV");
-        assert_eq!(created.document.id, document.id);
-        assert_eq!(created.document.media.len(), 1);
-        assert_eq!(
-            created.path,
-            fs::canonicalize(&path).unwrap().to_string_lossy()
-        );
-        assert!(fs::read_to_string(path).unwrap().contains("source.mp4"));
-        remove_project_session(&sessions, &draft.session_id).unwrap();
-        remove_project_session(&sessions, &created.session_id).unwrap();
-        let reopened = open_project_file(&sessions, Path::new(&created.path)).unwrap();
-        assert_eq!(reopened.document.id, document.id);
-        assert_eq!(reopened.document.media.len(), 1);
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn create_from_free_document_refuses_to_replace_existing_destination() {
-        let dir = temp_dir();
-        let path = dir.join("occupied.amvproj");
-        let sessions = ProjectSessions::default();
-        create_project_file(&sessions, &path, create_request("Original")).unwrap();
-        let original = fs::read(&path).unwrap();
-
-        let error =
-            create_project_from_document_file(&sessions, &path, sample(), None).unwrap_err();
-
-        assert!(error.contains("already exists"));
-        assert_eq!(fs::read(&path).unwrap(), original);
-        assert_eq!(sessions.sessions.lock().unwrap().len(), 1);
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn custom_creation_refuses_to_overwrite_existing_file() {
-        let dir = temp_dir();
-        let path = dir.join("existing.amvproj");
-        let sessions = ProjectSessions::default();
-        create_project_file(&sessions, &path, create_request("Original")).unwrap();
-        let original = fs::read(&path).unwrap();
-
-        let error =
-            create_project_file(&sessions, &path, create_request("Replacement")).unwrap_err();
-
-        assert!(error.contains("already exists"));
-        assert_eq!(fs::read(&path).unwrap(), original);
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn custom_creation_does_not_register_a_file_changed_before_session_registration() {
-        let dir = temp_dir();
-        let path = dir.join("custom-race.amvproj");
-        let sessions = ProjectSessions::default();
-        let created_document = new_project_document(create_request("Created")).unwrap();
-        let expected_content = serialize_project_for_storage(&created_document).unwrap();
-        save_project_to_path(&created_document, &path, ProjectWriteMode::CreateNew).unwrap();
-
-        let mut external_document = created_document.clone();
-        external_document.name = "External replacement".into();
-        save_project_to_path(&external_document, &path, ProjectWriteMode::ReplaceExisting).unwrap();
-        let external_content = fs::read(&path).unwrap();
-
-        let error = register_created_project_session(
-            &sessions,
-            fs::canonicalize(&path).unwrap(),
-            &expected_content,
-            external_content.clone(),
-        )
-        .unwrap_err();
-
-        assert!(error.contains("changed after creation"));
-        assert_eq!(fs::read(&path).unwrap(), external_content);
-        assert!(sessions.sessions.lock().unwrap().is_empty());
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn opens_external_project_and_saves_to_the_same_location() {
-        let dir = temp_dir();
-        let path = dir.join("outside-history.amvproj");
-        let sessions = ProjectSessions::default();
-        let document = sample();
-        save_project_to_path(&document, &path, ProjectWriteMode::CreateNew).unwrap();
-
-        let opened = open_project_file(&sessions, &path).unwrap();
-        let mut updated = opened.document.clone();
-        updated.name = "Saved at original location".into();
-        let saved = save_project_in_session(&sessions, &opened.session_id, updated).unwrap();
-
-        assert_eq!(
-            saved.path,
-            fs::canonicalize(&path).unwrap().to_string_lossy()
-        );
-        assert_eq!(
-            load_project_from_path(&path).unwrap().name,
-            "Saved at original location"
-        );
-        assert_ne!(
-            path,
-            project_path(&dir.join("legacy-projects"), &document.id).unwrap()
-        );
-
-        let mut saved_again = saved.document.clone();
-        saved_again.name = "Second normal save".into();
-        save_project_in_session(&sessions, &saved.session_id, saved_again).unwrap();
-        assert_eq!(
-            load_project_from_path(&path).unwrap().name,
-            "Second normal save"
-        );
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn session_save_rejects_external_changes_and_preserves_them() {
-        let dir = temp_dir();
-        let path = dir.join("external-change.amvproj");
-        let sessions = ProjectSessions::default();
-        let document = sample();
-        save_project_to_path(&document, &path, ProjectWriteMode::CreateNew).unwrap();
-        let opened = open_project_file(&sessions, &path).unwrap();
-
-        let mut external_document = document;
-        external_document.name = "External edit".into();
-        save_project_to_path(&external_document, &path, ProjectWriteMode::ReplaceExisting).unwrap();
-        let external_bytes = fs::read(&path).unwrap();
-
-        let error = save_project_in_session(&sessions, &opened.session_id, opened.document.clone())
-            .unwrap_err();
-
-        assert!(error.contains("save conflict"));
-        assert_eq!(fs::read(&path).unwrap(), external_bytes);
-        assert_eq!(load_project_from_path(&path).unwrap().name, "External edit");
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn legacy_save_refuses_to_overwrite_a_project_managed_by_a_session() {
-        let dir = temp_dir();
-        let sessions = ProjectSessions::default();
-        let document = sample();
-        let path = project_path(&dir, &document.id).unwrap();
-        save_project_to_path(&document, &path, ProjectWriteMode::CreateNew).unwrap();
-        let opened = open_project_file(&sessions, &path).unwrap();
-        let original_content = fs::read(&path).unwrap();
-
-        let mut legacy_update = opened.document.clone();
-        legacy_update.name = "Legacy overwrite attempt".into();
-        let error = save_legacy_project(&sessions, &legacy_update, &dir).unwrap_err();
-
-        assert!(error.contains("active project session"));
-        assert_eq!(fs::read(&path).unwrap(), original_content);
-
-        let mut session_update = opened.document;
-        session_update.name = "Session save still works".into();
-        save_project_in_session(&sessions, &opened.session_id, session_update).unwrap();
-        assert_eq!(
-            load_project_from_path(&path).unwrap().name,
-            "Session save still works"
-        );
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn session_registration_keeps_the_document_and_version_from_the_same_read() {
-        let dir = temp_dir();
-        let path = dir.join("open-snapshot.amvproj");
-        let sessions = ProjectSessions::default();
-        let original_document = sample();
-        save_project_to_path(&original_document, &path, ProjectWriteMode::CreateNew).unwrap();
-        let captured_content = fs::read(&path).unwrap();
-
-        let mut external_document = original_document;
-        external_document.name = "Changed between read and registration".into();
-        save_project_to_path(&external_document, &path, ProjectWriteMode::ReplaceExisting).unwrap();
-        let external_content = fs::read(&path).unwrap();
-
-        let opened = register_project_session(
-            &sessions,
-            fs::canonicalize(&path).unwrap(),
-            captured_content.clone(),
-        )
-        .unwrap();
-        let stored_session = sessions
-            .sessions
-            .lock()
-            .unwrap()
-            .get(&opened.session_id)
-            .unwrap()
-            .clone();
-
-        assert_eq!(opened.document.name, "Test");
-        assert_eq!(stored_session.last_saved_content, captured_content);
-        assert_eq!(stored_session.project_id, opened.document.id);
-        let error =
-            save_project_in_session(&sessions, &opened.session_id, opened.document).unwrap_err();
-        assert!(error.contains("save conflict"));
-        assert_eq!(fs::read(&path).unwrap(), external_content);
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn second_session_cannot_overwrite_first_sessions_save() {
-        let dir = temp_dir();
-        let path = dir.join("two-sessions.amvproj");
-        let sessions = ProjectSessions::default();
-        let document = sample();
-        save_project_to_path(&document, &path, ProjectWriteMode::CreateNew).unwrap();
-
-        let first = open_project_file(&sessions, &path).unwrap();
-        let second = open_project_file(&sessions, &path).unwrap();
-        let mut first_update = first.document.clone();
-        first_update.name = "First session save".into();
-        save_project_in_session(&sessions, &first.session_id, first_update).unwrap();
-        let first_saved_bytes = fs::read(&path).unwrap();
-
-        let mut stale_update = second.document.clone();
-        stale_update.name = "Stale second session save".into();
-        let error =
-            save_project_in_session(&sessions, &second.session_id, stale_update).unwrap_err();
-
-        assert!(error.contains("save conflict"));
-        assert_eq!(fs::read(&path).unwrap(), first_saved_bytes);
-        assert_eq!(
-            load_project_from_path(&path).unwrap().name,
-            "First session save"
-        );
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn sessions_keep_copies_with_the_same_document_id_separate() {
-        let dir = temp_dir();
-        let first_path = dir.join("first.amvproj");
-        let second_path = dir.join("second.amvproj");
-        let sessions = ProjectSessions::default();
-        let document = sample();
-        save_project_to_path(&document, &first_path, ProjectWriteMode::CreateNew).unwrap();
-        save_project_to_path(&document, &second_path, ProjectWriteMode::CreateNew).unwrap();
-
-        let first = open_project_file(&sessions, &first_path).unwrap();
-        let second = open_project_file(&sessions, &second_path).unwrap();
-        assert_eq!(first.document.id, second.document.id);
-        assert_ne!(first.session_id, second.session_id);
-
-        let mut first_update = first.document.clone();
-        first_update.name = "First copy".into();
-        let mut second_update = second.document.clone();
-        second_update.name = "Second copy".into();
-        save_project_in_session(&sessions, &first.session_id, first_update).unwrap();
-        save_project_in_session(&sessions, &second.session_id, second_update).unwrap();
-
-        assert_eq!(
-            load_project_from_path(&first_path).unwrap().name,
-            "First copy"
-        );
-        assert_eq!(
-            load_project_from_path(&second_path).unwrap().name,
-            "Second copy"
-        );
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn session_save_rejects_unknown_sessions_and_mismatched_documents() {
-        let dir = temp_dir();
-        let path = dir.join("session.amvproj");
-        let sessions = ProjectSessions::default();
-        let document = sample();
-        save_project_to_path(&document, &path, ProjectWriteMode::CreateNew).unwrap();
-        let opened = open_project_file(&sessions, &path).unwrap();
-
-        let unknown = save_project_in_session(
-            &sessions,
-            &Uuid::new_v4().to_string(),
-            opened.document.clone(),
-        )
-        .unwrap_err();
-        assert!(unknown.contains("Unknown project session"));
-
-        let mut mismatched = opened.document.clone();
-        mismatched.id = Uuid::new_v4().to_string();
-        let error = save_project_in_session(&sessions, &opened.session_id, mismatched).unwrap_err();
-        assert!(error.contains("does not match its session"));
-        assert_eq!(
-            load_project_from_path(&path).unwrap().id,
-            opened.document.id
-        );
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn session_save_does_not_recreate_moved_or_deleted_project_files() {
-        let dir = temp_dir();
-        let original_path = dir.join("original.amvproj");
-        let moved_path = dir.join("moved.amvproj");
-        let sessions = ProjectSessions::default();
-        let document = sample();
-        save_project_to_path(&document, &original_path, ProjectWriteMode::CreateNew).unwrap();
-
-        let opened = open_project_file(&sessions, &original_path).unwrap();
-        fs::rename(&original_path, &moved_path).unwrap();
-        let error = save_project_in_session(&sessions, &opened.session_id, opened.document.clone())
-            .unwrap_err();
-        assert!(error.contains("moved, deleted, or is inaccessible"));
-        assert!(!original_path.exists());
-        assert!(moved_path.is_file());
-
-        let reopened = open_project_file(&sessions, &moved_path).unwrap();
-        fs::remove_file(&moved_path).unwrap();
-        let error = save_project_in_session(&sessions, &reopened.session_id, reopened.document)
-            .unwrap_err();
-        assert!(error.contains("moved, deleted, or is inaccessible"));
-        assert!(!moved_path.exists());
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn custom_project_paths_require_amvproj_extension() {
-        let dir = temp_dir();
-        let sessions = ProjectSessions::default();
-        let invalid_new_path = dir.join("project.json");
-        assert!(
-            create_project_file(&sessions, &invalid_new_path, create_request("Invalid"))
-                .unwrap_err()
-                .contains(".amvproj")
-        );
-        assert!(!invalid_new_path.exists());
-
-        let invalid_open_path = dir.join("project.txt");
-        fs::write(&invalid_open_path, "{}").unwrap();
-        assert!(
-            open_project_file(&sessions, &invalid_open_path)
-                .unwrap_err()
-                .contains(".amvproj")
-        );
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn project_listing_skips_corrupt_files_and_keeps_valid_projects() {
-        let dir = temp_dir();
-        let valid = sample();
-        save_project_to_dir(&valid, &dir).unwrap();
-        fs::write(dir.join("corrupt.amvproj"), "not valid project json").unwrap();
-
-        let projects = list_projects_in_dir(&dir).unwrap();
-
-        assert_eq!(projects.len(), 1);
-        assert_eq!(projects[0].id, valid.id);
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn recent_project_paths_are_versioned_persisted_and_ordered_most_recent_first() {
-        let dir = temp_dir();
-        let index_path = dir.join("config").join("recent-projects.json");
-        let first_path = dir.join("first.amvproj");
-        let second_path = dir.join("second.amvproj");
-        let stale_path = dir.join("deleted.amvproj");
-        save_project_to_path(&sample(), &first_path, ProjectWriteMode::CreateNew).unwrap();
-        save_project_to_path(&sample(), &second_path, ProjectWriteMode::CreateNew).unwrap();
-        write_recent_project_paths(&index_path, std::slice::from_ref(&stale_path)).unwrap();
-        let sessions = ProjectSessions::default();
-
-        remember_recent_project(&sessions, &index_path, &first_path).unwrap();
-        remember_recent_project(&sessions, &index_path, &second_path).unwrap();
-        remember_recent_project(&sessions, &index_path, &first_path).unwrap();
-
-        let persisted_paths = read_recent_project_paths(&index_path).unwrap();
-        assert_eq!(persisted_paths.len(), 2);
-        assert!(!persisted_paths.contains(&stale_path));
-        assert_eq!(persisted_paths[0], fs::canonicalize(&first_path).unwrap());
-        assert_eq!(persisted_paths[1], fs::canonicalize(&second_path).unwrap());
-        let index: RecentProjectsIndex =
-            serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
-        assert_eq!(index.version, RECENT_PROJECTS_VERSION);
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn removing_a_recent_project_only_updates_the_index() {
-        let dir = temp_dir();
-        let index_path = dir.join("config").join("recent-projects.json");
-        let project_path = dir.join("keep-this-project.amvproj");
-        save_project_to_path(&sample(), &project_path, ProjectWriteMode::CreateNew).unwrap();
-        let sessions = ProjectSessions::default();
-        remember_recent_project(&sessions, &index_path, &project_path).unwrap();
-
-        remove_recent_project_at(&index_path, &project_path).unwrap();
-
-        assert!(read_recent_project_paths(&index_path).unwrap().is_empty());
-        assert!(project_path.is_file());
-        assert!(load_project_from_path(&project_path).is_ok());
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn recent_project_pruning_persists_missing_entries_and_preserves_project_files() {
-        let dir = temp_dir();
-        let index_path = dir.join("recent-projects.json");
-        let valid_path = dir.join("valid.amvproj");
-        let corrupt_path = dir.join("corrupt.amvproj");
-        let missing_path = dir.join("missing.amvproj");
-        let valid_document = sample();
-        save_project_to_path(&valid_document, &valid_path, ProjectWriteMode::CreateNew).unwrap();
-        fs::write(&corrupt_path, "not a project").unwrap();
-        let index = RecentProjectsIndex {
-            version: RECENT_PROJECTS_VERSION,
-            paths: vec![
-                valid_path.to_string_lossy().into_owned(),
-                corrupt_path.to_string_lossy().into_owned(),
-                missing_path.to_string_lossy().into_owned(),
-            ],
-        };
-        fs::write(&index_path, serde_json::to_vec(&index).unwrap()).unwrap();
-
-        let paths = prune_missing_recent_project_paths(&index_path).unwrap();
-        assert_eq!(paths.len(), 2);
-        assert!(valid_path.is_file());
-        assert!(corrupt_path.is_file());
-        assert!(!missing_path.exists());
-        let persisted_paths = read_recent_project_paths(&index_path).unwrap();
-        assert_eq!(persisted_paths, paths);
-
-        let listed: Vec<_> = paths
-            .into_iter()
-            .filter_map(|path| {
-                let canonical = canonical_existing_project_path(&path).ok()?;
-                let content = fs::read(&canonical).ok()?;
-                let document = load_project_from_content(&content, &canonical).ok()?;
-                Some(project_summary(document, &canonical))
-            })
-            .collect();
-
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].id, valid_document.id);
-        assert_eq!(
-            prune_missing_recent_project_paths(&index_path).unwrap(),
-            persisted_paths
-        );
-        cleanup(&dir);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn recent_project_index_accepts_extended_length_windows_paths() {
-        let dir = temp_dir();
-        let index_path = dir.join("recent-projects.json");
-        let project_path = dir.join("extended-path.amvproj");
-        save_project_to_path(&sample(), &project_path, ProjectWriteMode::CreateNew).unwrap();
-        let canonical_path = fs::canonicalize(&project_path).unwrap();
-        let canonical_text = canonical_path.to_string_lossy();
-        let extended_path = if canonical_text.starts_with(r"\\?\") {
-            canonical_path
-        } else {
-            PathBuf::from(format!(r"\\?\{canonical_text}"))
-        };
-
-        assert!(extended_path.to_string_lossy().starts_with(r"\\?\"));
-        assert_eq!(
-            canonical_existing_project_path(&extended_path).unwrap(),
-            fs::canonicalize(&project_path).unwrap()
-        );
-
-        write_recent_project_paths(&index_path, std::slice::from_ref(&extended_path)).unwrap();
-        assert_eq!(
-            prune_missing_recent_project_paths(&index_path).unwrap(),
-            vec![extended_path]
-        );
-        assert!(project_path.is_file());
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn opening_external_v1_project_migrates_it_in_place() {
-        let dir = temp_dir();
-        let legacy_id = "1795000723-123456789";
-        let path = dir.join("external-legacy.amvproj");
-        let legacy = format!(
-            r#"{{"id":"{legacy_id}","name":"old","resolution":"720p","fps":30,"created_at":1795000723,"schema_version":1}}"#
-        );
-        fs::write(&path, legacy).unwrap();
-        let sessions = ProjectSessions::default();
-
-        let opened = open_project_file(&sessions, &path).unwrap();
-
-        assert_eq!(
-            opened.path,
-            fs::canonicalize(&path).unwrap().to_string_lossy()
-        );
-        assert_eq!(opened.document.schema_version, SCHEMA_VERSION);
-        let migrated: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(migrated["schema_version"], SCHEMA_VERSION);
-        assert_eq!(migrated["id"], legacy_id);
-        assert!(dir.join("Projects").exists() == false);
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn list_migration_does_not_overwrite_external_changes_after_listing_read() {
-        let dir = temp_dir();
-        let legacy_id = "1795000723-123456789";
-        let path = dir.join(format!("{legacy_id}.amvproj"));
-        let original = format!(
-            r#"{{"id":"{legacy_id}","name":"listed original","resolution":"720p","fps":30,"created_at":1795000723,"schema_version":1}}"#
-        );
-        fs::write(&path, &original).unwrap();
-        let source_content = fs::read(&path).unwrap();
-        let mut listing_document = load_project_from_content(&source_content, &path).unwrap();
-
-        let external = format!(
-            r#"{{"id":"{legacy_id}","name":"external during listing migration","resolution":"720p","fps":30,"created_at":1795000723,"schema_version":1}}"#
-        );
-        fs::write(&path, &external).unwrap();
-        let external_content = fs::read(&path).unwrap();
-
-        let error =
-            migrate_decoded_project_if_needed(&path, &source_content, &mut listing_document)
-                .unwrap_err();
-
-        assert!(error.contains("save conflict"));
-        assert_eq!(fs::read(&path).unwrap(), external_content);
-        assert_eq!(listing_document.name, "listed original");
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn open_project_migration_does_not_overwrite_external_changes_after_read() {
-        let dir = temp_dir();
-        let legacy_id = "1795000723-123456789";
-        let path = dir.join(format!("{legacy_id}.amvproj"));
-        let original = format!(
-            r#"{{"id":"{legacy_id}","name":"open original","resolution":"720p","fps":30,"created_at":1795000723,"schema_version":1}}"#
-        );
-        fs::write(&path, &original).unwrap();
-        let source_content = fs::read(&path).unwrap();
-
-        let external = format!(
-            r#"{{"id":"{legacy_id}","name":"external during open migration","resolution":"720p","fps":30,"created_at":1795000723,"schema_version":1}}"#
-        );
-        fs::write(&path, &external).unwrap();
-        let external_content = fs::read(&path).unwrap();
-
-        let error = migrate_project_content_if_needed(&path, source_content).unwrap_err();
-
-        assert!(error.contains("save conflict"));
-        assert_eq!(fs::read(&path).unwrap(), external_content);
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn external_change_during_v1_migration_is_not_overwritten() {
-        let dir = temp_dir();
-        let path = dir.join("migration-race.amvproj");
-        let legacy_id = "1795000723-123456789";
-        let original = format!(
-            r#"{{"id":"{legacy_id}","name":"legacy original","resolution":"720p","fps":30,"created_at":1795000723,"schema_version":1}}"#
-        );
-        fs::write(&path, original).unwrap();
-        let captured_content = fs::read(&path).unwrap();
-
-        let external = format!(
-            r#"{{"id":"{legacy_id}","name":"external edit","resolution":"720p","fps":30,"created_at":1795000723,"schema_version":1}}"#
-        );
-        fs::write(&path, &external).unwrap();
-        let external_content = fs::read(&path).unwrap();
-
-        let error = migrate_project_content_if_needed(&path, captured_content).unwrap_err();
-
-        assert!(error.contains("save conflict"));
-        assert_eq!(fs::read(&path).unwrap(), external_content);
-        assert_eq!(
-            decode_project(std::str::from_utf8(&external_content).unwrap())
-                .unwrap()
-                .name,
-            "external edit"
-        );
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn failed_session_publication_preserves_existing_project_file() {
-        let dir = temp_dir();
-        let path = dir.join("atomic.amvproj");
-        let document = sample();
-        save_project_to_path(&document, &path, ProjectWriteMode::CreateNew).unwrap();
-        let original = fs::read(&path).unwrap();
-        let missing_temp = dir.join("missing-temp.tmp");
-
-        assert!(replace_existing_temp_file(&missing_temp, &path).is_err());
-        assert_eq!(fs::read(&path).unwrap(), original);
-        assert!(!missing_temp.exists());
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn create_save_read_round_trip_and_v2_serialization() {
-        let dir = temp_dir();
-        let document = new_project_document(CreateRequest {
-            name: "  Created  ".into(),
-            resolution: "1080p".into(),
-            fps: 30.0,
-        })
-        .unwrap();
-        assert_eq!(document.name, "Created");
-        assert!(Uuid::parse_str(&document.id).is_ok());
-        save_project_to_dir(&document, &dir).unwrap();
-        let path = project_path(&dir, &document.id).unwrap();
-        assert!(path.is_file());
-        assert_eq!(load_project_from_path(&path).unwrap().name, "Created");
-        let mut updated = document.clone();
-        updated.name = "Saved again".into();
-        save_project_to_dir(&updated, &dir).unwrap();
-        let loaded = load_project_from_path(&path).unwrap();
-        assert_eq!(loaded.id, document.id);
-        assert_eq!(loaded.name, "Saved again");
-        assert_eq!(loaded.schema_version, 2);
-        assert!(loaded.timeline.tracks.is_empty());
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn migrates_v1_and_rejects_unknown_or_invalid_versions() {
-        let legacy_id = "1795000723-123456789";
-        let old = format!(
-            r#"{{"id":"{legacy_id}","name":"old","resolution":"720p","fps":30,"created_at":1795000723,"schema_version":1}}"#
-        );
-        let migrated = decode_project(&old).unwrap();
-        assert_eq!(migrated.schema_version, 2);
-        assert_eq!(migrated.id, legacy_id);
-        assert_eq!(migrated.created_at, 1_795_000_723_000);
-        assert!(migrated.media.is_empty());
-        assert!(
-            decode_project(r#"{"schema_version":99}"#)
-                .unwrap_err()
-                .contains("Unsupported")
-        );
-        assert!(decode_project(r#"{"schema_version":"bad"}"#).is_err());
-        let dir = temp_dir();
-        let path = dir.join(format!("{legacy_id}.amvproj"));
-        fs::write(&path, old).unwrap();
-        let migrated = load_project_from_path(&path).unwrap();
-        save_project_to_dir(&migrated, &dir).unwrap();
-        assert_eq!(
-            decode_project(&fs::read_to_string(path).unwrap())
-                .unwrap()
-                .schema_version,
-            2
-        );
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn media_paths_follow_platform_case_rules_and_missing_status_is_transient() {
-        let dir = temp_dir();
-        let source = dir.join("Clip.MP4");
-        fs::write(&source, b"x").unwrap();
-        let path = source.to_string_lossy().to_string();
-        let mut document = sample();
-        document.media.push(MediaReference {
-            id: Uuid::new_v4().to_string(),
-            path: path.clone(),
-            name: "Clip.MP4".into(),
-            media_type: MediaType::Video,
-            metadata: None,
-            missing: false,
-        });
-        let mut duplicate = document.media[0].clone();
-        duplicate.id = Uuid::new_v4().to_string();
-        duplicate.path = path.to_uppercase();
-        document.media.push(duplicate);
-        if cfg!(windows) {
-            assert!(
-                validate_document(&document)
-                    .unwrap_err()
-                    .contains("Duplicate media path")
-            );
-        } else {
-            // POSIX files whose names differ only by case are distinct paths.
-            validate_document(&document).unwrap();
-        }
-        document.media.pop();
-        save_project_to_dir(&document, &dir).unwrap();
-        fs::remove_file(&source).unwrap();
-        let loaded = load_project_from_path(&project_path(&dir, &document.id).unwrap()).unwrap();
-        assert!(loaded.media[0].missing);
-        let response = serde_json::to_value(&loaded).unwrap();
-        assert_eq!(response["media"][0]["missing"], true);
-
-        save_project_to_dir(&loaded, &dir).unwrap();
-        let persisted: Value =
-            serde_json::from_slice(&fs::read(project_path(&dir, &document.id).unwrap()).unwrap())
-                .unwrap();
-        assert!(persisted["media"][0].get("missing").is_none());
-        let reopened = load_project_from_path(&project_path(&dir, &document.id).unwrap()).unwrap();
-        assert!(reopened.media[0].missing);
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn normalized_path_key_keeps_windows_paths_case_insensitive() {
-        assert_eq!(
-            normalized_path_key(Path::new(r"C:\Media\Clip.mp4")),
-            normalized_path_key(Path::new("c:/media/clip.mp4"))
-        );
-    }
-
-    #[test]
-    fn media_reference_rejects_empty_or_whitespace_path() {
-        let mut document = sample();
-        document.media.push(MediaReference {
-            id: Uuid::new_v4().to_string(),
-            path: " \t ".into(),
-            name: "valid.mp4".into(),
-            media_type: MediaType::Video,
-            metadata: None,
-            missing: false,
-        });
-        assert!(
-            validate_document(&document)
-                .unwrap_err()
-                .contains("Media path cannot be empty")
-        );
-    }
-
-    #[test]
-    fn media_reference_rejects_empty_or_whitespace_name_and_preserves_valid_values() {
-        let mut document = sample();
-        document.media.push(MediaReference {
-            id: Uuid::new_v4().to_string(),
-            path: "C:\\media\\clip.mp4".into(),
-            name: " \t ".into(),
-            media_type: MediaType::Video,
-            metadata: None,
-            missing: false,
-        });
-        assert!(
-            validate_document(&document)
-                .unwrap_err()
-                .contains("Media name cannot be empty")
-        );
-
-        document.media[0].path = " C:\\media\\clip.mp4 ".into();
-        document.media[0].name = " Clip ".into();
-        assert!(validate_document(&document).is_ok());
-        assert_eq!(document.media[0].path, " C:\\media\\clip.mp4 ");
-        assert_eq!(document.media[0].name, " Clip ");
-    }
-
-    #[test]
-    fn timeline_clip_rejects_unknown_media_reference() {
-        let mut document = sample_with_clip();
-        document.timeline.tracks[0].clips[0].media_id = Uuid::new_v4().to_string();
-
-        assert!(
-            validate_document(&document)
-                .unwrap_err()
-                .contains("references unknown media")
-        );
-    }
-
-    #[test]
-    fn timeline_clip_accepts_existing_media_reference() {
-        let document = sample_with_clip();
-        assert!(validate_document(&document).is_ok());
-    }
-
-    #[test]
-    fn timeline_clip_media_reference_is_case_insensitive() {
-        let mut document = sample_with_clip();
-        document.timeline.tracks[0].clips[0].media_id = document.media[0].id.to_ascii_uppercase();
-
-        assert!(validate_document(&document).is_ok());
-    }
-
-    #[test]
-    fn timeline_clip_frame_times_require_nonzero_timebase_parts() {
-        let mut document = sample_with_clip();
-        assert!(validate_document(&document).is_ok());
-
-        let invalid_timebases = [
-            (0, 30, 1, 30, 1, 30),
-            (1, 0, 1, 30, 1, 30),
-            (1, 30, 0, 30, 1, 30),
-            (1, 30, 1, 0, 1, 30),
-            (1, 30, 1, 30, 0, 30),
-            (1, 30, 1, 30, 1, 0),
-        ];
-        for (start_num, start_den, source_num, source_den, duration_num, duration_den) in
-            invalid_timebases
-        {
-            {
-                let clip = &mut document.timeline.tracks[0].clips[0];
-                clip.start.timebase_num = start_num;
-                clip.start.timebase_den = start_den;
-                clip.source_in.timebase_num = source_num;
-                clip.source_in.timebase_den = source_den;
-                clip.duration.timebase_num = duration_num;
-                clip.duration.timebase_den = duration_den;
-            }
-
-            assert!(
-                validate_document(&document)
-                    .unwrap_err()
-                    .contains("timebase values must be nonzero")
-            );
-
-            {
-                let clip = &mut document.timeline.tracks[0].clips[0];
-                clip.start.timebase_num = 1;
-                clip.start.timebase_den = 30;
-                clip.source_in.timebase_num = 1;
-                clip.source_in.timebase_den = 30;
-                clip.duration.timebase_num = 1;
-                clip.duration.timebase_den = 30;
-            }
-        }
-    }
-
-    #[test]
-    fn project_with_multiple_tracks_and_cross_track_overlaps_is_valid() {
-        let mut document = sample_with_clip();
-        let mut second_video_track = document.timeline.tracks[0].clone();
-        second_video_track.id = Uuid::new_v4().to_string();
-        second_video_track.name = "Video 2".into();
-        second_video_track.clips[0].id = Uuid::new_v4().to_string();
-
-        let audio_media_id = Uuid::new_v4().to_string();
-        document.media.push(MediaReference {
-            id: audio_media_id.clone(),
-            path: "C:\\media\\music.wav".into(),
-            name: "music.wav".into(),
-            media_type: MediaType::Audio,
-            metadata: None,
-            missing: false,
-        });
-        document.timeline.tracks.push(second_video_track);
-        document.timeline.tracks.push(TimelineTrack {
-            id: Uuid::new_v4().to_string(),
-            name: "Audio 1".into(),
-            kind: MediaType::Audio,
-            audio: None,
-            clips: vec![TimelineClip {
-                playback_rate: None,
-                locked_for_agent: None,
-                id: Uuid::new_v4().to_string(),
-                media_id: audio_media_id,
-                start: FrameTime {
-                    value: 0,
-                    timebase_num: 1,
-                    timebase_den: 30,
-                },
-                source_in: FrameTime {
-                    value: 0,
-                    timebase_num: 1,
-                    timebase_den: 30,
-                },
-                duration: FrameTime {
-                    value: 300,
-                    timebase_num: 1,
-                    timebase_den: 30,
-                },
-                audio: None,
-            }],
-        });
-
-        assert!(validate_document(&document).is_ok());
-    }
-
-    #[test]
-    fn timeline_rejects_duplicate_track_identifiers() {
-        let mut document = sample_with_clip();
-        let mut duplicate = document.timeline.tracks[0].clone();
-        duplicate.clips[0].id = Uuid::new_v4().to_string();
-        document.timeline.tracks.push(duplicate);
-
-        assert!(
-            validate_document(&document)
-                .unwrap_err()
-                .contains("Duplicate timeline track identifier")
-        );
-    }
-
-    #[test]
-    fn timeline_rejects_duplicate_clip_identifiers_across_tracks() {
-        let mut document = sample_with_clip();
-        let mut second_track = document.timeline.tracks[0].clone();
-        second_track.id = Uuid::new_v4().to_string();
-        second_track.name = "Video 2".into();
-        document.timeline.tracks.push(second_track);
-
-        assert!(
-            validate_document(&document)
-                .unwrap_err()
-                .contains("Duplicate timeline clip identifier")
-        );
-    }
-
-    #[test]
-    fn timeline_rejects_zero_and_negative_durations() {
-        for invalid_duration in [0, -1] {
-            let mut document = sample_with_clip();
-            document.timeline.tracks[0].clips[0].duration.value = invalid_duration;
-
-            assert!(
-                validate_document(&document)
-                    .unwrap_err()
-                    .contains("duration must be greater than zero")
-            );
-        }
-    }
-
-    #[test]
-    fn timeline_rejects_negative_start_and_source_position() {
-        let mut negative_start = sample_with_clip();
-        negative_start.timeline.tracks[0].clips[0].start.value = -1;
-        assert!(
-            validate_document(&negative_start)
-                .unwrap_err()
-                .contains("start cannot be negative")
-        );
-
-        let mut negative_source_in = sample_with_clip();
-        negative_source_in.timeline.tracks[0].clips[0]
-            .source_in
-            .value = -1;
-        assert!(
-            validate_document(&negative_source_in)
-                .unwrap_err()
-                .contains("source_in cannot be negative")
-        );
-    }
-
-    #[test]
-    fn timeline_rejects_media_incompatible_with_its_track() {
-        let mut document = sample_with_clip();
-        document.media[0].media_type = MediaType::Audio;
-
-        assert!(
-            validate_document(&document)
-                .unwrap_err()
-                .contains("does not match its track")
-        );
-    }
-
-    #[test]
-    fn timeline_rejects_clip_ranges_past_known_source_duration() {
-        let mut document = sample_with_clip();
-        document.media[0].metadata = Some(serde_json::json!({ "duration_seconds": 3.0 }));
-
-        assert!(
-            validate_document(&document)
-                .unwrap_err()
-                .contains("exceeds the available media duration")
-        );
-    }
-
-    #[test]
-    fn timeline_rejects_frame_values_not_exactly_representable_in_typescript() {
-        let mut document = sample_with_clip();
-        document.timeline.tracks[0].clips[0].start.value = 9_007_199_254_740_992;
-
-        assert!(
-            validate_document(&document)
-                .unwrap_err()
-                .contains("safe numeric range")
-        );
-    }
-
-    #[test]
-    fn timeline_rejects_same_track_overlap_but_accepts_adjacent_clips() {
-        let mut document = sample_with_clip();
-        let mut second_clip = document.timeline.tracks[0].clips[0].clone();
-        second_clip.id = Uuid::new_v4().to_string();
-        second_clip.start.value = 119;
-        document.timeline.tracks[0].clips.push(second_clip);
-        assert!(
-            validate_document(&document)
-                .unwrap_err()
-                .contains("clips overlap on track")
-        );
-
-        document.timeline.tracks[0].clips[1].start.value = 120;
-        assert!(validate_document(&document).is_ok());
-    }
-
-    #[test]
-    fn legacy_track_audio_settings_default_to_neutral_and_invalid_gain_is_rejected() {
-        let legacy_track = serde_json::json!({"id":"track","name":"A1","kind":"audio","clips":[]});
-        let decoded: TimelineTrack = serde_json::from_value(legacy_track).unwrap();
-        assert!(decoded.audio.is_none());
-
-        let mut document = sample_with_clip();
-        document.timeline.tracks[0].audio = Some(TrackAudioSettings {
-            muted: true,
-            solo: false,
-            volume_db: -12.0,
-        });
-        assert!(validate_document(&document).is_ok());
-        let persisted = serde_json::to_vec(&document).unwrap();
-        let reopened: ProjectDocument = serde_json::from_slice(&persisted).unwrap();
-        assert_eq!(
-            reopened.timeline.tracks[0].audio,
-            document.timeline.tracks[0].audio
-        );
-        document.timeline.tracks[0]
-            .audio
-            .as_mut()
-            .unwrap()
-            .volume_db = 1.0;
-        assert!(
-            validate_document(&document)
-                .unwrap_err()
-                .contains("between -60 and 0 dB")
-        );
-        document.timeline.tracks[0]
-            .audio
-            .as_mut()
-            .unwrap()
-            .volume_db = f64::NAN;
-        assert!(
-            validate_document(&document)
-                .unwrap_err()
-                .contains("between -60 and 0 dB")
-        );
-    }
-
-    #[test]
-    fn clip_audio_settings_default_legacy_data_and_validate_and_round_trip_gain_and_mute() {
-        let mut document = sample_with_clip();
-        let legacy_json = serde_json::to_vec(&document).unwrap();
-        let legacy: ProjectDocument = serde_json::from_slice(&legacy_json).unwrap();
-        assert!(legacy.timeline.tracks[0].clips[0].audio.is_none());
-
-        document.timeline.tracks[0].clips[0].audio = Some(ClipAudioSettings {
-            muted: true,
-            volume_db: -18.0,
-        });
-        assert!(validate_document(&document).is_ok());
-        let serialized = serde_json::to_vec(&document).unwrap();
-        let reopened: ProjectDocument = serde_json::from_slice(&serialized).unwrap();
-        assert_eq!(
-            reopened.timeline.tracks[0].clips[0].audio,
-            document.timeline.tracks[0].clips[0].audio
-        );
-
-        document.timeline.tracks[0].clips[0]
-            .audio
-            .as_mut()
-            .unwrap()
-            .volume_db = 0.1;
-        assert!(
-            validate_document(&document)
-                .unwrap_err()
-                .contains("clip audio volume must be between -60 and 0 dB")
-        );
-        document.timeline.tracks[0].clips[0]
-            .audio
-            .as_mut()
-            .unwrap()
-            .volume_db = f64::INFINITY;
-        assert!(
-            validate_document(&document)
-                .unwrap_err()
-                .contains("clip audio volume must be between -60 and 0 dB")
-        );
-    }
-
-    #[test]
-    fn empty_and_legacy_projects_remain_valid() {
-        assert!(validate_document(&sample()).is_ok());
-
-        let legacy = r#"{"id":"1795000723-123456789","name":"old","resolution":"720p","fps":30,"created_at":1795000723,"schema_version":1}"#;
-        let migrated = decode_project(legacy).unwrap();
-        assert_eq!(migrated.schema_version, SCHEMA_VERSION);
-        assert!(migrated.timeline.tracks.is_empty());
-        assert!(validate_document(&migrated).is_ok());
-    }
-
-    #[test]
-    fn invalid_project_is_rejected_without_modifying_its_file() {
-        let dir = temp_dir();
-        let path = dir.join("invalid.amvproj");
-        let mut invalid = sample_with_clip();
-        invalid.timeline.tracks[0].clips[0].duration.value = 0;
-        let original_bytes = serde_json::to_vec(&invalid).unwrap();
-        fs::write(&path, &original_bytes).unwrap();
-        let sessions = ProjectSessions::default();
-
-        let error = open_project_file(&sessions, &path).unwrap_err();
-
-        assert!(error.contains("duration must be greater than zero"));
-        assert_eq!(fs::read(&path).unwrap(), original_bytes);
-        assert!(sessions.sessions.lock().unwrap().is_empty());
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn media_reference_import_validates_existing_supported_files() {
-        if !ffmpeg_available() || !media_tool_available("ffprobe") {
-            return;
-        }
-        let dir = temp_dir();
-        let image = dir.join("poster.PNG");
-        let output = media_command("ffmpeg")
-            .unwrap()
-            .args([
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=red:s=64x64",
-                "-frames:v",
-                "1",
-                "-y",
-            ])
-            .arg(&image)
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        let reference = create_media_reference(image.to_string_lossy().into_owned()).unwrap();
-        assert_eq!(reference.media_type, MediaType::Image);
-        assert!(reference.metadata.is_none());
-        assert!(Uuid::parse_str(&reference.id).is_ok());
-        for name in ["invalid.png", "invalid.mp4", "invalid.opus", "invalid.tiff"] {
-            let path = dir.join(name);
-            fs::write(&path, b"invalid media").unwrap();
-            assert!(
-                create_media_reference(path.to_string_lossy().into_owned()).is_err(),
-                "{name}"
-            );
-        }
-        for (name, args) in [
-            (
-                "sound.opus",
-                vec!["-f", "lavfi", "-i", "sine=frequency=440:duration=0.2"],
-            ),
-            (
-                "image.tiff",
-                vec!["-f", "lavfi", "-i", "color=blue:s=64x64", "-frames:v", "1"],
-            ),
-            (
-                "video.mpg",
-                vec![
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    "color=blue:s=64x64:duration=0.2",
-                    "-c:v",
-                    "mpeg2video",
-                ],
-            ),
-        ] {
-            let path = dir.join(name);
-            let result = media_command("ffmpeg")
-                .unwrap()
-                .args(["-v", "error"])
-                .args(args)
-                .arg("-y")
-                .arg(&path)
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success(),
-                "{}",
-                String::from_utf8_lossy(&result.stderr)
-            );
-            assert!(
-                create_media_reference(path.to_string_lossy().into_owned()).is_ok(),
-                "{name}"
-            );
-        }
-        assert!(
-            create_media_reference(dir.join("missing.mp4").to_string_lossy().into_owned()).is_err()
-        );
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn project_media_preview_is_available_after_save_restore_and_restart() {
-        let dir = temp_dir();
-        let path = dir.join("project.amvproj");
-        let recoveries = dir.join("recovery");
-        let audio = dir.join("music.wav");
-        let video = dir.join("clip.mp4");
-        let unrelated = dir.join("other.wav");
-        for file in [&audio, &video, &unrelated] {
-            fs::write(file, b"preview fixture").unwrap();
-        }
-        let image = dir.join("still.png");
-        fs::write(&image, b"preview fixture").unwrap();
-
-        let sessions = ProjectSessions::default();
-        let opened = create_project_file(&sessions, &path, create_request("Preview")).unwrap();
-        let mut edited = opened.document;
-        for (name, media_type) in [
-            ("music.wav", MediaType::Audio),
-            ("clip.mp4", MediaType::Video),
-            ("still.png", MediaType::Image),
-        ] {
-            edited.media.push(MediaReference {
-                id: Uuid::new_v4().to_string(),
-                path: name.into(),
-                name: name.into(),
-                media_type,
-                metadata: None,
-                missing: false,
-            });
-        }
-        let assert_preview = |document: &ProjectDocument, path: &str| {
-            assert_eq!(document.media.len(), 3);
-            let mut allowed = HashSet::new();
-            for media in &document.media {
-                assert!(!media.missing);
-                let expected = dir.join(&media.path).canonicalize().unwrap();
-                let resolved = resolve_media_preview(
-                    media.media_type.clone(),
-                    &media.path,
-                    Some(path),
-                    |file| {
-                        allowed.insert(file.to_path_buf());
-                        Ok(())
-                    },
-                )
-                .unwrap();
-                assert_eq!(Path::new(&resolved), expected);
-                assert!(allowed.contains(&expected));
-            }
-            assert_eq!(allowed.len(), 3);
-            assert!(!allowed.contains(&unrelated.canonicalize().unwrap()));
-        };
-        let snapshot = save_recovery_snapshot(
-            &sessions,
-            &recoveries,
-            Some(&opened.session_id),
-            None,
-            edited,
-        )
-        .unwrap()
-        .unwrap();
-        drop(sessions);
-
-        let restarted = ProjectSessions::default();
-        let restored =
-            restore_recovery_snapshot(&restarted, &recoveries, &snapshot.recovery_id).unwrap();
-        let approve = |sessions: &ProjectSessions, response: &mut ProjectSessionResponse| {
-            assert!(response.document.media.iter().all(|media| media.missing));
-            let paths = project_media_paths(&response.document, Path::new(&response.path));
-            apply_media_approval(sessions, response, paths).unwrap();
-        };
-        let mut restored = ProjectSessionResponse {
-            document: restored.document,
-            path: restored.path.unwrap(),
-            session_id: restored.session_id.unwrap(),
-        };
-        approve(&restarted, &mut restored);
-        assert_preview(&restored.document, &restored.path);
-        let saved =
-            save_project_in_session(&restarted, &restored.session_id, restored.document).unwrap();
-        assert_preview(&saved.document, &saved.path);
-        drop(restarted);
-
-        let reopened_sessions = ProjectSessions::default();
-        let mut reopened = open_project_file(&reopened_sessions, &path).unwrap();
-        approve(&reopened_sessions, &mut reopened);
-        assert_preview(&reopened.document, &reopened.path);
-
-        let destination = dir.join("copies");
-        fs::create_dir(&destination).unwrap();
-        let mut copied = create_project_from_document_file(
-            &reopened_sessions,
-            &destination.join("Save as.amvproj"),
-            reopened.document,
-            Some(&reopened.session_id),
-        )
-        .unwrap();
-        assert!(
-            copied
-                .document
-                .media
-                .iter()
-                .all(|media| Path::new(&media.path).is_absolute())
-        );
-        approve(&reopened_sessions, &mut copied);
-        assert_preview(&copied.document, &copied.path);
-
-        let detached =
-            restore_recovery_snapshot(&reopened_sessions, &recoveries, &snapshot.recovery_id)
-                .unwrap();
-        assert!(detached.source_changed);
-        assert!(detached.session_id.is_none());
-        assert!(
-            detached
-                .document
-                .media
-                .iter()
-                .all(|media| Path::new(&media.path).is_absolute())
-        );
-        let mut copied = create_project_from_document_file(
-            &reopened_sessions,
-            &destination.join("Restored.amvproj"),
-            detached.document,
-            None,
-        )
-        .unwrap();
-        approve(&reopened_sessions, &mut copied);
-        assert_preview(&copied.document, &copied.path);
-        clear_recovery_id_after_save(&recoveries, &snapshot.recovery_id, &copied.document);
-        assert!(find_recovery_snapshot_file(&recoveries, &snapshot.recovery_id).is_err());
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn video_preview_scope_requires_an_existing_readable_video_file() {
-        let dir = temp_dir();
-        let video = dir.join("preview.MP4");
-        let audio = dir.join("audio.wav");
-        fs::write(&video, b"video bytes").unwrap();
-        fs::write(&audio, b"audio bytes").unwrap();
-
-        assert_eq!(
-            canonical_video_preview_path(&video).unwrap(),
-            fs::canonicalize(&video).unwrap()
-        );
-        assert!(
-            canonical_video_preview_path(&audio)
-                .unwrap_err()
-                .contains("pas une vidéo")
-        );
-        assert!(
-            canonical_video_preview_path(&dir.join("missing.mp4"))
-                .unwrap_err()
-                .contains("introuvable")
-        );
-        assert!(
-            canonical_video_preview_path(Path::new("relative.mp4"))
-                .unwrap_err()
-                .contains("absolu")
-        );
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn audio_preview_path_requires_an_existing_supported_absolute_file() {
-        let dir = temp_dir();
-        let project = dir.join("project.amvproj");
-        let audio = dir.join("preview.M4A");
-        let video = dir.join("video.mp4");
-        fs::write(&project, b"project").unwrap();
-        fs::write(&audio, b"audio bytes").unwrap();
-        fs::write(&video, b"video bytes").unwrap();
-
-        assert_eq!(
-            canonical_audio_preview_path(&audio, None).unwrap(),
-            fs::canonicalize(&audio).unwrap()
-        );
-        assert!(
-            canonical_audio_preview_path(&video, None)
-                .unwrap_err()
-                .contains("pas un audio")
-        );
-        assert!(
-            canonical_audio_preview_path(&dir.join("missing.wav"), None)
-                .unwrap_err()
-                .contains("introuvable")
-        );
-        assert!(
-            canonical_audio_preview_path(Path::new("relative.wav"), None)
-                .unwrap_err()
-                .contains("chemin relatif")
-        );
-        let relative_dir = dir.join("audio");
-        fs::create_dir(&relative_dir).unwrap();
-        let relative_audio = relative_dir.join("clip.ogg");
-        fs::write(&relative_audio, b"audio bytes").unwrap();
-        assert_eq!(
-            canonical_audio_preview_path(Path::new("audio/clip.ogg"), Some(&project)).unwrap(),
-            fs::canonicalize(relative_audio).unwrap()
-        );
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn project_creation_defaults_hidden_resolution_and_fps_but_keeps_legacy_values() {
-        let default_request: CreateRequest =
-            serde_json::from_str(r#"{"name":"Simple project"}"#).unwrap();
-        let default_document = new_project_document(default_request).unwrap();
-        assert_eq!(default_document.resolution, "1080p");
-        assert_eq!(default_document.fps, 30.0);
-
-        let legacy_request: CreateRequest =
-            serde_json::from_str(r#"{"name":"Legacy request","resolution":"720p","fps":24}"#)
-                .unwrap();
-        let legacy_document = new_project_document(legacy_request).unwrap();
-        assert_eq!(legacy_document.resolution, "720p");
-        assert_eq!(legacy_document.fps, 24.0);
-    }
-
-    #[test]
-    fn project_frame_rates_accept_known_exact_and_decimal_aliases_only() {
-        let supported = [
-            (24.0, 24, 1),
-            (25.0, 25, 1),
-            (30.0, 30, 1),
-            (50.0, 50, 1),
-            (60.0, 60, 1),
-            (120.0, 120, 1),
-            (23.976, 24_000, 1_001),
-            (24_000.0 / 1_001.0, 24_000, 1_001),
-            (29.97, 30_000, 1_001),
-            (30_000.0 / 1_001.0, 30_000, 1_001),
-            (59.94, 60_000, 1_001),
-            (60_000.0 / 1_001.0, 60_000, 1_001),
-        ];
-        for (fps, numerator, denominator) in supported {
-            assert_eq!(project_frame_rate(fps), Some((numerator, denominator)));
-            let mut document = sample_with_clip();
-            document.fps = fps;
-            document.timeline.tracks[0].clips[0].start = FrameTime {
-                value: 137,
-                timebase_num: denominator,
-                timebase_den: numerator,
-            };
-            validate_document(&document).unwrap();
-            let serialized = serde_json::to_vec(&document).unwrap();
-            let reopened = decode_project(std::str::from_utf8(&serialized).unwrap()).unwrap();
-            assert_eq!(reopened.fps, fps);
-            assert_eq!(reopened.timeline.tracks[0].clips[0].start.value, 137);
-            assert_eq!(
-                reopened.timeline.tracks[0].clips[0].start.timebase_num,
-                denominator
-            );
-            assert_eq!(
-                reopened.timeline.tracks[0].clips[0].start.timebase_den,
-                numerator
-            );
-        }
-        for unsupported in [23.9761, 29.971, 59.941, 27.0, f64::NAN, f64::INFINITY] {
-            assert!(validate_params("1080p", unsupported).is_err());
-        }
-    }
-
-    #[test]
-    fn ffprobe_imports_real_audio_when_ffprobe_is_installed() {
-        if !media_tool_available("ffprobe") {
-            return;
-        }
-
-        let dir = temp_dir();
-        let audio_path = dir.join("tone.wav");
-        let channels = 1u16;
-        let sample_rate = 8_000u32;
-        let bits_per_sample = 16u16;
-        let sample_count = 800u32;
-        let data_size = sample_count * u32::from(channels) * u32::from(bits_per_sample / 8);
-        let byte_rate = sample_rate * u32::from(channels) * u32::from(bits_per_sample / 8);
-        let mut wav = Vec::with_capacity(44 + data_size as usize);
-        wav.extend_from_slice(b"RIFF");
-        wav.extend_from_slice(&(36 + data_size).to_le_bytes());
-        wav.extend_from_slice(b"WAVEfmt ");
-        wav.extend_from_slice(&16u32.to_le_bytes());
-        wav.extend_from_slice(&1u16.to_le_bytes());
-        wav.extend_from_slice(&channels.to_le_bytes());
-        wav.extend_from_slice(&sample_rate.to_le_bytes());
-        wav.extend_from_slice(&byte_rate.to_le_bytes());
-        wav.extend_from_slice(&(channels * (bits_per_sample / 8)).to_le_bytes());
-        wav.extend_from_slice(&bits_per_sample.to_le_bytes());
-        wav.extend_from_slice(b"data");
-        wav.extend_from_slice(&data_size.to_le_bytes());
-        wav.resize(44 + data_size as usize, 0);
-        fs::write(&audio_path, wav).unwrap();
-
-        let reference = create_media_reference(audio_path.to_string_lossy().into_owned()).unwrap();
-
-        assert_eq!(reference.media_type, MediaType::Audio);
-        let metadata = reference.metadata.unwrap();
-        assert_eq!(metadata["sample_rate_hz"], sample_rate);
-        assert_eq!(metadata["channels"], channels);
-        assert_eq!(metadata["codec"], "pcm_s16le");
-        assert!(metadata["duration_seconds"].as_f64().unwrap() > 0.0);
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn ffprobe_imports_real_video_when_ffmpeg_tools_are_installed() {
-        let ffmpeg_available = ffmpeg_available();
-        let ffprobe_available = media_tool_available("ffprobe");
-        if !ffmpeg_available || !ffprobe_available {
-            return;
-        }
-
-        let dir = temp_dir();
-        let video_path = dir.join("generated.mp4");
-        let mut command = media_command("ffmpeg").unwrap();
-        command.args([
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "color=c=black:s=64x48:d=0.5:r=24",
-            "-an",
-            "-c:v",
-            "mpeg4",
-            "-n",
-        ]);
-        let output = command.arg(&video_path).output().unwrap();
-        assert!(
-            output.status.success(),
-            "FFmpeg could not create the test video: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-
-        let reference = create_media_reference(video_path.to_string_lossy().into_owned()).unwrap();
-        assert_eq!(reference.media_type, MediaType::Video);
-        let metadata = reference.metadata.unwrap();
-        assert_eq!(metadata["width"], 64);
-        assert_eq!(metadata["height"], 48);
-        assert_eq!(metadata["frame_rate"]["numerator"], 24);
-        assert_eq!(metadata["frame_rate"]["denominator"], 1);
-        assert!(metadata["duration_seconds"].as_f64().unwrap() > 0.0);
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn ffprobe_video_metadata_preserves_exact_frame_rate_and_real_fields() {
-        let json = r#"{
-            "streams": [{
-                "codec_type": "video",
-                "codec_name": "h264",
-                "width": 1920,
-                "height": 1080,
-                "avg_frame_rate": "30000/1001",
-                "r_frame_rate": "30/1"
-            }],
-            "format": {"format_name": "mov,mp4,m4a", "duration": "12.5"}
-        }"#;
-
-        let (media_type, metadata) = decode_ffprobe_metadata(json).unwrap();
-        assert_eq!(media_type, MediaType::Video);
-        let metadata = metadata.unwrap();
-        assert_eq!(metadata["container"], "mov,mp4,m4a");
-        assert_eq!(metadata["codec"], "h264");
-        assert_eq!(metadata["duration_seconds"], 12.5);
-        assert_eq!(metadata["width"], 1920);
-        assert_eq!(metadata["height"], 1080);
-        assert_eq!(metadata["frame_rate"]["numerator"], 30000);
-        assert_eq!(metadata["frame_rate"]["denominator"], 1001);
-        assert!(metadata.get("sample_rate_hz").is_none());
-        assert!(metadata.get("channels").is_none());
-    }
-
-    #[test]
-    fn ffprobe_audio_metadata_includes_audio_properties_when_available() {
-        let json = r#"{
-            "streams": [
-                {"codec_type":"video","codec_name":"mjpeg","width":500,"height":500,"disposition":{"attached_pic":1}},
-                {"codec_type":"audio","codec_name":"flac","sample_rate":"48000","channels":2,"duration":"8.25"}
-            ],
-            "format": {"format_name": "flac", "duration": "N/A"}
-        }"#;
-
-        let (media_type, metadata) = decode_ffprobe_metadata(json).unwrap();
-        assert_eq!(media_type, MediaType::Audio);
-        let metadata = metadata.unwrap();
-        assert_eq!(metadata["container"], "flac");
-        assert_eq!(metadata["codec"], "flac");
-        assert_eq!(metadata["duration_seconds"], 8.25);
-        assert_eq!(metadata["sample_rate_hz"], 48000);
-        assert_eq!(metadata["channels"], 2);
-        assert!(metadata.get("width").is_none());
-        assert!(metadata.get("frame_rate").is_none());
-    }
-
-    #[test]
-    fn ffprobe_unavailable_values_are_omitted_and_invalid_streams_are_rejected() {
-        let json = r#"{"streams":[{"codec_type":"video","avg_frame_rate":"0/0"}],"format":{"duration":"N/A"}}"#;
-        let (media_type, metadata) = decode_ffprobe_metadata(json).unwrap();
-        assert_eq!(media_type, MediaType::Video);
-        assert!(metadata.is_none());
-        assert!(decode_ffprobe_metadata(r#"{"streams":[],"format":{}}"#).is_err());
-        assert!(parse_nonnegative_seconds(Some("N/A")).is_none());
-        assert!(parse_frame_rate(Some("0/0")).is_none());
-    }
-
-    #[test]
-    fn imported_media_metadata_round_trips_through_project_files() {
-        let dir = temp_dir();
-        let source_path = dir.join("source.mp4");
-        let project_file = dir.join("metadata.amvproj");
-        fs::write(&source_path, b"media source").unwrap();
-        let (media_type, metadata) = decode_ffprobe_metadata(
-            r#"{"streams":[{"codec_type":"video","codec_name":"h264","width":1280,"height":720,"avg_frame_rate":"24000/1001"}],"format":{"format_name":"mov,mp4","duration":"4.0"}}"#,
-        )
-        .unwrap();
-        let mut document = sample();
-        document.media.push(MediaReference {
-            id: Uuid::new_v4().to_string(),
-            path: source_path.to_string_lossy().into_owned(),
-            name: "source.mp4".into(),
-            media_type,
-            metadata: metadata.clone(),
-            missing: false,
-        });
-
-        save_project_to_path(&document, &project_file, ProjectWriteMode::CreateNew).unwrap();
-        let reopened = load_project_from_path(&project_file).unwrap();
-
-        assert_eq!(reopened.media[0].metadata, metadata);
-        assert_eq!(reopened.media[0].media_type, MediaType::Video);
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn projects_keep_separate_media_libraries() {
-        let dir = temp_dir();
-        let mut a = sample();
-        let mut b = sample();
-        a.media.push(MediaReference {
-            id: Uuid::new_v4().to_string(),
-            path: "C:\\a.mp4".into(),
-            name: "a.mp4".into(),
-            media_type: MediaType::Video,
-            metadata: None,
-            missing: false,
-        });
-        save_project_to_dir(&a, &dir).unwrap();
-        save_project_to_dir(&b, &dir).unwrap();
-        let loaded_a = load_project_from_path(&project_path(&dir, &a.id).unwrap()).unwrap();
-        let loaded_b = load_project_from_path(&project_path(&dir, &b.id).unwrap()).unwrap();
-        assert_eq!(loaded_a.media.len(), 1);
-        assert_eq!(loaded_b.media.len(), 0);
-        b.id = "../bad".into();
-        assert!(save_project_to_dir(&b, &dir).is_err());
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn failed_save_preserves_existing_document() {
-        let dir = temp_dir();
-        let document = sample();
-        save_project_to_dir(&document, &dir).unwrap();
-        let path = project_path(&dir, &document.id).unwrap();
-        let original = fs::read(&path).unwrap();
-        let mut invalid = document.clone();
-        invalid.name = "\n".into();
-        assert!(save_project_to_dir(&invalid, &dir).is_err());
-        assert_eq!(fs::read(&path).unwrap(), original);
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn failed_publication_preserves_previous_file_and_cleans_temp() {
-        let dir = temp_dir();
-        let document = sample();
-        save_project_to_dir(&document, &dir).unwrap();
-        let final_path = project_path(&dir, &document.id).unwrap();
-        let previous = fs::read(&final_path).unwrap();
-        let missing_temp = dir.join("missing-temporary-file.tmp");
-
-        assert!(publish_temp_file(&missing_temp, &final_path).is_err());
-        assert_eq!(fs::read(&final_path).unwrap(), previous);
-        assert!(!missing_temp.exists());
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn failed_publish_removes_temp_without_touching_destination_directory() {
-        let dir = temp_dir();
-        let document = sample();
-        let destination = project_path(&dir, &document.id).unwrap();
-        fs::create_dir(&destination).unwrap();
-        let sentinel = destination.join("preserve.txt");
-        fs::write(&sentinel, b"preserve").unwrap();
-
-        assert!(save_project_to_dir(&document, &dir).is_err());
-        assert_eq!(fs::read(sentinel).unwrap(), b"preserve");
-        assert!(fs::read_dir(&dir).unwrap().all(|entry| {
-            !entry
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .ends_with(".tmp")
-        }));
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn save_reports_filesystem_errors_without_overwriting_other_data() {
-        let dir = temp_dir();
-        let blocker = dir.join("not-a-directory");
-        fs::write(&blocker, b"keep me").unwrap();
-        let document = sample();
-        assert!(save_project_to_dir(&document, &blocker).is_err());
-        assert_eq!(fs::read(blocker).unwrap(), b"keep me");
-        cleanup(&dir);
-    }
 }

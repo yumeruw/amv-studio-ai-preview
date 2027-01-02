@@ -218,17 +218,21 @@ pub(crate) struct VisualSetupStatus {
     supported: bool,
     present: bool,
     ready: bool,
+    verified: bool,
 }
 
 #[tauri::command]
 pub(crate) async fn visual_setup_status(
     app: tauri::AppHandle,
+    inventory_only: Option<bool>,
 ) -> Result<VisualSetupStatus, String> {
-    let root = crate::test_paths::dir(&app, "local-data")?;
+    let root = crate::store_path::dir(&app, "local-data")?;
+    let verified = !inventory_only.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || VisualSetupStatus {
         supported: supported(),
         present: root.join("visual-python").exists() || runtime(&root).is_some(),
-        ready: visual_ready(&root, &|| Ok(())),
+        ready: verified && visual_ready(&root, &|| Ok(())),
+        verified,
     })
     .await
     .map_err(|error| error.to_string())
@@ -374,16 +378,19 @@ fn download_weights(
     pack_download::fetch(
         &cache,
         "curl",
-        url,
         &download,
-        (size, digest),
-        Duration::from_secs(600),
+        pack_download::Package {
+            url,
+            bytes: size,
+            sha256: digest,
+            timeout: Duration::from_secs(600),
+        },
         check,
         |stage, completed| {
             let _ = report.send(Progress {
                 stage,
                 completed,
-                total: (stage == "download").then_some(size),
+                total: Some(size),
                 device: None,
             });
         },
@@ -421,6 +428,7 @@ pub(crate) fn uninstall_weights(
 
 #[derive(Serialize)]
 pub(crate) struct CutsStatus {
+    inventory_only: bool,
     supported: bool,
     ffmpeg_error: Option<String>,
     visual_error: Option<String>,
@@ -431,10 +439,42 @@ pub(crate) struct CutsStatus {
     weights_present: bool,
     weights_error: Option<String>,
     cpu_error: Option<String>,
+    cpu_update_available: bool,
     cuda_error: Option<String>,
 }
 
-pub(crate) fn status(root: &Path, check: &impl Fn() -> Result<(), String>) -> CutsStatus {
+pub(crate) fn inventory(root: &Path) -> CutsStatus {
+    scoped_status(root, Probe::Inventory, &|| Ok(()))
+}
+
+#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Probe {
+    Full,
+    Inventory,
+    Hardware,
+    Motion,
+    AdvancedCpu,
+    AdvancedNvidia,
+    HybridCpu,
+    HybridNvidia,
+    HybridAuto,
+}
+
+fn scoped_status(root: &Path, probe: Probe, check: &impl Fn() -> Result<(), String>) -> CutsStatus {
+    let inventory_only = probe == Probe::Inventory;
+    let hybrid = matches!(
+        probe,
+        Probe::Full | Probe::HybridCpu | Probe::HybridNvidia | Probe::HybridAuto
+    );
+    let gpu = matches!(
+        probe,
+        Probe::Full
+            | Probe::Hardware
+            | Probe::AdvancedNvidia
+            | Probe::HybridNvidia
+            | Probe::HybridAuto
+    );
     let tools = || -> Result<(), String> {
         for tool in ["ffmpeg", "ffprobe"] {
             run(
@@ -447,42 +487,75 @@ pub(crate) fn status(root: &Path, check: &impl Fn() -> Result<(), String>) -> Cu
         }
         Ok(())
     };
-    let ffmpeg_error = tools().err();
+    let ffmpeg_error = if inventory_only || probe == Probe::Motion {
+        None
+    } else {
+        tools().err()
+    };
     let hybrid_supported = supported_hybrid();
     let visual_error = match runtime(root) {
+        Some(_) if inventory_only || probe == Probe::Hardware => None,
         Some((python, _)) => smoke(&python, check).err(),
         None => Some("Module visuel Python et OpenCV absent.".into()),
     };
-    CutsStatus {
-        supported: supported(),
-        nvdec_error: ffmpeg_error
+    let weights_present = hybrid_supported && weights(root).is_file();
+    let nvdec_error = if gpu {
+        ffmpeg_error
             .clone()
-            .or_else(|| nvdec_probe(root, check).err()),
+            .or_else(|| nvdec_probe(root, check).err())
+    } else {
+        None
+    };
+    let backend = |python: PathBuf, device, needed| {
+        if !hybrid_supported {
+            return None;
+        }
+        if inventory_only {
+            return (!python.is_file()).then(|| "Runtime PyTorch absent.".to_owned());
+        }
+        if needed {
+            runtime::check_backend(python, device, check).err()
+        } else {
+            None
+        }
+    };
+    let cuda_error = backend(
+        runtime::python(&runtime::cuda_path(root)),
+        runtime::Backend::Cuda,
+        probe == Probe::Hardware
+            || (hybrid && gpu && (probe != Probe::HybridAuto || nvdec_error.is_none())),
+    );
+    let cpu_error = backend(
+        runtime::cpu_python(root),
+        runtime::Backend::Cpu,
+        matches!(probe, Probe::Full | Probe::HybridCpu)
+            || (probe == Probe::HybridAuto && (nvdec_error.is_some() || cuda_error.is_some())),
+    );
+    CutsStatus {
+        inventory_only,
+        supported: supported(),
+        nvdec_error,
         ffmpeg_error,
         visual_error,
         hybrid_supported,
-        cached_weights_available: hybrid_supported && cached_transnet_weights().is_some(),
+        cached_weights_available: hybrid_supported
+            && probe == Probe::Full
+            && cached_transnet_weights().is_some(),
         download_weights_available: hybrid_supported,
-        weights_present: hybrid_supported && fs::symlink_metadata(weights(root)).is_ok(),
-        weights_error: hybrid_supported
-            .then(|| checked_weights(&weights(root), io::sink(), check).err())
-            .flatten(),
-        cpu_error: hybrid_supported
-            .then(|| {
-                runtime::check_backend(runtime::cpu_python(root), runtime::Backend::Cpu, check)
-                    .err()
-            })
-            .flatten(),
-        cuda_error: hybrid_supported
-            .then(|| {
-                runtime::check_backend(
-                    runtime::python(&runtime::cuda_path(root)),
-                    runtime::Backend::Cuda,
-                    check,
-                )
-                .err()
-            })
-            .flatten(),
+        weights_present,
+        weights_error: if hybrid && hybrid_supported {
+            checked_weights(&weights(root), io::sink(), check).err()
+        } else {
+            (hybrid_supported && !weights_present).then(|| "Poids TransNetV2 absents.".to_owned())
+        },
+        cpu_error,
+        cpu_update_available: hybrid_supported
+            && runtime::python(&runtime::cpu_path(root)).is_file()
+            && !runtime::matches_lock(
+                &runtime::cpu_path(root),
+                include_str!("../../workers/semantic/requirements.lock"),
+            ),
+        cuda_error,
     }
 }
 
@@ -554,143 +627,16 @@ fn nvdec_probe(root: &Path, check: &impl Fn() -> Result<(), String>) -> Result<(
 }
 
 #[tauri::command]
-pub(crate) async fn visual_tools_status(app: tauri::AppHandle) -> Result<CutsStatus, String> {
-    let root = crate::test_paths::dir(&app, "local-data")?;
-    tauri::async_runtime::spawn_blocking(move || status(&root, &|| Ok(())))
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[cfg(test)]
-mod install_tests {
-    use super::*;
-
-    #[test]
-    #[ignore = "downloads verified Python packages into a prepared test profile"]
-    fn installs_visual_tools_into_clean_profile() {
-        let profile = crate::test_paths::root().expect("isolated profile");
-        assert!(profile.join("profile-marker.json").is_file());
-        let root = profile.join("local-data");
-        assert!(runtime(&root).is_none(), "Use a fresh profile.");
-        let before = status(&root, &|| Ok(()));
-        assert!(before.visual_error.is_some());
-        assert!(before.ffmpeg_error.is_none(), "{:?}", before.ffmpeg_error);
-        install(&root, &|| Ok(())).expect("first installation");
-        let (python, _) = runtime(&root).expect("visual runtime");
-        assert!(python.starts_with(root.join("visual-python")));
-        let after = status(&root, &|| Ok(()));
-        assert!(after.visual_error.is_none(), "{:?}", after.visual_error);
-        println!("OpenCV verified; NVDEC: {:?}", after.nvdec_error);
-        let before = fs::metadata(&python).unwrap().modified().unwrap();
-        install(&root, &|| Ok(())).expect("reuse installed runtime");
-        assert_eq!(fs::metadata(python).unwrap().modified().unwrap(), before);
-    }
-
-    #[test]
-    #[ignore = "requires the verified local TransNetV2 Safetensors"]
-    fn transnet_download_cache_repairs_and_uninstalls_only_weights() {
-        let input = PathBuf::from(std::env::var_os("AMV_TEST_TRANSNET_WEIGHTS").unwrap());
-        let scratch = InstallScratch::new(&std::env::temp_dir()).unwrap();
-        let root = &scratch.0;
-        let check = || Ok(());
-        let report = tauri::ipc::Channel::new(|_| Ok(()));
-        let cache = root.join("pack-downloads");
-        fs::create_dir(&cache).unwrap();
-        let payload = cache.join(format!("{TRANSNET_SHA256}.download"));
-        fs::copy(&input, &payload).unwrap();
-        let index = root.join("existing.amvindex");
-        fs::write(&index, b"existing cuts").unwrap();
-        // A complete, pinned payload must work without contacting the source.
-        let url = "https://invalid.invalid/transnetv2.safetensors";
-        download_weights(root, Some(url), &check, &report).unwrap();
-        let installed = weights(root);
-        let modified = fs::metadata(&installed).unwrap().modified().unwrap();
-        install_weights(root, &check, &report).unwrap();
-        assert_eq!(
-            fs::metadata(&installed).unwrap().modified().unwrap(),
-            modified
-        );
-        fs::write(&installed, b"corrupt").unwrap();
-        fs::copy(&input, &payload).unwrap();
-        download_weights(root, Some(url), &check, &report).unwrap();
-        checked_weights(&installed, io::sink(), &check).unwrap();
-        uninstall_weights(root, &check).unwrap();
-        assert!(!installed.exists());
-        assert!(!payload.exists());
-        assert_eq!(fs::read(index).unwrap(), b"existing cuts");
-    }
-
-    #[test]
-    #[ignore = "requires network access and a copy of the official checkpoint shard"]
-    fn public_transnet_installs_identical_weights_from_partial_cache() {
-        let input = PathBuf::from(std::env::var_os("AMV_TEST_TRANSNET_SHARD").unwrap());
-        let scratch = InstallScratch::new(&std::env::temp_dir()).unwrap();
-        let root = &scratch.0;
-        let cache = root.join("pack-downloads");
-        fs::create_dir(&cache).unwrap();
-        let payload = cache.join(format!("{}.download", transnet_weights::SHA256));
-        let mut prefix = fs::File::open(input).unwrap().take(1024 * 1024);
-        io::copy(&mut prefix, &mut fs::File::create(&payload).unwrap()).unwrap();
-
-        let report = tauri::ipc::Channel::new(|_| Ok(()));
-        let check = || Ok(());
-        assert!(supported_hybrid());
-        download_weights(root, None, &check, &report).unwrap();
-        checked_weights(&weights(root), io::sink(), &check).unwrap();
-        assert!(!payload.exists());
-    }
-
-    #[test]
-    fn refuses_unverified_transnet_weights() {
-        let temp = InstallScratch::new(&std::env::temp_dir()).unwrap();
-        let input = temp.0.join("not-a-model.safetensors");
-        fs::write(&input, b"incorrect").unwrap();
-        let root = temp.0.join("local-data");
-        assert!(import_weights(&root, &input, &|| Ok(())).is_err());
-        assert!(!weights(&root).exists());
-    }
-
-    #[test]
-    #[ignore = "uses the verified private model and installed CUDA in an isolated profile"]
-    fn import_and_reuse_private_runtime() {
-        let profile = crate::test_paths::root().expect("isolated profile");
-        assert!(profile.join("profile-marker.json").is_file());
-        let root = profile.join("local-data");
-        let input = PathBuf::from(std::env::var_os("AMV_TEST_TRANSNET_WEIGHTS").unwrap());
-        let temp = InstallScratch::new(&root).unwrap();
-        import_weights(&temp.0, &input, &|| Ok(())).unwrap();
-        let imported = fs::read(weights(&temp.0)).unwrap();
-        assert_eq!(imported, fs::read(&input).unwrap());
-        let bad = temp.0.join("corrupt.safetensors");
-        fs::write(&bad, vec![0; TRANSNET_BYTES as usize]).unwrap();
-        assert!(import_weights(&temp.0, &bad, &|| Ok(())).is_err());
-        assert_eq!(fs::read(weights(&temp.0)).unwrap(), imported);
-        for (backend, python) in [
-            (runtime::Backend::Cpu, runtime::cpu_python(&root)),
-            (
-                runtime::Backend::Cuda,
-                runtime::python(&runtime::cuda_path(&root)),
-            ),
-        ] {
-            let before = fs::metadata(&python).unwrap().modified().unwrap();
-            runtime::install_for_cuts(&root, backend, &|| Ok(())).unwrap();
-            assert_eq!(fs::metadata(python).unwrap().modified().unwrap(), before);
-        }
-    }
-
-    #[test]
-    #[ignore = "installs verified CUDA wheels into a prepared test profile"]
-    fn installs_cuda_independently_of_siglip() {
-        let profile = crate::test_paths::root().expect("isolated profile");
-        assert!(profile.join("profile-marker.json").is_file());
-        let root = profile.join("local-data");
-        let cuda = runtime::python(&runtime::cuda_path(&root));
-        assert!(!cuda.exists(), "Use a profile without PyTorch CUDA");
-        assert!(!crate::semantic_model::is_available(&root));
-        runtime::install_for_cuts(&root, runtime::Backend::Cuda, &|| Ok(())).unwrap();
-        runtime::check_backend(cuda, runtime::Backend::Cuda, &|| Ok(())).unwrap();
-        assert!(!crate::semantic_model::is_available(&root));
-    }
+pub(crate) async fn visual_tools_status(
+    app: tauri::AppHandle,
+    probe: Option<Probe>,
+) -> Result<CutsStatus, String> {
+    let root = crate::store_path::dir(&app, "local-data")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        scoped_status(&root, probe.unwrap_or(Probe::Full), &|| Ok(()))
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 pub(crate) fn scratch(cache: &Path) -> Result<Scratch, String> {

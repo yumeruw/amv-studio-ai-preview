@@ -1,7 +1,22 @@
-export type AnalysisTaskStatus = { kind: 'shots' | 'music' | 'studio' | 'montage' | 'proxy'; label: string; ratio?: number; completed?: number; total?: number; cancel?: () => void };
-export type AnalysisNotice = { id: number; state: 'completed' | 'cancelled' | 'error'; message: string; details?: string };
+export type AnalysisTaskStatus = { kind: 'shots' | 'music' | 'studio' | 'montage' | 'proxy'; label: string; ratio?: number; completed?: number; total?: number; cancel?: () => void; shownInStudio?: boolean };
+export type AnalysisNotice = { id: number; state: 'completed' | 'cancelled' | 'error'; message: string; details?: string; shownInStudio?: boolean; shownInShots?: boolean };
 
 const current = new Map<string, AnalysisTaskStatus>();
+let tasks: [string, AnalysisTaskStatus][] = [];
+export const getAllAnalysisTasks = () => tasks;
+let history: (AnalysisNotice & { at: number })[] = [];
+export const getNoticeHistory = () => history;
+export function clearNoticeHistory() {
+  history = [];
+  for (const listener of noticeListeners) listener();
+}
+export function recordNotice(input: Omit<AnalysisNotice, 'id'>, visible = false) {
+  const entry = { ...input, id: ++nextNoticeId };
+  if (visible) notice = entry;
+  history = [{ ...entry, at: Date.now() }, ...history.slice(0, 49)];
+  for (const listener of noticeListeners) listener();
+  return entry.id;
+}
 const listeners = new Set<() => void>();
 const noticeListeners = new Set<() => void>();
 let notice: AnalysisNotice | null = null;
@@ -11,6 +26,7 @@ let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 export function setAnalysisTask(key: string, status: AnalysisTaskStatus | null) {
   if (status) current.set(key, status);
   else current.delete(key);
+  tasks = [...current.entries()];
   for (const listener of listeners) listener();
 }
 
@@ -31,12 +47,10 @@ export function batchProgress(completed: number, currentRatio: number | undefine
 
 export function publishAnalysisNotice(input: Omit<AnalysisNotice, 'id'>, durationMs?: number) {
   if (noticeTimer !== undefined) clearTimeout(noticeTimer);
-  notice = { ...input, id: ++nextNoticeId };
-  for (const listener of noticeListeners) listener();
-  if (durationMs !== undefined && durationMs > 0) {
-    const id = notice.id;
-    noticeTimer = setTimeout(() => dismissAnalysisNotice(id), durationMs);
-  }
+  const id = recordNotice(input, true);
+  const delay = durationMs ?? (input.state === 'error' ? 0 : 4500);
+  if (delay > 0) noticeTimer = setTimeout(() => dismissAnalysisNotice(id), delay);
+  return id;
 }
 
 export function dismissAnalysisNotice(id: number) {

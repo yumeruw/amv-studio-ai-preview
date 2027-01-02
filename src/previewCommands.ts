@@ -1,9 +1,14 @@
+import { resolveEditorCommand } from './editorShortcuts.js';
 import type { ExactFrameRate } from './projectApi';
 
 export type PreviewCommand =
   | 'toggle-playback'
   | 'previous-frame'
   | 'next-frame'
+  | 'previous-cut'
+  | 'next-cut'
+  | 'previous-marker'
+  | 'next-marker'
   | 'seek-backward-5'
   | 'seek-forward-5';
 
@@ -32,9 +37,8 @@ export const shouldIgnorePreviewShortcut = ({
   activeElementInEditorScope = false,
   timelineGestureActive = false,
 }: PreviewShortcutDispatchContext): boolean => {
-  if (repeat || defaultPrevented || targetIsEditing || activeElementIsEditing) return true;
+  if (repeat || defaultPrevented || targetIsEditing || activeElementIsEditing || timelineGestureActive) return true;
   if (command === 'toggle-playback') {
-    if (timelineGestureActive) return true;
     if (targetInEditorScope || activeElementInEditorScope) return false;
   }
   return targetIsInteractive || activeElementIsInteractive;
@@ -144,20 +148,17 @@ export const previewHoldFrameStride = (heldMilliseconds: number): number =>
 export const PREVIEW_PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const;
 
 export const resolvePreviewShortcut = (
-  key: string,
+  input: string | KeyboardEvent,
   shiftKey = false,
   hasOtherModifier = false,
 ): PreviewCommand | null => {
   if (hasOtherModifier) return null;
-  if (key === ' ' || key === 'Spacebar') return 'toggle-playback';
-  if (key === 'ArrowLeft') return shiftKey ? 'seek-backward-5' : 'previous-frame';
-  if (key === 'ArrowRight') return shiftKey ? 'seek-forward-5' : 'next-frame';
-  if (shiftKey) return null;
-
-  switch (key.toLowerCase()) {
-    case 'j': return 'seek-backward-5';
-    case 'k': return 'toggle-playback';
-    case 'l': return 'seek-forward-5';
+  const command = resolveEditorCommand(typeof input === 'string' ? { key: input, shiftKey } : input);
+  switch (command) {
+    case 'toggle-playback': case 'previous-frame': case 'next-frame':
+    case 'previous-marker': case 'next-marker':
+    case 'previous-cut': case 'next-cut': case 'seek-backward-5': case 'seek-forward-5':
+      return command;
     default: return null;
   }
 };

@@ -4,7 +4,7 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     process::Command,
-    sync::Mutex,
+    sync::{LazyLock, Mutex},
     time::{Duration, SystemTime},
 };
 
@@ -36,9 +36,12 @@ pub(crate) struct ModelFile {
     sha256: String,
 }
 
-pub(crate) fn model() -> Model {
-    serde_json::from_str(include_str!("../../workers/semantic/model.json"))
-        .expect("checked-in SigLIP 2 manifest")
+pub(crate) fn model() -> &'static Model {
+    static MODEL: LazyLock<Model> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../workers/semantic/model.json"))
+            .expect("checked-in SigLIP 2 manifest")
+    });
+    &MODEL
 }
 
 #[derive(Clone, Serialize)]
@@ -55,6 +58,8 @@ pub(crate) struct ModelStatus {
     supported: bool,
     installed: bool,
     cuda_installed: bool,
+    update_available: bool,
+    cuda_update_available: bool,
     model_bytes: u64,
     revision: String,
 }
@@ -83,11 +88,42 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        if let Err(error) = fs::remove_dir_all(&self.0) {
+            if error.kind() == io::ErrorKind::NotFound {
+                return;
+            }
+            // A Windows process may keep its working directory open briefly
+            // after releasing all input files. Never wait on the caller's path,
+            // or recursively delete anything newly written during a retry.
+            #[cfg(windows)]
+            if matches!(error.raw_os_error(), Some(5 | 32 | 145)) {
+                let path = self.0.clone();
+                if std::thread::Builder::new()
+                    .name("amv-scratch".into())
+                    .spawn(move || {
+                        for delay in [80, 320, 1000] {
+                            std::thread::sleep(Duration::from_millis(delay));
+                            match fs::remove_dir(&path) {
+                                Ok(()) => return,
+                                Err(e) if e.kind() == io::ErrorKind::NotFound => return,
+                                Err(e) if delay == 1000 => {
+                                    eprintln!("Failed to release analysis workspace: {e}")
+                                }
+                                Err(_) => {}
+                            }
+                        }
+                    })
+                    .is_ok()
+                {
+                    return;
+                }
+            }
+            eprintln!("Failed to release analysis workspace: {error}");
+        }
     }
 }
 
-fn path(root: &Path) -> PathBuf {
+pub(crate) fn path(root: &Path) -> PathBuf {
     root.join("semantic-siglip2")
 }
 
@@ -102,37 +138,82 @@ fn supported() -> bool {
     ))
 }
 
-pub(crate) fn status(root: &Path) -> ModelStatus {
-    let model = model();
-    let cuda_installed = cuda_installed(root);
-    let root = path(root);
-    let installed = python(&root).is_file()
+fn installed(root: &Path, model: &Model) -> bool {
+    python(root).is_file()
         && model.files.iter().all(|file| {
             fs::symlink_metadata(root.join("model").join(&file.name))
                 .is_ok_and(|metadata| metadata.is_file() && metadata.len() == file.bytes)
-        });
+        })
+}
+
+pub(crate) fn status(root: &Path) -> ModelStatus {
+    let model = model();
+    let cuda_installed = cuda_installed(root);
+    let cuda_update_available =
+        cuda_installed && !runtime::matches_lock(&runtime::cuda_path(root), CUDA_LOCK);
+    let root = path(root);
+    let installed = installed(&root, model);
     ModelStatus {
         supported: supported(),
         installed,
         cuda_installed,
+        update_available: installed && !runtime::matches_lock(&root, LOCK),
+        cuda_update_available,
         model_bytes: model.files.iter().map(|file| file.bytes).sum(),
-        revision: model.revision,
+        revision: model.revision.clone(),
     }
 }
 
 pub(crate) fn is_available(root: &Path) -> bool {
-    status(root).installed
+    installed(&path(root), model())
 }
 
-pub(crate) fn verify(
+fn verify_file(
     root: &Path,
     file: &ModelFile,
     check: &impl Fn() -> Result<(), String>,
+    progress: impl Fn(u64),
 ) -> Result<(), String> {
-    pack_download::verify(&root.join(&file.name), file.bytes, &file.sha256, check)
+    pack_download::verify_with_progress(
+        &root.join(&file.name),
+        file.bytes,
+        &file.sha256,
+        check,
+        progress,
+    )
 }
 
-fn verify_model(root: &Path, check: &impl Fn() -> Result<(), String>) -> Result<Stamps, String> {
+pub(crate) fn verify_files(
+    root: &Path,
+    model: &Model,
+    check: &impl Fn() -> Result<(), String>,
+    report: Option<&Channel<Progress>>,
+) -> Result<(), String> {
+    let total = model.files.iter().map(|file| file.bytes).sum();
+    let mut completed = 0;
+    for file in &model.files {
+        verify_file(root, file, check, |bytes| {
+            if let Some(report) = report
+                && (completed == 0 || bytes != 0)
+            {
+                let _ = report.send(Progress {
+                    stage: "verify",
+                    completed: completed + bytes,
+                    total: Some(total),
+                    device: None,
+                });
+            }
+        })?;
+        completed += file.bytes;
+    }
+    Ok(())
+}
+
+fn verify_model(
+    root: &Path,
+    check: &impl Fn() -> Result<(), String>,
+    report: Option<&Channel<Progress>>,
+) -> Result<Stamps, String> {
     let model = model();
     let stamps = || -> Result<Stamps, String> {
         model
@@ -156,9 +237,7 @@ fn verify_model(root: &Path, check: &impl Fn() -> Result<(), String>) -> Result<
     {
         return Ok(before);
     }
-    for file in &model.files {
-        verify(root, file, check)?;
-    }
+    verify_files(root, model, check, report)?;
     if stamps()? != before {
         return Err("Le modèle a changé pendant sa vérification.".into());
     }
@@ -178,9 +257,16 @@ pub(crate) fn install(
     let destination = path(root);
     let existing_model = destination.join("model");
     stage(report, "verify");
-    if verify_model(&existing_model, check).is_ok()
-        && smoke_model(root, &destination, Backend::Cpu, &existing_model, check).is_ok()
-    {
+    // Explicit repair must rehash even if the cached file dates match.
+    *VERIFIED_MODEL.lock().map_err(|e| e.to_string())? = None;
+    let current_runtime = runtime::matches_lock(&destination, LOCK);
+    let valid_weights = verify_model(&existing_model, check, Some(report)).is_ok();
+    check()?;
+    let test_cpu = |model_dir: &Path| {
+        stage(report, "test_model");
+        smoke_model(root, &destination, Backend::Cpu, model_dir, check).is_ok()
+    };
+    if current_runtime && valid_weights && test_cpu(&existing_model) {
         return Ok(());
     }
     check()?;
@@ -188,18 +274,40 @@ pub(crate) fn install(
     let model = model();
     let model_dir = staged.0.join("model");
     fs::create_dir(&model_dir).map_err(|e| e.to_string())?;
-    download_model(root, &model, &model_dir, &existing_model, check, report)?;
-    stage(report, "runtime");
+    if valid_weights {
+        // The entire pack has just passed verify_model. Reuse it without
+        // hashing another 1.5 GB or downloading it again for a runtime update.
+        for file in &model.files {
+            check()?;
+            pack_download::stage(
+                &existing_model.join(&file.name),
+                &model_dir.join(&file.name),
+            )?;
+        }
+    } else {
+        download_model(root, model, &model_dir, &existing_model, check, report)?;
+    }
+    if current_runtime && !valid_weights && test_cpu(&model_dir) {
+        check()?;
+        crate::analysis_worker::SEMANTIC.retire();
+        let replacement = Scratch(model_dir);
+        runtime::publish_environment(&replacement, existing_model)?;
+        clear_downloads(root, model);
+        return Ok(());
+    }
+    check()?;
     let lock = staged.0.join("requirements.lock");
     fs::write(&lock, LOCK).map_err(|e| e.to_string())?;
-    runtime::prepare(root, &staged.0, &lock, Backend::Cpu, check)?;
-    stage(report, "verify");
+    runtime::prepare(root, &staged.0, &lock, Backend::Cpu, check, &|step| {
+        stage(report, step)
+    })?;
+    stage(report, "test_model");
     smoke_model(root, &staged.0, Backend::Cpu, &model_dir, check)?;
     check()?;
     crate::analysis_worker::SEMANTIC.retire();
     crate::analysis_worker::CUTS.retire();
     runtime::publish_environment(&staged, destination)?;
-    clear_downloads(root, &model);
+    clear_downloads(root, model);
     Ok(())
 }
 
@@ -224,7 +332,15 @@ pub(crate) fn download_model(
     let mut downloaded = 0;
     for file in &model.files {
         let target = model_dir.join(&file.name);
-        if verify(existing, file, check).is_ok() {
+        let update = |stage, bytes| {
+            let _ = report.send(Progress {
+                stage,
+                completed: downloaded + bytes,
+                total: Some(total),
+                device: None,
+            });
+        };
+        if verify_file(existing, file, check, |read| update("verify", read)).is_ok() {
             pack_download::stage(&existing.join(&file.name), &target)?;
         } else {
             check()?;
@@ -235,23 +351,15 @@ pub(crate) fn download_model(
             pack_download::fetch(
                 &root.join("pack-downloads"),
                 "curl",
-                &url,
                 &target,
-                (file.bytes, &file.sha256),
-                Duration::from_secs(1800),
-                check,
-                |stage, bytes| {
-                    let _ = report.send(Progress {
-                        stage,
-                        completed: if stage == "download" {
-                            downloaded + bytes
-                        } else {
-                            0
-                        },
-                        total: (stage == "download").then_some(total),
-                        device: None,
-                    });
+                pack_download::Package {
+                    url: &url,
+                    bytes: file.bytes,
+                    sha256: &file.sha256,
+                    timeout: Duration::from_secs(1800),
                 },
+                check,
+                update,
             )?;
         }
         downloaded += file.bytes;
@@ -270,7 +378,7 @@ pub(crate) fn uninstall(root: &Path) -> Result<(), String> {
     crate::analysis_worker::SEMANTIC.retire();
     crate::analysis_worker::CUTS.retire();
     *VERIFIED_MODEL.lock().map_err(|e| e.to_string())? = None;
-    clear_downloads(root, &model());
+    clear_downloads(root, model());
     match fs::remove_dir_all(path(root)) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -294,19 +402,21 @@ pub(crate) fn install_cuda(
     let destination = runtime::cuda_path(root);
     let model_dir = path(root).join("model");
     stage(&report, "verify");
-    verify_model(&model_dir, check)?;
-    if python(&destination).is_file()
-        && smoke_model(root, &destination, Backend::Cuda, &model_dir, check).is_ok()
-    {
-        return Ok(());
+    verify_model(&model_dir, check, Some(&report))?;
+    if runtime::matches_lock(&destination, CUDA_LOCK) && python(&destination).is_file() {
+        stage(&report, "test_model");
+        if smoke_model(root, &destination, Backend::Cuda, &model_dir, check).is_ok() {
+            return Ok(());
+        }
     }
     check()?;
     let staged = Scratch::new(root)?;
     let lock = staged.0.join("requirements.lock");
     fs::write(&lock, CUDA_LOCK).map_err(|e| e.to_string())?;
-    stage(&report, "runtime");
-    runtime::prepare(root, &staged.0, &lock, Backend::Cuda, check)?;
-    stage(&report, "verify");
+    runtime::prepare(root, &staged.0, &lock, Backend::Cuda, check, &|step| {
+        stage(&report, step)
+    })?;
+    stage(&report, "test_model");
     smoke_model(root, &staged.0, Backend::Cuda, &model_dir, check)?;
     check()?;
     crate::analysis_worker::SEMANTIC.retire();
@@ -385,12 +495,10 @@ fn inference_command(
     Ok(command)
 }
 
-pub(crate) fn infer(
+pub(crate) fn infer_text(
     root: &Path,
     scratch: &Path,
-    operation: &str,
-    request: &impl Serialize,
-    count: usize,
+    text: &str,
     check: &impl Fn() -> Result<(), String>,
     report: Channel<Progress>,
 ) -> Result<Vec<Vec<f32>>, String> {
@@ -398,9 +506,7 @@ pub(crate) fn infer(
     infer_into(
         root,
         scratch,
-        operation,
-        request,
-        count,
+        Inference::Text(text),
         check,
         report,
         &mut vectors,
@@ -408,24 +514,22 @@ pub(crate) fn infer(
     Ok(vectors)
 }
 
-pub(crate) fn infer_into(
+struct ModelWorker {
+    device: &'static str,
+    key: Vec<std::ffi::OsString>,
+    command: Command,
+}
+
+fn worker_spec(
     root: &Path,
-    scratch: &Path,
-    operation: &str,
-    request: &impl Serialize,
-    count: usize,
     check: &impl Fn() -> Result<(), String>,
-    report: Channel<Progress>,
-    vectors: &mut Vec<Vec<f32>>,
-) -> Result<(), String> {
-    let _runtime = runtime::reserve()?;
-    crate::analysis_worker::TAGGER.retire();
-    if !status(root).installed {
+) -> Result<ModelWorker, String> {
+    if !is_available(root) {
         return Err("Installez SigLIP 2 dans Paramètres → Compréhension des images.".into());
     }
     let model_root = path(root);
     let model_dir = model_root.join("model");
-    let stamps = verify_model(&model_dir, check)?;
+    let stamps = verify_model(&model_dir, check, None)?;
     let (runtime_root, backend) = if cuda_installed(root) {
         (runtime::cuda_path(root), Backend::Cuda)
     } else {
@@ -437,26 +541,76 @@ pub(crate) fn infer_into(
         python.as_os_str().to_owned(),
         format!("{stamps:?}").into(),
     ];
+    let mut command = python_command(&python);
+    command
+        .env("OPENBLAS_NUM_THREADS", "1")
+        .args(["-I", "-B", "worker.py"])
+        .arg(&model_dir)
+        .args(["--serve", backend.name()]);
+    Ok(ModelWorker {
+        key,
+        command,
+        device: backend.name(),
+    })
+}
+
+fn start_worker(cache: &Path, mut command: Command) -> Result<(Command, Scratch), String> {
+    let worker = Scratch::new(cache)?;
+    for (name, contents) in [
+        ("worker.py", WORKER),
+        ("torch_device.py", DEVICE_WORKER),
+        ("analysis_protocol.py", crate::analysis_worker::PROTOCOL),
+    ] {
+        fs::write(worker.0.join(name), contents).map_err(|e| e.to_string())?;
+    }
+    command.current_dir(&worker.0);
+    Ok((command, worker))
+}
+
+pub(crate) fn prepare_imports(
+    root: &Path,
+    cache: &Path,
+    check: &impl Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    let ModelWorker { key, command, .. } = worker_spec(root, check)?;
+    check()?;
+    crate::analysis_worker::SEMANTIC.preload(key, || start_worker(cache, command))
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum Inference<'a> {
+    Text(&'a str),
+    Images(&'a [String]),
+}
+
+pub(crate) fn infer_into(
+    root: &Path,
+    scratch: &Path,
+    request: Inference<'_>,
+    check: &impl Fn() -> Result<(), String>,
+    report: Channel<Progress>,
+    vectors: &mut Vec<Vec<f32>>,
+) -> Result<(), String> {
+    // The wire format has no separate length field. Waiting for more vectors
+    // than the worker was asked to emit would stall the request.
+    let (operation, count) = match &request {
+        Inference::Text(_) => ("text", 1),
+        Inference::Images(images) => ("images", images.len()),
+    };
+    let _runtime = runtime::reserve()?;
+    crate::analysis_worker::TAGGER.retire();
+    let ModelWorker {
+        key,
+        command,
+        device,
+    } = worker_spec(root, check)?;
+    if device == Backend::Cuda.name() {
+        crate::analysis_worker::CUTS.retire();
+    }
     crate::analysis_worker::SEMANTIC.request(
         key,
-        || {
-            let worker = Scratch::new(scratch.parent().unwrap_or(scratch))?;
-            for (name, contents) in [
-                ("worker.py", WORKER),
-                ("torch_device.py", DEVICE_WORKER),
-                ("analysis_protocol.py", crate::analysis_worker::PROTOCOL),
-            ] {
-                fs::write(worker.0.join(name), contents).map_err(|e| e.to_string())?;
-            }
-            let mut command = python_command(&python);
-            command
-                .current_dir(&worker.0)
-                .env("OPENBLAS_NUM_THREADS", "1")
-                .args(["-I", "-B", "worker.py"])
-                .arg(&model_dir)
-                .args(["--serve", backend.name()]);
-            Ok((command, worker))
-        },
+        || start_worker(scratch.parent().unwrap_or(scratch), command),
         &(operation, scratch, request),
         Duration::from_secs(3600),
         check,
@@ -471,7 +625,7 @@ pub(crate) fn infer_into(
                         stage: "inference",
                         completed: offset as u64 + 1,
                         total: Some(count as u64),
-                        device: Some(backend.name()),
+                        device: Some(device),
                     });
                 }
             }
@@ -481,10 +635,8 @@ pub(crate) fn infer_into(
 }
 
 pub(crate) fn decode_vector(buffer: &[u8; DIMENSIONS * 4]) -> io::Result<Vec<f32>> {
-    let vector: Vec<_> = buffer
-        .chunks_exact(4)
-        .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
-        .collect();
+    let (values, _) = buffer.as_chunks::<4>();
+    let vector: Vec<_> = values.iter().copied().map(f32::from_le_bytes).collect();
     let norm: f32 = vector.iter().map(|value| value * value).sum();
     if !(0.98..=1.02).contains(&norm) {
         return Err(io::Error::other("Vecteur SigLIP 2 invalide."));

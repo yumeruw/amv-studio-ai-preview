@@ -1,3 +1,4 @@
+import { projectFramesToSeconds } from './frameRate.js';
 import type { ClipAudioSettings, MediaReference, ProjectDocument, TimelineClip, TimelineTrack, TrackAudioSettings } from './projectApi';
 
 export const MIN_TRACK_GAIN_DB = -60;
@@ -101,6 +102,18 @@ export const timelineTimeAtClock = (
   baseTime + Math.max(0, nowMilliseconds - startedAtMilliseconds) * playbackRate / 1000,
   duration,
 );
+
+export function timelineMarkerTarget(project: ProjectDocument, time: number, direction: -1 | 1) {
+  const end = timelineDurationSeconds(project);
+  let nearest: number | undefined;
+  for (const { frame } of project.timeline.markers ?? []) {
+    if (!Number.isSafeInteger(frame) || frame < 0) continue;
+    const position = projectFramesToSeconds(frame, project.fps);
+    if (position > end + 1e-7 || direction * (position - time) <= 1e-7) continue;
+    if (nearest === undefined || direction * (position - nearest) < 0) nearest = position;
+  }
+  return nearest;
+}
 
 /** Previous cut restarts the current interval, then steps back when already at its start. */
 export const timelineCutTarget = (project: ProjectDocument, time: number, direction: -1 | 1): number => {

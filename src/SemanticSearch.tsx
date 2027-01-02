@@ -1,24 +1,24 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { cancelSemanticJob, errorMessage, runSemanticJob } from './projectApi';
 import type { IndexedVideoSource, SemanticFilters, SemanticMatch, SemanticMotion, SemanticOperation } from './projectApi';
 import { useLocale } from './LocaleProvider';
 import { createLocalizer } from './localization';
 import { searchMessages } from './searchMessages';
-import { needsContentAnalysis } from './shotIndexProgress';
+import { needsContentAnalysis, shotSourceKey } from './shotIndexProgress';
+import { readablePath } from './mediaImport';
 import OperationErrorContent from './OperationErrorContent';
 
 const PAGE_SIZE = 12;
 const motions: readonly SemanticMotion[] = ['static', 'pan_left', 'pan_right', 'tilt_up', 'tilt_down', 'zoom_in', 'zoom_out', 'shake'];
 type SearchOperation = Extract<SemanticOperation, { kind: 'text' | 'similar' }>;
-const EMPTY_LIBRARY: IndexedVideoSource[] = [];
-
-export default function SemanticSearch({ sessionId, source, startUs, disabled, indexing = false, library = EMPTY_LIBRARY, onIndexSources, onSelect }: {
+export default function SemanticSearch({ sessionId, source, startUs, disabled, indexing = false, library, catalogueVersion, onIndexSources, onSelect }: {
   sessionId: string;
   source?: string;
   startUs?: number;
   disabled: boolean;
   indexing?: boolean;
-  library?: IndexedVideoSource[];
+  library: IndexedVideoSource[];
+  catalogueVersion: number;
   onIndexSources: (sources: string[]) => void;
   onSelect: (source: string, startUs: number) => void;
 }) {
@@ -31,23 +31,32 @@ export default function SemanticSearch({ sessionId, source, startUs, disabled, i
   const [message, setMessage] = useState('');
   const [error, setError] = useState<string>();
   const [active, setActive] = useState(false);
-  const request = useRef<string | undefined>(undefined);
-  useEffect(() => () => {
-    const id = request.current;
-    request.current = undefined;
-    if (id) void cancelSemanticJob(id).catch(() => {});
-  }, []);
+  const request = useRef<{ id: string; cancelled: boolean } | undefined>(undefined);
+  // Opening one result also refreshes its library row. Invalidate the ranking
+  // on a catalogue mutation or session switch, not on ordinary navigation.
+  useLayoutEffect(() => {
+    setActive(false);
+    setResults((previous) => previous.length ? [] : previous);
+    setMessage('');
+    setError(undefined);
+    return () => {
+      const current = request.current;
+      request.current = undefined;
+      if (current && !current.cancelled) void cancelSemanticJob(current.id).catch(() => {});
+    };
+  }, [sessionId, catalogueVersion]);
 
   const run = async (operation: SearchOperation) => {
     if (request.current) return;
-    const id = crypto.randomUUID();
-    request.current = id;
+    const pending = { id: crypto.randomUUID(), cancelled: false };
+    request.current = pending;
     setActive(true);
+    setResults([]);
     setMessage('');
     setError(undefined);
     try {
-      const output = await runSemanticJob(id, operation, sessionId);
-      if (request.current !== id) return;
+      const output = await runSemanticJob(pending.id, operation, sessionId);
+      if (request.current !== pending || pending.cancelled) return;
       if (output.kind !== 'matches') throw new Error(t('unexpected'));
       setResults(output.scenes);
       setPage(0);
@@ -57,9 +66,9 @@ export default function SemanticSearch({ sessionId, source, startUs, disabled, i
         ...(output.scenes.length === 2000 ? [t('truncated')] : []),
       ].join(' · ') : t('noIndexed'));
     } catch (cause) {
-      if (request.current === id) setError(errorMessage(cause, ''));
+      if (request.current === pending && !pending.cancelled) setError(errorMessage(cause, ''));
     } finally {
-      if (request.current === id) {
+      if (request.current === pending) {
         request.current = undefined;
         setActive(false);
       }
@@ -67,20 +76,21 @@ export default function SemanticSearch({ sessionId, source, startUs, disabled, i
   };
   const locked = disabled || Boolean(active) || indexing;
   const pages = Math.ceil(results.length / PAGE_SIZE);
-  const { ready, missing, embedded, cutCount } = useMemo(() => {
-    const ready = library.filter((entry) => entry.status === 'ready');
+  const { readySources, missing, embedded, cutCount } = useMemo(() => {
+    const ready = library.filter((entry) => entry.status === 'ready' && entry.authorized && !entry.retired);
     return {
-      ready,
+      readySources: new Map(ready.map((entry) => [shotSourceKey(entry.source), entry.source])),
       missing: ready.filter(needsContentAnalysis).map((entry) => entry.source),
       embedded: ready.reduce((sum, entry) => sum + entry.semantic_count, 0),
       cutCount: ready.reduce((sum, entry) => sum + entry.count, 0),
     };
   }, [library]);
+  const activeSource = source && readySources.get(shotSourceKey(source));
   return <details className="semantic-search">
     <summary>{t('summary', { done: embedded, total: cutCount })}</summary>
     <p className="semantic-prerequisite">{t('prerequisite')}</p>
     <div className="analysis-controls">
-      <button type="button" disabled={locked || !missing.length} title={!ready.length ? t('noReadySource') : !missing.length ? t('current') : undefined}
+      <button type="button" disabled={locked || !missing.length} title={!readySources.size ? t('noReadySource') : !missing.length ? t('current') : undefined}
         onClick={() => onIndexSources(missing)}>{t('analyzeMissing')}</button>
     </div>
     <form className="analysis-controls" onSubmit={(event) => {
@@ -90,11 +100,11 @@ export default function SemanticSearch({ sessionId, source, startUs, disabled, i
       <input aria-label={t('shotDescription')} placeholder={t('shotExample')} maxLength={400}
         className="semantic-query" value={query} disabled={locked} onChange={(event) => setQuery(event.currentTarget.value)} />
       <button disabled={locked || !query.trim()}>{t('search')}</button>
-      <button type="button" disabled={locked || !source} onClick={() => {
-        if (source) onIndexSources([source]);
+      <button type="button" disabled={locked || !activeSource} onClick={() => {
+        if (activeSource) onIndexSources([activeSource]);
       }}>{t('analyzeSource')}</button>
-      <button type="button" disabled={locked || !source || startUs === undefined} onClick={() => {
-        if (source && startUs !== undefined) void run({ kind: 'similar', source, start_us: startUs, filters });
+      <button type="button" disabled={locked || !activeSource || startUs === undefined} onClick={() => {
+        if (activeSource && startUs !== undefined) void run({ kind: 'similar', source: activeSource, start_us: startUs, filters });
       }}>{t('similarShots')}</button>
     </form>
     <div className="analysis-controls">
@@ -112,14 +122,17 @@ export default function SemanticSearch({ sessionId, source, startUs, disabled, i
       {t('searching')}
       <progress aria-label={t('searching')} />
       <button type="button" onClick={() => {
-        if (request.current) void cancelSemanticJob(request.current).catch(() => {});
+        const current = request.current;
+        if (!current || current.cancelled) return;
+        current.cancelled = true;
+        void cancelSemanticJob(current.id).catch(() => {});
       }}>{t('cancel')}</button>
     </div>}
     {message && <p role="status">{message}</p>}
     {error !== undefined && <div role="alert"><OperationErrorContent error={error} fallback={t('error')} /></div>}
     {!!pages && <div className="semantic-results">
       <ul>{results.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map((match) => <li key={`${match.source}:${match.start_us}`}>
-        <button type="button" disabled={locked} title={match.source} onClick={() => onSelect(match.source, match.start_us)}>
+        <button type="button" disabled={locked} title={readablePath(match.source)} onClick={() => onSelect(match.source, match.start_us)}>
           {match.source.split(/[\\/]/).pop()} · {seconds(match.start_us / 1e6)}
         </button>
       </li>)}</ul>

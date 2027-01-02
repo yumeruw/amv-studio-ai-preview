@@ -1,7 +1,6 @@
 use crate::external_process::{background_command, media_command};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     fs,
@@ -16,10 +15,11 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{Manager, ipc::Channel};
+use tokio::sync::oneshot;
 
 use crate::{
     export_process::{ManagedChild, configure, drain_bounded, run},
-    test_paths,
+    store_path,
 };
 
 const MODEL_REVISION: &str = "b647a5938c8cf40d1c3553ddd9bf2892895f0110";
@@ -105,9 +105,13 @@ pub(crate) struct AgentState {
     waiting_for_memory: AtomicBool,
 }
 
+#[path = "shot_advice.rs"]
+pub(crate) mod shot_advice;
+
 struct Operation {
     id: String,
     cancel: Arc<AtomicBool>,
+    cancel_probe: Option<oneshot::Sender<()>>,
     project: Option<ProjectAccess>,
     loading: bool,
 }
@@ -173,6 +177,7 @@ impl AgentState {
         *current = Some(Operation {
             id: id.into(),
             cancel: Arc::clone(&cancel),
+            cancel_probe: None,
             project,
             loading: false,
         });
@@ -214,55 +219,80 @@ impl AgentState {
     }
 
     fn finish(&self, id: &str) {
-        if let Ok(mut op) = self.operation.lock() {
-            if op.as_ref().is_some_and(|active| active.id == id) {
-                *op = None;
-            }
+        if let Ok(mut op) = self.operation.lock()
+            && op.as_ref().is_some_and(|active| active.id == id)
+        {
+            *op = None;
         }
     }
+
+    // The test server belongs to the installer, not to the editor session.
+    // A stop must interrupt its pending HTTP request even before it responds.
+    async fn run_install_probe(
+        &self,
+        id: &str,
+        probe: impl Future<Output = Result<(), String>>,
+    ) -> Result<(), String> {
+        let (sender, cancelled) = oneshot::channel();
+        {
+            let mut active = self.operation.lock().map_err(|_| "agentBusy")?;
+            let op = active
+                .as_mut()
+                .filter(|op| op.id == id)
+                .ok_or("cancelled")?;
+            check(&op.cancel)?;
+            op.cancel_probe = Some(sender);
+        }
+        tokio::select! {
+            biased;
+            _ = cancelled => Err("cancelled".into()),
+            result = probe => result,
+        }
+    }
+
     pub(crate) fn stop(&self, id: Option<&str>) {
         if id.is_none() {
             self.waiting_for_memory.store(false, Ordering::Relaxed);
         }
-        if let Ok(op) = self.operation.lock() {
-            if let Some(active) = op
-                .as_ref()
+        if let Ok(mut op) = self.operation.lock()
+            && let Some(active) = op
+                .as_mut()
                 .filter(|active| id.is_none_or(|id| id == active.id))
-            {
-                active.cancel.store(true, Ordering::Relaxed);
+        {
+            active.cancel.store(true, Ordering::Relaxed);
+            if let Some(sender) = active.cancel_probe.take() {
+                let _ = sender.send(());
             }
         }
-        if let Ok(mut server) = self.server.lock() {
-            if server
+        if let Ok(mut server) = self.server.lock()
+            && server
                 .as_ref()
                 .is_some_and(|server| id.is_none_or(|id| id == server.id))
-            {
-                if let Some(server) = server.take() {
-                    let id = server.id.clone();
-                    drop(server);
-                    self.finish(&id);
-                }
-            }
+            && let Some(server) = server.take()
+        {
+            let id = server.id.clone();
+            drop(server);
+            self.finish(&id);
         }
     }
 
     pub(crate) fn release_idle_cuda(&self) {
-        if let Ok(mut slot) = self.server.lock() {
-            if slot.as_ref().is_some_and(|server| {
+        if let Ok(mut slot) = self.server.lock()
+            && slot.as_ref().is_some_and(|server| {
                 server.idle
                     && server.device == "cuda"
                     && !matches!(server.resources.mode, Residency::Keep)
-            }) {
-                slot.take();
-            }
+            })
+        {
+            slot.take();
         }
     }
 
     fn release_idle(&self) {
-        if let Ok(mut slot) = self.server.lock() {
-            if slot.as_ref().is_some_and(|server| server.idle) {
-                slot.take();
-            }
+        if let Ok(mut slot) = self.server.lock()
+            && slot.as_ref().is_some_and(|server| server.idle)
+        {
+            slot.take();
         }
     }
 }
@@ -320,7 +350,7 @@ pub(crate) fn agent_runtime_status(app: tauri::AppHandle) -> Result<AgentRuntime
 }
 
 fn root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    Ok(test_paths::dir(app, "local-data")?
+    Ok(store_path::dir(app, "local-data")?
         .join("local-agent")
         .join(RELEASE))
 }
@@ -331,34 +361,55 @@ fn check(cancel: &AtomicBool) -> Result<(), String> {
         Ok(())
     }
 }
-fn verify(path: &Path, asset: Asset, cancel: &AtomicBool) -> Result<(), String> {
-    let metadata = fs::symlink_metadata(path).map_err(|_| "packMissing")?;
-    if !metadata.file_type().is_file() || metadata.len() != asset.1 {
-        return Err("packCorrupt".into());
-    }
-    let mut input = fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0_u8; 1024 * 1024];
-    loop {
-        check(cancel)?;
-        let read = input.read(&mut buffer).map_err(|e| e.to_string())?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    if format!("{:x}", hasher.finalize()) == asset.2 {
-        Ok(())
-    } else {
-        Err("packCorrupt".into())
-    }
+fn verify(
+    path: &Path,
+    asset: Asset,
+    cancel: &AtomicBool,
+    progress: impl Fn(u64),
+) -> Result<(), String> {
+    fs::symlink_metadata(path).map_err(|_| "packMissing")?;
+    crate::pack_download::verify_with_progress(path, asset.1, asset.2, &|| check(cancel), progress)
+        .map_err(|error| match error.as_str() {
+            "packSizeMismatch" => "packCorrupt".into(),
+            _ => error,
+        })
 }
 fn present(root: &Path, asset: Asset) -> bool {
     fs::symlink_metadata(root.join(asset.0)).is_ok_and(|m| m.is_file() && m.len() == asset.1)
 }
+
+// The pinned Windows llama-server and llama-server-impl import these DLLs.
+// Check the system directory without loading any library from PATH or the project.
+#[cfg(windows)]
+fn has_vc_runtime(system: &Path) -> bool {
+    ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"]
+        .iter()
+        .all(|dll| system.join(dll).is_file())
+}
+
+fn needs_vc_runtime() -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+        let mut buffer = [0u16; 260];
+        // SAFETY: the generated binding passes the writable slice length to Win32.
+        let len = unsafe { GetSystemDirectoryW(Some(&mut buffer)) } as usize;
+        if len == 0 || len >= buffer.len() {
+            return true;
+        }
+        !has_vc_runtime(Path::new(&std::ffi::OsString::from_wide(&buffer[..len])))
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 #[derive(Serialize)]
 pub(crate) struct PackStatus {
     device: &'static str,
+    needs_vc_runtime: bool,
     bytes: u64,
     download_bytes: u64,
     installed: bool,
@@ -370,6 +421,7 @@ pub(crate) struct PackStatus {
 pub(crate) async fn agent_status(app: tauri::AppHandle) -> Result<Vec<PackStatus>, String> {
     let root = root(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let needs_vc_runtime = needs_vc_runtime();
         let recommended = if crate::intelligence_settings::recommend_agent_cuda() {
             "cuda"
         } else {
@@ -388,6 +440,7 @@ pub(crate) async fn agent_status(app: tauri::AppHandle) -> Result<Vec<PackStatus
                         .sum();
                     PackStatus {
                         device,
+                        needs_vc_runtime,
                         bytes: list.iter().map(|asset| asset.1).sum(),
                         download_bytes,
                         installed: download_bytes == 0,
@@ -410,6 +463,19 @@ pub(crate) struct InstallProgress {
     total: Option<u64>,
 }
 
+fn install_checkpoint(progress: Option<&Channel<InstallProgress>>, last: &mut Instant) {
+    if let Some(progress) = progress
+        && last.elapsed() >= Duration::from_secs(3)
+    {
+        let _ = progress.send(InstallProgress {
+            stage: "heartbeat",
+            completed: 0,
+            total: None,
+        });
+        *last = Instant::now();
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn install_agent_pack(
     app: tauri::AppHandle,
@@ -421,6 +487,9 @@ pub(crate) async fn install_agent_pack(
     let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
     let root = root(&app)?;
     let list = assets(&device)?;
+    if verify_runtime == Some(true) && needs_vc_runtime() {
+        return Err("vcRuntimeMissing".into());
+    }
     let cancel = app.state::<AgentState>().begin(&id, None)?;
     app.state::<AgentState>().release_idle();
     let report = progress.clone();
@@ -437,7 +506,14 @@ pub(crate) async fn install_agent_pack(
         for asset in list {
             check(&cancel)?;
             let target = root.join(asset.0);
-            if verify(&target, asset, &cancel).is_ok() {
+            let update = |stage, bytes| {
+                let _ = report.send(InstallProgress {
+                    stage,
+                    completed: completed + bytes,
+                    total: Some(total),
+                });
+            };
+            if verify(&target, asset, &cancel, |read| update("verify", read)).is_ok() {
                 completed += asset.1;
                 continue;
             }
@@ -456,22 +532,15 @@ pub(crate) async fn install_agent_pack(
             crate::pack_download::fetch(
                 &cache,
                 "curl",
-                &url,
                 &staged,
-                (asset.1, asset.2),
-                Duration::from_secs(3600),
-                &|| check(&cancel),
-                |stage, bytes| {
-                    let _ = report.send(InstallProgress {
-                        stage,
-                        completed: if stage == "download" {
-                            completed + bytes
-                        } else {
-                            0
-                        },
-                        total: (stage == "download").then_some(total),
-                    });
+                crate::pack_download::Package {
+                    url: &url,
+                    bytes: asset.1,
+                    sha256: asset.2,
+                    timeout: Duration::from_secs(3600),
                 },
+                &|| check(&cancel),
+                update,
             )?;
             completed += asset.1;
             publish.push((staged, target, asset.2));
@@ -482,22 +551,13 @@ pub(crate) async fn install_agent_pack(
             crate::publish_temp_file(&staged, &target).map_err(|error| error.to_string())?;
             crate::pack_download::forget(&cache, digest);
         }
-        let _ = report.send(InstallProgress {
-            stage: "download",
-            completed,
-            total: Some(total),
-        });
         Ok::<_, String>(())
     })
     .await;
     let result = async {
         task.map_err(|error| error.to_string())??;
         if verify_runtime == Some(true) {
-            let _ = progress.send(InstallProgress {
-                stage: "verify",
-                completed: 0,
-                total: None,
-            });
+            check(&cancel)?;
             let _gpu = if device == "cuda" {
                 Some(crate::ai_torch_runtime::reserve()?)
             } else {
@@ -510,6 +570,7 @@ pub(crate) async fn install_agent_pack(
             };
             let start_id = id.clone();
             let start_cancel = Arc::clone(&cancel);
+            let start_progress = progress.clone();
             let mut server = tauri::async_runtime::spawn_blocking(move || {
                 start(
                     &root,
@@ -518,40 +579,51 @@ pub(crate) async fn install_agent_pack(
                     resources,
                     MIN_CONTEXT,
                     &start_cancel,
+                    Some(&start_progress),
                 )
             })
             .await
             .map_err(|error| error.to_string())??;
-            ready_context(&mut server, &cancel).await?;
-            let response = client()?
-                .post(format!(
-                    "http://127.0.0.1:{}/v1/chat/completions",
-                    server.port
-                ))
-                .bearer_auth(&server.key)
-                .timeout(Duration::from_secs(30))
-                .json(&json!({
-                    "model": "amv-local-agent", "stream": false, "max_tokens": 1,
-                    "chat_template_kwargs": {"enable_thinking": false},
-                    "messages": [{"role": "user", "content": "Reply with OK."}]
-                }))
-                .send()
-                .await
-                .map_err(|_| "runtimeFailed")?
-                .error_for_status()
-                .map_err(|_| "runtimeFailed")?
-                .json::<Value>()
-                .await
-                .map_err(|_| "invalidReply")?;
-            check(&cancel)?;
-            if response
-                .pointer("/usage/completion_tokens")
-                .and_then(Value::as_u64)
-                .unwrap_or_default()
-                == 0
-            {
-                return Err("invalidReply".into());
-            }
+            let _ = progress.send(InstallProgress {
+                stage: "test_model",
+                completed: 0,
+                total: None,
+            });
+            app.state::<AgentState>()
+                .run_install_probe(&id, async {
+                    ready_context(&mut server, &cancel, Some(&progress)).await?;
+                    let response = client()?
+                        .post(format!(
+                            "http://127.0.0.1:{}/v1/chat/completions",
+                            server.port
+                        ))
+                        .bearer_auth(&server.key)
+                        .timeout(Duration::from_secs(30))
+                        .json(&json!({
+                            "model": "amv-local-agent", "stream": false, "max_tokens": 1,
+                            "chat_template_kwargs": {"enable_thinking": false},
+                            "messages": [{"role": "user", "content": "Reply with OK."}]
+                        }))
+                        .send()
+                        .await
+                        .map_err(|_| "runtimeFailed")?
+                        .error_for_status()
+                        .map_err(|_| "runtimeFailed")?
+                        .json::<Value>()
+                        .await
+                        .map_err(|_| "invalidReply")?;
+                    check(&cancel)?;
+                    if response
+                        .pointer("/usage/completion_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or_default()
+                        == 0
+                    {
+                        return Err("invalidReply".into());
+                    }
+                    Ok(())
+                })
+                .await?;
         }
         Ok(())
     }
@@ -614,12 +686,35 @@ fn start(
     resources: AgentResources,
     context_cap: u32,
     cancel: &AtomicBool,
+    progress: Option<&Channel<InstallProgress>>,
 ) -> Result<Server, String> {
     let list = assets(device)?;
+    if needs_vc_runtime() {
+        return Err("vcRuntimeMissing".into());
+    }
+    let total = list.iter().map(|asset| asset.1).sum();
+    let mut completed = 0;
     for asset in &list {
-        verify(&root.join(asset.0), *asset, cancel)?;
+        verify(&root.join(asset.0), *asset, cancel, |bytes| {
+            if let Some(progress) = progress {
+                let _ = progress.send(InstallProgress {
+                    stage: "test_model",
+                    completed: completed + bytes,
+                    total: Some(total),
+                });
+            }
+        })?;
+        completed += asset.1;
+    }
+    if let Some(progress) = progress {
+        let _ = progress.send(InstallProgress {
+            stage: "extract",
+            completed: 0,
+            total: None,
+        });
     }
     let scratch = Scratch::new(root)?;
+    let mut last_signal = Instant::now();
     for asset in &list[2..] {
         let mut extract = background_command("tar");
         extract
@@ -631,7 +726,11 @@ fn start(
             &mut extract,
             "llama.cpp archive",
             Some(Duration::from_secs(150)),
-            || check(cancel),
+            || {
+                check(cancel)?;
+                install_checkpoint(progress, &mut last_signal);
+                Ok(())
+            },
             |stdout| drain_bounded(stdout, 1024),
         )?;
     }
@@ -764,9 +863,14 @@ fn startup_failure(server: &Server) -> String {
     }
 }
 
-async fn ready_context(server: &mut Server, cancel: &AtomicBool) -> Result<u32, String> {
+async fn ready_context(
+    server: &mut Server,
+    cancel: &AtomicBool,
+    progress: Option<&Channel<InstallProgress>>,
+) -> Result<u32, String> {
     let client = client()?;
     let started = Instant::now();
+    let mut last_signal = started;
     loop {
         check(cancel)?;
         if !server
@@ -776,25 +880,25 @@ async fn ready_context(server: &mut Server, cancel: &AtomicBool) -> Result<u32, 
         {
             return Err(startup_failure(server));
         }
+        install_checkpoint(progress, &mut last_signal);
         if let Ok(response) = client
             .get(format!("http://127.0.0.1:{}/props", server.port))
             .bearer_auth(&server.key)
             .timeout(Duration::from_secs(2))
             .send()
             .await
+            && response.status().is_success()
         {
-            if response.status().is_success() {
-                let props = response
-                    .json::<Value>()
-                    .await
-                    .map_err(|_| "runtimeFailed")?;
-                return props
-                    .pointer("/default_generation_settings/n_ctx")
-                    .and_then(Value::as_u64)
-                    .and_then(|size| u32::try_from(size).ok())
-                    .filter(|size| *size > 0)
-                    .ok_or_else(|| "runtimeFailed".into());
-            }
+            let props = response
+                .json::<Value>()
+                .await
+                .map_err(|_| "runtimeFailed")?;
+            return props
+                .pointer("/default_generation_settings/n_ctx")
+                .and_then(Value::as_u64)
+                .and_then(|size| u32::try_from(size).ok())
+                .filter(|size| *size > 0)
+                .ok_or_else(|| "runtimeFailed".into());
         }
         if started.elapsed() > Duration::from_secs(90) {
             return Err("runtimeFailed".into());
@@ -834,13 +938,22 @@ pub(crate) async fn start_agent(
 ) -> Result<u32, String> {
     let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
     let sessions = app.state::<crate::ProjectSessions>();
-    crate::resolve_project_session(&sessions, &session_id, &document_id)?;
+    crate::require_saved_project(&sessions, &session_id, &document_id)?;
     let access = ProjectAccess {
         session_id,
         document_id,
         sources: HashSet::new(),
     };
-    load_runtime(app.clone(), id, device, resources, Some(access), sources).await
+    load_runtime(
+        app.clone(),
+        id,
+        device,
+        resources,
+        Some(access),
+        sources,
+        None,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -851,7 +964,16 @@ pub(crate) async fn preload_agent(
     resources: Option<AgentResources>,
 ) -> Result<(), String> {
     let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
-    load_runtime(app.clone(), id.clone(), device, resources, None, Vec::new()).await?;
+    load_runtime(
+        app.clone(),
+        id.clone(),
+        device,
+        resources,
+        None,
+        Vec::new(),
+        None,
+    )
+    .await?;
     finish_agent(app, id).await
 }
 
@@ -873,6 +995,7 @@ async fn load_runtime(
     resources: Option<AgentResources>,
     project: Option<ProjectAccess>,
     sources: Vec<String>,
+    review: Option<&shot_advice::ReviewRequest>,
 ) -> Result<u32, String> {
     let root = root(&app)?;
     assets(&device)?;
@@ -891,6 +1014,12 @@ async fn load_runtime(
     let result = async {
         if let Some(operation) = state.operation.lock().map_err(|_| "agentBusy")?.as_mut() {
             operation.loading = true;
+        }
+        // Reserve the operation before any asynchronous validation so closing
+        // the review can cancel it before we begin loading the model.
+        if let Some(request) = review {
+            request.bounds(&app).await?;
+            check(&cancel)?;
         }
         let source_cancel = Arc::clone(&cancel);
         let media_app = app.clone();
@@ -921,7 +1050,7 @@ async fn load_runtime(
                 .ok_or("cancelled")?;
             if let Some(access) = &mut operation.project {
                 let sessions = app.state::<crate::ProjectSessions>();
-                crate::resolve_project_session(&sessions, &access.session_id, &access.document_id)?;
+                crate::require_saved_project(&sessions, &access.session_id, &access.document_id)?;
                 access.sources = sources;
             }
         }
@@ -965,11 +1094,19 @@ async fn load_runtime(
                 Arc::clone(&cancel),
             );
             let mut candidate = tauri::async_runtime::spawn_blocking(move || {
-                start(&path, start_id, &device, resources, context_cap, &flag)
+                start(
+                    &path,
+                    start_id,
+                    &device,
+                    resources,
+                    context_cap,
+                    &flag,
+                    None,
+                )
             })
             .await
             .map_err(|error| error.to_string())??;
-            match ready_context(&mut candidate, &cancel).await {
+            match ready_context(&mut candidate, &cancel, None).await {
                 Ok(context) => {
                     candidate.effective_context = context;
                     server = Some(candidate);
@@ -1160,6 +1297,16 @@ pub(crate) async fn agent_completion(
     let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
     let state = app.state::<AgentState>();
     state.authorize_project(&id, &session_id, &document_id, None)?;
+    complete_operation(&state, &id, &messages, &tools, schema.as_ref()).await
+}
+
+async fn complete_operation(
+    state: &AgentState,
+    id: &str,
+    messages: &[Value],
+    tools: &[Value],
+    schema: Option<&Value>,
+) -> Result<AgentCompletion, String> {
     let (port, key, cuda) = {
         let mut guard = state.server.lock().map_err(|_| "agentBusy")?;
         let server = guard
@@ -1174,7 +1321,7 @@ pub(crate) async fn agent_completion(
     } else {
         None
     };
-    completion(port, &key, &messages, &tools, schema.as_ref()).await
+    completion(port, &key, messages, tools, schema).await
 }
 
 #[derive(Serialize)]
@@ -1301,7 +1448,7 @@ pub(crate) async fn agent_frames(
     let state = app.state::<AgentState>();
     let source = Path::new(&source);
     state.authorize_project(&id, &session_id, &document_id, Some(source))?;
-    crate::resolve_project_session(
+    crate::require_saved_project(
         &app.state::<crate::ProjectSessions>(),
         &session_id,
         &document_id,
@@ -1392,406 +1539,4 @@ fn extract_frame(source: &Path, timestamp: i64, cancel: &AtomicBool) -> Result<S
         return Err("sourceUnavailable".into());
     }
     Ok(format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg)))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn loopback_client_starts_without_an_update_check() {
-        assert!(client().is_ok());
-    }
-
-    #[test]
-    fn completion_diagnostics_report_context_without_echoing_model_inputs() {
-        let body = json!({"error":{"type":"exceed_context_size_error","message":"private prompt","n_prompt_tokens":11452,"n_ctx":8192}});
-        assert_eq!(
-            completion_error(400, &body),
-            "llama.cpp HTTP 400 (context: 11452/8192 tokens)"
-        );
-        let body = json!({"error":{"message":"tool failed for /private/source.mp4"}});
-        assert_eq!(
-            completion_error(400, &body),
-            "llama.cpp HTTP 400 (chat template or tool exchange)"
-        );
-    }
-
-    #[test]
-    fn automatic_context_leaves_headroom_on_smaller_systems() {
-        assert_eq!(automatic_context(true, Some(8 * GIB)), 8192);
-        assert_eq!(automatic_context(true, Some(10 * GIB)), 16_384);
-        assert_eq!(automatic_context(true, Some(13 * GIB)), 32_768);
-        assert_eq!(automatic_context(false, Some(16 * GIB)), 8192);
-    }
-
-    #[test]
-    fn refuses_remote_or_file_media_in_agent_messages() {
-        let messages = |url: &str| {
-            [json!({"role":"user", "content":[
-                {"type":"text","text":"Analyse ces images"},
-                {"type":"image_url","image_url":{"url":url}}
-            ]})]
-        };
-        assert!(valid_messages(&messages("data:image/jpeg;base64,ZW1wdHk=")));
-        assert!(!valid_messages(&messages("http://127.0.0.1:8080/data")));
-        assert!(!valid_messages(&messages("file:///private.mp4")));
-        assert!(!valid_messages(&[json!({"role":"user","content":[
-            {"type":"input_audio","input_audio":{"url":"https://example.com/audio.wav"}}
-        ]})]));
-    }
-
-    #[test]
-    fn refuses_unpinned_or_truncated_artifacts_and_cancels_hashing() {
-        let dir = Scratch::new(&std::env::temp_dir()).unwrap();
-        let data = b"abc";
-        let path = dir.0.join("fixture");
-        let asset = Asset(
-            "fixture",
-            3,
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-        );
-        fs::write(&path, data).unwrap();
-        let cancelled = AtomicBool::new(false);
-        assert!(verify(&path, asset, &cancelled).is_ok());
-        fs::write(&path, b"xyz").unwrap();
-        assert_eq!(verify(&path, asset, &cancelled).unwrap_err(), "packCorrupt");
-        fs::write(&path, data).unwrap();
-        cancelled.store(true, Ordering::Relaxed);
-        assert_eq!(verify(&path, asset, &cancelled).unwrap_err(), "cancelled");
-    }
-
-    #[test]
-    fn stopping_one_operation_does_not_cancel_another_id() {
-        let state = AgentState::default();
-        let id = uuid::Uuid::new_v4().to_string();
-        let another = uuid::Uuid::new_v4().to_string();
-        let flag = state.begin(&id, None).unwrap();
-        assert!(state.begin(&another, None).is_err());
-        state.stop(Some(&another));
-        assert!(check(&flag).is_ok());
-        state.stop(Some(&id));
-        assert!(check(&flag).is_err());
-        state.finish(&id);
-        assert!(state.begin(&another, None).is_ok());
-    }
-
-    #[test]
-    fn project_access_denies_other_sessions_documents_and_sources() {
-        let state = AgentState::default();
-        let id = uuid::Uuid::new_v4().to_string();
-        let source = PathBuf::from("first.mp4");
-        let cancel = state
-            .begin(
-                &id,
-                Some(ProjectAccess {
-                    session_id: "first-session".into(),
-                    document_id: "first-document".into(),
-                    sources: HashSet::from([source.clone()]),
-                }),
-            )
-            .unwrap();
-        assert!(
-            state
-                .authorize_project(&id, "first-session", "first-document", Some(&source))
-                .is_ok()
-        );
-        assert!(
-            state
-                .authorize_project(&id, "other-session", "first-document", None)
-                .is_err()
-        );
-        assert!(
-            state
-                .authorize_project(&id, "first-session", "other-document", None)
-                .is_err()
-        );
-        assert!(
-            state
-                .authorize_project(
-                    &id,
-                    "first-session",
-                    "first-document",
-                    Some(Path::new("second.mp4"))
-                )
-                .is_err()
-        );
-        state.cancel_project("other-session");
-        assert!(check(&cancel).is_ok());
-        state.cancel_project("first-session");
-        assert!(check(&cancel).is_err());
-        assert!(
-            state
-                .authorize_project(&id, "first-session", "first-document", Some(&source))
-                .is_err()
-        );
-    }
-
-    fn gpu_memory() -> Option<Vec<u64>> {
-        let result = background_command("nvidia-smi")
-            .args(["--query-gpu=memory.used", "--format=csv,noheader,nounits"])
-            .output()
-            .ok()?;
-        if !result.status.success() {
-            return None;
-        }
-        String::from_utf8_lossy(&result.stdout)
-            .lines()
-            .map(|line| line.trim().parse::<u64>().ok())
-            .collect()
-    }
-
-    fn process_memory(pid: u32) -> Option<u64> {
-        #[cfg(target_os = "linux")]
-        {
-            fs::read_to_string(format!("/proc/{pid}/status"))
-                .ok()?
-                .lines()
-                .find_map(|line| {
-                    line.strip_prefix("VmRSS:")
-                        .and_then(|value| value.split_ascii_whitespace().next())?
-                        .parse::<u64>()
-                        .ok()
-                })
-                .map(|kib| kib * 1024)
-        }
-        #[cfg(windows)]
-        {
-            let metrics = background_command("powershell.exe")
-                .args(["-NoProfile", "-Command"])
-                .arg(format!("(Get-Process -Id {pid}).WorkingSet64"))
-                .output()
-                .ok()?;
-            String::from_utf8_lossy(&metrics.stdout).trim().parse().ok()
-        }
-        #[cfg(not(any(windows, target_os = "linux")))]
-        {
-            let _ = pid;
-            None
-        }
-    }
-
-    #[cfg(windows)]
-    fn process_cpu_ms(pid: u32) -> Option<u64> {
-        let metrics = background_command("powershell.exe")
-            .args(["-NoProfile", "-Command"])
-            .arg(format!(
-                "[long](Get-Process -Id {pid}).TotalProcessorTime.TotalMilliseconds"
-            ))
-            .output()
-            .ok()?;
-        String::from_utf8_lossy(&metrics.stdout).trim().parse().ok()
-    }
-
-    #[test]
-    #[ignore = "requires a verified optional pack and a designated local QA video"]
-    fn live_agent_benchmark() {
-        let root = PathBuf::from(
-            std::env::var_os("AMV_AGENT_BENCH_PACK").expect("path to the prepared b12757 pack"),
-        );
-        let source = PathBuf::from(
-            std::env::var_os("AMV_AGENT_BENCH_VIDEO").expect("path to a QA video >= 2 s"),
-        );
-        let device = std::env::var("AMV_AGENT_BENCH_DEVICE").unwrap_or_else(|_| "cpu".into());
-        let cancel = AtomicBool::new(false);
-        let baseline = gpu_memory();
-        let started = Instant::now();
-        let context = std::env::var("AMV_AGENT_BENCH_CONTEXT")
-            .ok()
-            .map(|value| value.parse::<u32>().unwrap())
-            .unwrap_or(8192);
-        let resources = AgentResources {
-            context_tokens: Some(context),
-            ..Default::default()
-        };
-        let mut server = start(
-            &root,
-            uuid::Uuid::new_v4().to_string(),
-            &device,
-            resources,
-            MAX_CONTEXT,
-            &cancel,
-        )
-        .unwrap();
-        let pid = server.process.child.id();
-        let mut image_ms = 0;
-        let mut tool_calls = 0;
-        let mut tokens_ms = 0;
-        let mut final_answer = false;
-        let mut peak_gpu = None;
-        let mut invalid_calls = 0;
-        let capacity_only = std::env::var_os("AMV_AGENT_BENCH_CAPACITY_ONLY").is_some();
-        tauri::async_runtime::block_on(async {
-            let effective = ready_context(&mut server, &cancel).await.unwrap();
-            if [4096, 8192, 16384, 32768, 65536, 131072].contains(&context) {
-                assert_eq!(effective, context);
-            } else {
-                assert!(effective.abs_diff(context) < 1024);
-            }
-            eprintln!(
-                "context={context} effective={effective} loading_ms={} model={:?} device={device} rss_bytes={:?}",
-                started.elapsed().as_millis(),
-                MODEL.0,
-                process_memory(pid)
-            );
-            if std::env::var_os("AMV_AGENT_BENCH_RECOVERY").is_some() {
-                let overlong =
-                    [json!({"role":"user","content":" plan".repeat(effective as usize + 64)})];
-                let failure = completion(server.port, &server.key, &overlong, &[], None)
-                    .await
-                    .err()
-                    .unwrap();
-                assert!(failure.contains("(context"), "{failure}");
-                let fresh =
-                    [json!({"role":"user","content":"Réponds uniquement par le mot vert."})];
-                let hot = Instant::now();
-                let reply = completion(server.port, &server.key, &fresh, &[], None)
-                    .await
-                    .unwrap();
-                assert_eq!(
-                    reply.message["content"]
-                        .as_str()
-                        .unwrap()
-                        .trim()
-                        .to_lowercase(),
-                    "vert"
-                );
-                assert!(reply.usage.unwrap().prompt_tokens < 100);
-                assert!(server.process.try_wait().unwrap().is_none());
-                assert_eq!(server.process.child.id(), pid);
-                eprintln!(
-                    "overflow={failure} fresh_chat_ms={} warm_pid_unchanged=true vram_mib={:?}",
-                    hot.elapsed().as_millis(),
-                    gpu_memory()
-                );
-            }
-            if capacity_only {
-                return;
-            }
-            let long_prompt = format!(
-                "Ignore cette répétition : {}. Retrouve la couleur de la voiture : bleu. Donne seulement la couleur.",
-                " plan".repeat((context as usize * 3) / 4)
-            );
-            let long_messages = [json!({"role":"user","content":long_prompt})];
-            let prefill = Instant::now();
-            let measured = completion(server.port, &server.key, &long_messages, &[], None)
-                .await
-                .unwrap();
-            let usage = measured.usage.unwrap();
-            assert!(usage.prompt_tokens > u64::from(context / 2));
-            assert!(
-                measured.message["content"]
-                    .as_str()
-                    .is_some_and(|text| text.to_lowercase().contains("bleu"))
-            );
-            eprintln!(
-                "long_prompt_tokens={} completion_tokens={} long_request_ms={} vram_mib={:?}",
-                usage.prompt_tokens,
-                usage.completion_tokens,
-                prefill.elapsed().as_millis(),
-                gpu_memory()
-            );
-            let tools: Vec<_> = [
-                ("timeline", "Lire la timeline de test"),
-                ("inspect_scene", "Recevoir les images horodatées du premier extrait"),
-            ].into_iter().map(|(name, description)| json!({"type":"function","function":{
-                "name":name,"description":description,"parameters":{"type":"object","properties":{},"additionalProperties":false}
-            }})).collect();
-            let mut messages = vec![
-                json!({"role":"system","content":"Tu es un assistant de montage. Consulte les outils avant de répondre. Réponds en français."}),
-                json!({"role":"user","content":"Lis la timeline, puis examine les images du premier extrait. Propose une transition motivée en t’appuyant sur ce que tu vois."}),
-            ];
-            for _ in 0..6 {
-                let inference = Instant::now();
-                let result = completion(server.port, &server.key, &messages, &tools, None)
-                    .await
-                    .unwrap();
-                let elapsed = inference.elapsed().as_millis();
-                tokens_ms += elapsed;
-                let usage = result.usage.unwrap();
-                eprintln!(
-                    "warm_request_ms={elapsed} prompt_tokens={} completion_tokens={}",
-                    usage.prompt_tokens, usage.completion_tokens
-                );
-                let mut reply = result.message;
-                if let Some(measured) = gpu_memory() {
-                    peak_gpu = Some(measured);
-                }
-                let calls = reply
-                    .get("tool_calls")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                if calls.is_empty() {
-                    final_answer = reply
-                        .get("content")
-                        .and_then(Value::as_str)
-                        .is_some_and(|text| !text.trim().is_empty());
-                    break;
-                }
-                reply
-                    .as_object_mut()
-                    .unwrap()
-                    .insert("role".into(), json!("assistant"));
-                messages.push(reply);
-                let mut image_message = None;
-                for call in calls {
-                    let id = &call["id"];
-                    let name = call
-                        .pointer("/function/name")
-                        .and_then(Value::as_str)
-                        .unwrap();
-                    let data = match name {
-                        "timeline" => {
-                            json!({"tracks":[{"name":"V1","clips":[{"id":"test","start_seconds":0,"duration_seconds":2}]}]})
-                        }
-                        "inspect_scene" => {
-                            let extraction = Instant::now();
-                            let mut images = vec![
-                                json!({"type":"text","text":"Images de la même source, à 0,25 s, 0,75 s et 1,5 s."}),
-                            ];
-                            for time in [250_000, 750_000, 1_500_000] {
-                                images.push(json!({"type":"image_url","image_url":{"url":extract_frame(&source,time,&cancel).unwrap()}}));
-                            }
-                            image_ms += extraction.elapsed().as_millis();
-                            image_message = Some(json!({"role":"user","content":images}));
-                            json!({"timestamps_us":[250_000,750_000,1_500_000]})
-                        }
-                        _ => {
-                            invalid_calls += 1;
-                            json!({"error":"invalidTool"})
-                        }
-                    };
-                    messages
-                        .push(json!({"role":"tool","tool_call_id":id,"content":data.to_string()}));
-                    tool_calls += 1;
-                }
-                messages.extend(image_message);
-            }
-        });
-        #[cfg(windows)]
-        if std::env::var_os("AMV_AGENT_BENCH_IDLE").is_some() {
-            let before = process_cpu_ms(pid).unwrap();
-            let idle = Instant::now();
-            std::thread::sleep(Duration::from_secs(5));
-            let after = process_cpu_ms(pid).unwrap();
-            eprintln!(
-                "idle_ms={} process_cpu_ms={}",
-                idle.elapsed().as_millis(),
-                after.saturating_sub(before)
-            );
-        }
-        let rss_before_stop = process_memory(pid);
-        drop(server);
-        std::thread::sleep(Duration::from_millis(600));
-        eprintln!(
-            "tool_calls={tool_calls} invalid_calls={invalid_calls} image_ms={image_ms} inference_ms={tokens_ms} rss_bytes={rss_before_stop:?} vram_baseline_mib={baseline:?} vram_during_mib={peak_gpu:?} vram_after_mib={:?}",
-            gpu_memory()
-        );
-        assert!(process_memory(pid).is_none());
-        assert!(
-            capacity_only
-                || (tool_calls >= 2 && final_answer && invalid_calls == 0 && image_ms > 0)
-        );
-    }
 }

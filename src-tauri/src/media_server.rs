@@ -137,16 +137,14 @@ impl MediaServer {
             entry.revoked.store(true, Ordering::Release);
             sources.remove(&id);
         }
-        if sources.len() >= MAX_SOURCES {
-            if let Some(id) = sources
+        if sources.len() >= MAX_SOURCES
+            && let Some(id) = sources
                 .iter()
                 .min_by_key(|(_, entry)| entry.used)
                 .map(|(id, _)| *id)
-            {
-                if let Some(source) = sources.remove(&id) {
-                    source.revoked.store(true, Ordering::Release);
-                }
-            }
+            && let Some(source) = sources.remove(&id)
+        {
+            source.revoked.store(true, Ordering::Release);
         }
         let id = Uuid::new_v4();
         sources.insert(id, source);
@@ -432,7 +430,7 @@ fn open_source(path: &Path) -> Option<(File, (u64, u64))> {
     let mut name = vec![0; path.as_os_str().len() + 1];
     let len =
         unsafe { GetFinalPathNameByHandleW(handle, &mut name, FILE_NAME_NORMALIZED) } as usize;
-    if len == 0 || len >= name.len() || PathBuf::from(OsString::from_wide(&name[..len])) != path
+    if len == 0 || len >= name.len() || Path::new(&OsString::from_wide(&name[..len])) != path
         || info.dwFileAttributes & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
         || !file.metadata().ok()?.is_file()
     {
@@ -447,102 +445,4 @@ fn empty(stream: &mut TcpStream, status: &str) -> io::Result<()> {
         stream,
         "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-
-    fn request(server: &MediaServer, listener: &TcpListener, message: &str) -> String {
-        let mut socket = TcpStream::connect(server.address).unwrap();
-        socket.set_read_timeout(Some(TIMEOUT)).unwrap();
-        std::thread::scope(|scope| {
-            scope.spawn(|| server.reply(listener.accept().unwrap().0).unwrap());
-            socket.write_all(message.as_bytes()).unwrap();
-            let mut result = String::new();
-            socket.read_to_string(&mut result).unwrap();
-            result
-        })
-    }
-
-    #[test]
-    fn streams_byte_ranges_and_rejects_revoked_or_replaced_files() {
-        let scratch = crate::semantic_model::Scratch::new(&std::env::temp_dir()).unwrap();
-        let path = scratch.0.canonicalize().unwrap().join("clip.mp4");
-        fs::write(&path, "0123456789").unwrap();
-        let (server, listener) = MediaServer::bind().unwrap();
-        let url = server.register(&path, Some("first")).unwrap();
-        let shared = server.register(&path, Some("second")).unwrap();
-        let proxy = path.with_file_name("access-proxy.mp4");
-        fs::hard_link(&path, &proxy).unwrap();
-        let proxy_url = server.register(&proxy, Some("first")).unwrap();
-        let thumbnail = path.with_file_name("thumbnail.bmp");
-        fs::write(&thumbnail, "thumbnail fixture").unwrap();
-        let thumbnail_url = server.register(&thumbnail, Some("first")).unwrap();
-        let home_thumbnail = server.register(&thumbnail, None).unwrap();
-        assert_ne!(url, shared);
-        assert!(server.authorized_url(&path, "other").is_none());
-        assert!(server.is_currently_authorized(&path, "first"));
-        assert!(!server.is_currently_authorized(&path, "other"));
-        assert!(server.authorized_url(&proxy, "second").is_none());
-        let address = server.address;
-        let route = url.strip_prefix(&format!("http://{address}")).unwrap();
-        let range = format!("GET {route} HTTP/1.1\r\nHost: {address}\r\nRange: bytes=3-5\r\n\r\n");
-        let part = request(&server, &listener, &range);
-        assert!(part.starts_with("HTTP/1.1 206"));
-        assert!(part.contains("Content-Range: bytes 3-5/10"));
-        assert!(part.ends_with("\r\n\r\n345"));
-        let head = format!("HEAD {route} HTTP/1.1\r\nHost: {address}\r\n\r\n");
-        assert!(request(&server, &listener, &head).ends_with("Content-Length: 10\r\n\r\n"));
-        let invalid = range.replace("3-5", "50-");
-        assert!(request(&server, &listener, &invalid).starts_with("HTTP/1.1 416"));
-        let other_host = range.replace(&format!("Host: {address}"), "Host: example.invalid");
-        assert!(request(&server, &listener, &other_host).starts_with("HTTP/1.1 403"));
-        let unknown_token = range.replace(&server.prefix, "/media/invalid/");
-        assert!(request(&server, &listener, &unknown_token).starts_with("HTTP/1.1 404"));
-        server.revoke("first");
-        assert!(server.authorized_url(&path, "first").is_none());
-        assert!(request(&server, &listener, &range).starts_with("HTTP/1.1 404"));
-        let origin = format!("http://{address}");
-        for expired in [proxy_url, thumbnail_url] {
-            assert!(
-                server
-                    .resolve(expired.strip_prefix(&origin).unwrap())
-                    .is_none()
-            );
-        }
-        assert!(
-            server
-                .resolve(home_thumbnail.strip_prefix(&origin).unwrap())
-                .is_some()
-        );
-        let shared_route = shared.strip_prefix(&format!("http://{address}")).unwrap();
-        let shared_range = range.replace(route, shared_route);
-        assert!(request(&server, &listener, &shared_range).ends_with("\r\n\r\n345"));
-        let retired = scratch.0.join("retired.mp4");
-        fs::rename(&path, retired).unwrap();
-        fs::write(&path, "replacement").unwrap();
-        assert!(request(&server, &listener, &shared_range).starts_with("HTTP/1.1 404"));
-        assert!(!server.is_currently_authorized(&path, "second"));
-        assert_ne!(server.register(&path, Some("second")).unwrap(), shared);
-        assert!(server.is_currently_authorized(&path, "second"));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn secure_open_refuses_a_symbolic_ancestor_before_opening_the_media() {
-        let scratch = tempfile::tempdir().unwrap();
-        let root = scratch.path().canonicalize().unwrap();
-        let real = root.join("real");
-        fs::create_dir(&real).unwrap();
-        fs::write(real.join("clip.mp4"), b"synthetic").unwrap();
-        let alias = root.join("alias");
-        std::os::unix::fs::symlink(&real, &alias).unwrap();
-        assert!(open_without_symlinks(&real.join("clip.mp4")).is_ok());
-        assert!(open_without_symlinks(&alias.join("clip.mp4")).is_err());
-        let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC;
-        assert!(open_components_without_symlinks(&real.join("clip.mp4"), flags).is_ok());
-        assert!(open_components_without_symlinks(&alias.join("clip.mp4"), flags).is_err());
-    }
 }

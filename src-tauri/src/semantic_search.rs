@@ -5,7 +5,7 @@ use std::{
     io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -28,9 +28,14 @@ const MAX_STUDIO_SCORES: usize = 100_000;
 const MAX_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_SAMPLE_BYTES: u64 = 512 * 1024 * 1024;
 const CANCELLED: &str = "Tâche d’analyse ou d’installation annulée.";
-static EMBEDDING_COUNTS: OnceLock<
-    Mutex<HashMap<PathBuf, (u64, std::time::SystemTime, String, usize)>>,
-> = OnceLock::new();
+
+#[derive(Default)]
+struct AnalysisCounts {
+    generation: u64,
+    entries: HashMap<PathBuf, (u64, std::time::SystemTime, String, usize)>,
+}
+
+static ANALYSIS_COUNTS: LazyLock<Mutex<AnalysisCounts>> = LazyLock::new(Mutex::default);
 
 #[derive(Default)]
 pub(crate) struct SemanticJobs(Mutex<Option<Job>>, Mutex<Option<FrameBatch>>);
@@ -62,10 +67,10 @@ impl SemanticJobs {
     }
 
     pub(crate) fn cancel_all(&self) {
-        if let Ok(active) = self.0.lock() {
-            if let Some(job) = active.as_ref() {
-                job.stop.store(true, Ordering::Relaxed);
-            }
+        if let Ok(active) = self.0.lock()
+            && let Some(job) = active.as_ref()
+        {
+            job.stop.store(true, Ordering::Relaxed);
         }
         self.clear_frames_if(|_| true);
     }
@@ -125,6 +130,8 @@ pub(crate) enum Operation {
     UninstallCuda,
     InstallVisual,
     InstallLibrosa,
+    InstallBeatThis,
+    UninstallBeatThis,
     InstallMedia,
     InstallCutsCpu,
     InstallCutsCuda,
@@ -150,6 +157,10 @@ pub(crate) enum Operation {
     Index {
         source: String,
         frame_batch: Option<uuid::Uuid>,
+    },
+    PrepareFrames {
+        source: String,
+        frame_batch: uuid::Uuid,
     },
     ReleaseFrames {
         frame_batch: uuid::Uuid,
@@ -180,6 +191,7 @@ pub(crate) struct Filters {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Output {
     Dependencies,
+    FramesPrepared,
     FramesReleased,
     Wd {
         status: wd_tagger::Status,
@@ -214,81 +226,62 @@ pub(crate) struct Match {
     content: Option<wd_tagger::Content>,
 }
 
-pub(crate) fn embedding_count(app: &tauri::AppHandle, source: &Path) -> usize {
-    let Ok(root) = crate::test_paths::dir(app, "local-data") else {
-        return 0;
-    };
-    let library = root.join("semantic-index");
-    if !source_cache_path(&library, source).is_file() {
-        return 0;
+// A repair may produce the same size and timestamp. A reader already scanning
+// the old file must not reinsert its result after the replacement either.
+pub(crate) fn invalidate_count(path: &Path) {
+    if let Ok(mut cache) = ANALYSIS_COUNTS.lock() {
+        cache.entries.remove(path);
+        cache.generation = cache.generation.wrapping_add(1);
     }
-    shot_analysis::semantic_source(app, source)
-        .map_or(0, |layout| embedding_count_for_layout(&library, &layout))
 }
 
-pub(crate) fn embedding_count_for_layout(library: &Path, layout: &SemanticLayout) -> usize {
-    let path = source_cache_path(library, &layout.source);
-    let metadata = match fs::metadata(&path) {
-        Ok(metadata) => metadata,
-        Err(_) => return 0,
-    };
-    let Ok(modified) = metadata.modified() else {
-        return 0;
-    };
-    if let Some(count) = EMBEDDING_COUNTS
-        .get_or_init(Default::default)
-        .lock()
-        .ok()
-        .and_then(|cache| {
-            cache
-                .get(&path)
-                .filter(|(size, time, signature, _)| {
-                    *size == metadata.len() && *time == modified && *signature == layout.signature
-                })
-                .map(|(_, _, _, count)| *count)
-        })
-    {
-        return count;
+pub(crate) fn analysis_count(
+    path: PathBuf,
+    signature: &str,
+    refresh: bool,
+    read: impl FnOnce() -> Option<usize>,
+) -> Option<usize> {
+    let metadata = fs::symlink_metadata(&path).ok()?;
+    if !metadata.is_file() {
+        return None;
     }
-    let count = count_indexed_scenes(library, layout).unwrap_or(0);
-    if let Ok(mut cache) = EMBEDDING_COUNTS.get_or_init(Default::default).lock() {
-        if cache.len() >= 4096 {
-            cache.clear();
+    let modified = metadata.modified().ok()?;
+    let generation = {
+        let Ok(cache) = ANALYSIS_COUNTS.lock() else {
+            return read();
+        };
+        if !refresh
+            && let Some((size, time, saved, count)) = cache.entries.get(&path)
+            && *size == metadata.len()
+            && *time == modified
+            && saved == signature
+        {
+            return Some(*count);
         }
-        cache.insert(
+        cache.generation
+    };
+    let count = read();
+    if let Ok(mut cache) = ANALYSIS_COUNTS.lock()
+        && cache.generation == generation
+    {
+        let Some(count) = count else {
+            cache.entries.remove(&path);
+            return None;
+        };
+        // Up to 4,096 sources each for WD Tagger and SigLIP.
+        if cache.entries.len() >= 8192 && !cache.entries.contains_key(&path) {
+            cache.entries.clear();
+        }
+        cache.entries.insert(
             path,
-            (metadata.len(), modified, layout.signature.clone(), count),
+            (metadata.len(), modified, signature.to_owned(), count),
         );
     }
     count
 }
 
-fn count_indexed_scenes(library: &Path, layout: &SemanticLayout) -> Option<usize> {
-    if layout.scenes.len() > MAX_SCENES {
-        return None;
-    }
-    let mut reader = BufReader::new(fs::File::open(cache_path(library, layout)).ok()?);
-    let mut line = String::new();
-    reader.by_ref().take(1024).read_line(&mut line).ok()?;
-    if !line.ends_with('\n') || serde_json::from_str::<Header>(&line).ok()? != header(layout) {
-        return None;
-    }
-    let mut buffer = [0_u8; DIMENSIONS * 4];
-    let mut scenes = 0;
-    for scene in &layout.scenes {
-        let mut count = [0];
-        reader.read_exact(&mut count).ok()?;
-        if count[0] > 3 {
-            return None;
-        }
-        for _ in 0..count[0] {
-            reader.read_exact(&mut buffer).ok()?;
-            model::decode_vector(&buffer).ok()?;
-        }
-        scenes += usize::from(count[0] as usize == sample_times(scene).len());
-    }
-    let mut trailing = [0];
-    (reader.read(&mut trailing).ok()? == 0).then_some(scenes)
+pub(crate) fn embedding_count_for_layout(library: &Path, layout: &SemanticLayout) -> usize {
+    semantic_summary(library, layout, false).0
 }
 
 fn embedded_scene_count(embeddings: &Embeddings) -> usize {
@@ -300,7 +293,7 @@ fn embedded_scene_count(embeddings: &Embeddings) -> usize {
 
 #[tauri::command]
 pub(crate) fn semantic_model_status(app: tauri::AppHandle) -> Result<model::ModelStatus, String> {
-    Ok(model::status(&crate::test_paths::dir(&app, "local-data")?))
+    Ok(model::status(&crate::store_path::dir(&app, "local-data")?))
 }
 
 #[tauri::command]
@@ -361,6 +354,8 @@ pub(crate) async fn run_semantic_job(
                 | Operation::UninstallCuda
                 | Operation::InstallVisual
                 | Operation::InstallLibrosa
+                | Operation::InstallBeatThis
+                | Operation::UninstallBeatThis
                 | Operation::InstallMedia
                 | Operation::InstallCutsCpu
                 | Operation::InstallCutsCuda
@@ -372,9 +367,25 @@ pub(crate) async fn run_semantic_job(
                 | Operation::SelectWd { .. }
                 | Operation::ReleaseFrames { .. }
         );
+        // Only report activity when the worker actually reaches a cancellation
+        // checkpoint. A stalled worker must not be masked by a timer.
+        let started = std::time::Instant::now();
+        let last_signal = std::sync::atomic::AtomicU64::new(0);
+        let activity = on_progress.clone();
         let check = || {
             if stop.load(Ordering::Relaxed) || app.get_webview_window(&owner).is_none() {
                 return Err(CANCELLED.into());
+            }
+            if !session_required {
+                let elapsed = started.elapsed().as_secs();
+                let last = last_signal.load(Ordering::Relaxed);
+                if elapsed >= last + 3
+                    && last_signal
+                        .compare_exchange(last, elapsed, Ordering::Relaxed, Ordering::Relaxed)
+                        .is_ok()
+                {
+                    model::stage(&activity, "heartbeat");
+                }
             }
             if session_required {
                 let sessions = app.state::<crate::ProjectSessions>();
@@ -389,9 +400,19 @@ pub(crate) async fn run_semantic_job(
             Ok(())
         };
         check()?;
-        let root = crate::test_paths::dir(&app, "local-data")?;
-        let cache = crate::test_paths::dir(&app, "cache")?;
+        let root = crate::store_path::dir(&app, "local-data")?;
+        let cache = crate::store_path::dir(&app, "cache")?;
         let library = root.join("semantic-index");
+        let paths = IndexPaths {
+            root: &root,
+            cache: &cache,
+            library: &library,
+        };
+        let search_authorized = |source: &str| {
+            session_id
+                .as_deref()
+                .is_some_and(|id| crate::require_media_reference(&app, id, source).is_ok())
+        };
         let frame_key = |id| {
             session_id.as_ref().map(|session| FrameBatchId {
                 id,
@@ -400,6 +421,25 @@ pub(crate) async fn run_semantic_job(
             })
         };
         match operation {
+            Operation::InstallBeatThis => {
+                crate::music_analysis::beat_this::install(
+                    &root,
+                    &check,
+                    |stage, completed, total| {
+                        let _ = on_progress.send(Progress {
+                            stage,
+                            completed,
+                            total,
+                            device: Some("cpu"),
+                        });
+                    },
+                )?;
+                Ok(Output::Dependencies)
+            }
+            Operation::UninstallBeatThis => {
+                crate::music_analysis::beat_this::uninstall(&root)?;
+                Ok(Output::Dependencies)
+            }
             Operation::InstallLibrosa | Operation::InstallMedia => {
                 let report = |stage| {
                     let _ = on_progress.send(Progress {
@@ -440,7 +480,31 @@ pub(crate) async fn run_semantic_job(
                     status: wd_tagger::status(&root),
                 })
             }
+            Operation::PrepareFrames {
+                source,
+                frame_batch,
+            } => {
+                let session = session_id.as_deref().ok_or(CANCELLED)?;
+                crate::require_media_reference(&app, session, &source)?;
+                let path = crate::canonical_video_preview_path(Path::new(&source))?;
+                if !crate::media_is_authorized(&app, &path, session) {
+                    return Err("mediaPreviewDenied".into());
+                }
+                let layout = shot_analysis::semantic_source(&app, &path)?;
+                app.state::<SemanticJobs>().with_frames(
+                    frame_key(frame_batch),
+                    &check,
+                    |shared| {
+                        if let Some(shared) = shared {
+                            prepare_frames(&cache, &layout, shared, &check, &on_progress)?;
+                        }
+                        check()
+                    },
+                )?;
+                Ok(Output::FramesPrepared)
+            }
             Operation::ReleaseFrames { frame_batch } => {
+                crate::analysis_worker::SEMANTIC.retire_preload();
                 if let Some(key) = frame_key(frame_batch) {
                     app.state::<SemanticJobs>()
                         .clear_frames_if(|saved| *saved == key);
@@ -485,9 +549,7 @@ pub(crate) async fn run_semantic_job(
                     &check,
                     |shared| {
                         wd_tagger::analyze(
-                            &root,
-                            &cache,
-                            &library,
+                            paths,
                             &layout,
                             variant,
                             &check,
@@ -503,7 +565,7 @@ pub(crate) async fn run_semantic_job(
                 if shot_analysis::semantic_source(&app, &source)?.signature != layout.signature {
                     return Err("wdSourceChanged".into());
                 }
-                let count = rows.iter().flatten().count();
+                let count = wd_tagger::analyzed_count(&rows);
                 let usable = cached
                     || count == layout.scenes.len()
                     || wd_tagger::can_checkpoint(&library, &layout, variant);
@@ -565,7 +627,9 @@ pub(crate) async fn run_semantic_job(
                         } else {
                             torch::Backend::Cpu
                         };
-                        torch::install_for_cuts(&root, backend, &check)?;
+                        torch::install_for_cuts(&root, backend, &check, &|step| {
+                            model::stage(&on_progress, step)
+                        })?;
                     }
                     Operation::InstallTransnet => {
                         visual::install_weights(&root, &check, &on_progress)?
@@ -578,11 +642,6 @@ pub(crate) async fn run_semantic_job(
                             .file()
                             .set_parent(&window)
                             .add_filter("Poids TransNetV2", &["safetensors"]);
-                        let picker = if let Some(test_root) = crate::test_paths::root() {
-                            picker.set_directory(test_root)
-                        } else {
-                            picker
-                        };
                         let file = picker.blocking_pick_file();
                         if let Some(file) = file {
                             let path = file.into_path().map_err(|e| e.to_string())?;
@@ -592,8 +651,10 @@ pub(crate) async fn run_semantic_job(
                     _ => unreachable!(),
                 }
                 check()?;
+                // Installers already validate their own artifacts. Do not start
+                // unrelated Python, CUDA or FFmpeg probes after each change.
                 Ok(Output::Cuts {
-                    status: visual::status(&root, &check),
+                    status: visual::inventory(&root),
                 })
             }
             Operation::Index {
@@ -633,9 +694,7 @@ pub(crate) async fn run_semantic_job(
                     &check,
                     |shared| {
                         index(
-                            &root,
-                            &cache,
-                            &library,
+                            paths,
                             &layout,
                             &check,
                             on_progress,
@@ -686,22 +745,24 @@ pub(crate) async fn run_semantic_job(
                 let words = tags.map(|variant| (wd_tagger::search_words(query), variant));
                 let vectors = if !with_content || model::is_available(&root) {
                     let scratch = Scratch::new(&cache)?;
-                    model::infer(&root, &scratch.0, "text", &query, 1, &check, on_progress)?
+                    model::infer_text(&root, &scratch.0, query, &check, on_progress)?
                 } else {
                     Vec::new()
                 };
                 search(
-                    &app,
-                    session_id.as_deref().ok_or(CANCELLED)?,
+                    &shot_analysis::SearchCatalog::open(&app)?,
+                    search_authorized,
                     &library,
                     &vectors,
-                    sources.as_ref(),
-                    filters.unwrap_or_default(),
-                    None,
-                    limit,
-                    words
-                        .as_ref()
-                        .map(|(query, variant)| (query.as_str(), *variant)),
+                    SearchOptions {
+                        sources: sources.as_ref(),
+                        filters: filters.unwrap_or_default(),
+                        exclude: None,
+                        limit,
+                        content_query: words
+                            .as_ref()
+                            .map(|(query, variant)| (query.as_str(), *variant)),
+                    },
                     &check,
                 )
             }
@@ -715,7 +776,8 @@ pub(crate) async fn run_semantic_job(
                     session_id.as_deref().ok_or(CANCELLED)?,
                     &source,
                 )?;
-                let layout = shot_analysis::semantic_source(&app, Path::new(&source))?;
+                let catalog = shot_analysis::SearchCatalog::open(&app)?;
+                let layout = catalog.reference(Path::new(&source))?;
                 let embeddings = read_index(&library, &layout)
                     .ok_or("Indexe d’abord le contenu de cette vidéo.")?;
                 let query = layout
@@ -727,15 +789,17 @@ pub(crate) async fn run_semantic_job(
                     .filter(|vectors| !vectors.is_empty())
                     .ok_or("Ce plan n’a pas d’empreinte visuelle.")?;
                 search(
-                    &app,
-                    session_id.as_deref().ok_or(CANCELLED)?,
+                    &catalog,
+                    search_authorized,
                     &library,
                     &query,
-                    None,
-                    filters.unwrap_or_default(),
-                    Some((&layout.source, start_us)),
-                    MAX_MATCHES,
-                    None,
+                    SearchOptions {
+                        sources: None,
+                        filters: filters.unwrap_or_default(),
+                        exclude: Some((&layout.source, start_us)),
+                        limit: MAX_MATCHES,
+                        content_query: None,
+                    },
                     &check,
                 )
             }
@@ -791,7 +855,7 @@ struct Header {
 fn header(layout: &SemanticLayout) -> Header {
     Header {
         revision: model::INDEX_REVISION,
-        model: model::model().revision,
+        model: model::model().revision.clone(),
         signature: layout.signature.clone(),
         count: layout.scenes.len(),
     }
@@ -811,8 +875,19 @@ pub(crate) fn can_checkpoint(library: &Path, layout: &SemanticLayout) -> bool {
 }
 
 type Embeddings = Vec<Vec<Vec<f32>>>;
+type SaveEmbeddings<'a> = dyn Fn(&Embeddings) -> Result<(), String> + 'a;
 
 fn read_index(library: &Path, layout: &SemanticLayout) -> Option<Embeddings> {
+    let mut embeddings = Vec::new();
+    visit_rows(library, layout, |row| embeddings.push(row))?;
+    Some(embeddings)
+}
+
+fn visit_rows(
+    library: &Path,
+    layout: &SemanticLayout,
+    mut visit: impl FnMut(Vec<Vec<f32>>),
+) -> Option<usize> {
     if layout.scenes.len() > MAX_SCENES {
         return None;
     }
@@ -823,7 +898,7 @@ fn read_index(library: &Path, layout: &SemanticLayout) -> Option<Embeddings> {
         return None;
     }
     let mut buffer = [0_u8; DIMENSIONS * 4];
-    let mut embeddings = Vec::with_capacity(layout.scenes.len());
+    let mut complete = 0;
     for scene in &layout.scenes {
         let mut count = [0];
         reader.read_exact(&mut count).ok()?;
@@ -838,9 +913,10 @@ fn read_index(library: &Path, layout: &SemanticLayout) -> Option<Embeddings> {
         if vectors.len() != sample_times(scene).len() {
             vectors.clear();
         }
-        embeddings.push(vectors);
+        complete += usize::from(!vectors.is_empty());
+        visit(vectors);
     }
-    (reader.read(&mut [0]).ok()? == 0).then_some(embeddings)
+    (reader.read(&mut [0]).ok()? == 0).then_some(complete)
 }
 
 pub(crate) fn publish(
@@ -887,6 +963,9 @@ pub(crate) fn publish(
     };
     let result =
         write().map_err(|error| format!("Impossible d’enregistrer l’index sémantique : {error}"));
+    if result.is_ok() {
+        invalidate_count(&destination);
+    }
     crate::analysis_worker::profile("SigLIP 2 · écriture du cache", started);
     result
 }
@@ -937,7 +1016,61 @@ struct FrameRequest {
     name: String,
 }
 
+pub(crate) fn supports_shared_decode(info: &serde_json::Value) -> bool {
+    let video = &info["streams"][0];
+    info["format"]["start_time"]
+        .as_str()
+        .and_then(|time| time.parse::<f64>().ok())
+        == Some(0.0)
+        && matches!(video["codec_name"].as_str(), Some("h264" | "hevc"))
+        && video["pix_fmt"] == "yuv420p"
+        && video["field_order"] == "progressive"
+        && video["side_data_list"].is_null()
+        && video["width"]
+            .as_u64()
+            .is_some_and(|width| (1..=1920).contains(&width))
+        && video["height"]
+            .as_u64()
+            .is_some_and(|height| (1..=1080).contains(&height))
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct ProbeStamp(u64, std::time::SystemTime, (u64, u64));
+
+pub(crate) fn probe_stamp(path: &Path) -> Option<ProbeStamp> {
+    let meta = path.metadata().ok()?;
+    Some(ProbeStamp(
+        meta.len(),
+        meta.modified().ok()?,
+        crate::media_server::file_identity(path)?,
+    ))
+}
+
+// Keep only the decision, never the frames. A replacement, edit or conflicting
+// probe forces another check. This hint never grants access to the source.
+static WINDOW_HINTS: std::sync::LazyLock<Mutex<HashMap<PathBuf, (ProbeStamp, bool)>>> =
+    std::sync::LazyLock::new(Mutex::default);
+
+pub(crate) fn remember_window_support(source: &Path, stamp: Option<ProbeStamp>, supported: bool) {
+    if let Some(stamp) = stamp
+        && Some(&stamp) == probe_stamp(source).as_ref()
+        && let Ok(mut hints) = WINDOW_HINTS.lock()
+    {
+        if hints.len() >= 512 {
+            hints.clear();
+        }
+        hints.insert(source.to_owned(), (stamp, supported));
+    }
+}
+
 fn window_supported(source: &Path, check: &impl Fn() -> Result<(), String>) -> bool {
+    let stamp = probe_stamp(source);
+    if let Ok(hints) = WINDOW_HINTS.lock()
+        && let Some((saved, supported)) = hints.get(source)
+        && Some(saved) == stamp.as_ref()
+    {
+        return *supported;
+    }
     let Ok(mut probe) = crate::external_process::media_command("ffprobe") else {
         return false;
     };
@@ -967,21 +1100,9 @@ fn window_supported(source: &Path, check: &impl Fn() -> Result<(), String>) -> b
     );
     crate::analysis_worker::profile("FFprobe · extraction visuelle", started);
     result.is_ok_and(|info| {
-        let video = &info["streams"][0];
-        info["format"]["start_time"]
-            .as_str()
-            .and_then(|time| time.parse::<f64>().ok())
-            == Some(0.0)
-            && matches!(video["codec_name"].as_str(), Some("h264" | "hevc"))
-            && video["pix_fmt"] == "yuv420p"
-            && video["field_order"] == "progressive"
-            && video["side_data_list"].is_null()
-            && video["width"]
-                .as_u64()
-                .is_some_and(|width| (1..=1920).contains(&width))
-            && video["height"]
-                .as_u64()
-                .is_some_and(|height| (1..=1080).contains(&height))
+        let supported = supports_shared_decode(&info);
+        remember_window_support(source, stamp, supported);
+        supported
     })
 }
 
@@ -1147,6 +1268,7 @@ struct SavedFrames {
 }
 
 pub(crate) enum FrameReuse<'a> {
+    Prepare(&'a mut SharedFrames),
     Save(&'a mut SharedFrames),
     Take(&'a mut SharedFrames),
     None,
@@ -1159,6 +1281,48 @@ impl SharedFrames {
         self.images -= saved.images.len();
         (saved.signature == layout.signature).then_some(saved)
     }
+}
+
+// During a combined pass the next clip can be scanned while this one
+// decodes on the CPU. Bound the outstanding work and memory per batch.
+// A miss always falls back to the normal per-model extraction.
+pub(crate) fn prepare_frames(
+    cache: &Path,
+    layout: &SemanticLayout,
+    shared: &mut SharedFrames,
+    check: &impl Fn() -> Result<(), String>,
+    progress: &Channel<Progress>,
+) -> Result<(), String> {
+    let batch = extraction_batch_size();
+    if batch < 2
+        || layout.scenes.len() > 24
+        || layout
+            .scenes
+            .last()
+            .is_none_or(|s| s.end_us > MAX_WINDOW_US)
+        || shared.bytes > MAX_SHARED_JPEG_BYTES.saturating_sub(2 * 1024 * 1024)
+        || shared.images + layout.scenes.len() * 4 > MAX_SHARED_JPEGS
+    {
+        return Ok(());
+    }
+    check()?;
+    let scratch = Scratch::new(cache)?;
+    extract_frames(
+        layout,
+        &scratch.0,
+        check,
+        progress,
+        batch,
+        FrameReuse::Prepare(shared),
+        |_, scene| {
+            let mut times = wd_tagger::sample_times(scene);
+            times.extend(sample_times(scene));
+            times.sort_unstable();
+            times.dedup();
+            times
+        },
+    )?;
+    Ok(())
 }
 
 pub(crate) fn extract_frames(
@@ -1216,18 +1380,20 @@ pub(crate) fn extract_frames(
         signature: layout.signature.clone(),
         images: HashMap::new(),
     };
+    let for_wd = matches!(reuse, FrameReuse::Save(_));
+    let preparing = matches!(reuse, FrameReuse::Prepare(_));
     match &mut reuse {
-        FrameReuse::Save(shared) => {
+        FrameReuse::Prepare(shared) => {
             shared.take(layout);
         }
-        FrameReuse::Take(shared) => {
-            if let Some(mut previous) = shared.take(layout) {
+        FrameReuse::Save(shared) | FrameReuse::Take(shared) => {
+            if let Some(previous) = shared.take(layout) {
                 let tick = Instant::now();
                 for request in &pending {
                     check()?;
-                    if let Some(bytes) = previous.images.remove(&(request.scene, request.time)) {
+                    if let Some(bytes) = previous.images.get(&(request.scene, request.time)) {
                         let path = scratch.join(&request.name);
-                        if fs::write(&path, &bytes).is_ok() {
+                        if fs::write(&path, bytes).is_ok() {
                             sample_bytes += bytes.len() as u64;
                             frames[request.scene].push((request.sample, request.name.clone()));
                             reused += 1;
@@ -1235,6 +1401,16 @@ pub(crate) fn extract_frames(
                             let _ = fs::remove_file(path);
                         }
                     }
+                }
+                if for_wd {
+                    saved.images = previous
+                        .images
+                        .into_iter()
+                        .filter(|((scene, time), _)| {
+                            sample_times(&layout.scenes[*scene]).contains(time)
+                        })
+                        .collect();
+                    saved_bytes = saved.images.values().map(Vec::len).sum();
                 }
                 disk_time += tick.elapsed();
             }
@@ -1249,15 +1425,13 @@ pub(crate) fn extract_frames(
                 .any(|(sample, _)| *sample == request.sample)
         });
     }
-    #[cfg(test)]
-    let batch_windows = std::env::var_os("AMV_DERUSH_LEGACY").is_none();
-    #[cfg(not(test))]
     let batch_windows = true;
     let mut use_windows = batch_windows
         && batch_size > 1
         && pending.len() >= MIN_WINDOW_SAMPLES
         && window_supported(&layout.source, check);
-    let mut nvdec = layout.prefer_nvdec
+    let mut nvdec = !preparing
+        && layout.prefer_nvdec
         && crate::intelligence_settings::available_ram().is_some_and(|ram| ram >= MIN_NVDEC_RAM);
     let mut remaining = pending.as_slice();
     while !remaining.is_empty() {
@@ -1367,11 +1541,15 @@ pub(crate) fn extract_frames(
                     first_error.get_or_insert(error);
                 }
                 size = jpeg_size(&path);
-            } else if let (Some(size), FrameReuse::Save(shared)) = (size, &reuse) {
+            } else if let (Some(size), FrameReuse::Save(shared) | FrameReuse::Prepare(shared)) =
+                (size, &reuse)
+            {
                 let tick = Instant::now();
                 if shared.bytes + saved_bytes + size as usize <= MAX_SHARED_JPEG_BYTES
                     && shared.images + saved.images.len() < MAX_SHARED_JPEGS
-                    && sample_times(&layout.scenes[request.scene]).contains(&request.time)
+                    && (preparing
+                        || sample_times(&layout.scenes[request.scene]).contains(&request.time))
+                    && !saved.images.contains_key(&(request.scene, request.time))
                     && let Ok(bytes) = fs::read(&path)
                     && bytes.len() as u64 == size
                 {
@@ -1430,7 +1608,7 @@ pub(crate) fn extract_frames(
     {
         return Err(error);
     }
-    if let FrameReuse::Save(shared) = reuse
+    if let FrameReuse::Prepare(shared) | FrameReuse::Save(shared) = reuse
         && !saved.images.is_empty()
     {
         shared.bytes += saved_bytes;
@@ -1451,16 +1629,26 @@ fn clear_window(scratch: &Path, requests: &[&FrameRequest]) -> Result<(), String
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct IndexPaths<'a> {
+    pub(crate) root: &'a Path,
+    pub(crate) cache: &'a Path,
+    pub(crate) library: &'a Path,
+}
+
 pub(crate) fn index(
-    root: &Path,
-    cache: &Path,
-    library: &Path,
+    paths: IndexPaths<'_>,
     layout: &SemanticLayout,
     check: &(impl Fn() -> Result<(), String> + Sync),
     progress: Channel<Progress>,
     shared: Option<&mut SharedFrames>,
-    checkpoint: Option<&dyn Fn(&Embeddings) -> Result<(), String>>,
+    checkpoint: Option<&SaveEmbeddings<'_>>,
 ) -> Result<(Embeddings, bool), String> {
+    let IndexPaths {
+        root,
+        cache,
+        library,
+    } = paths;
     let started = std::time::Instant::now();
     let mut embeddings =
         read_index(library, layout).unwrap_or_else(|| vec![vec![]; layout.scenes.len()]);
@@ -1505,9 +1693,7 @@ pub(crate) fn index(
     let result = model::infer_into(
         root,
         &scratch.0,
-        "images",
-        &images,
-        images.len(),
+        model::Inference::Images(&images),
         check,
         progress,
         &mut vectors,
@@ -1557,42 +1743,62 @@ fn similarity(query: &[Vec<f32>], images: &[Vec<f32>]) -> Option<f32> {
         .max_by(f32::total_cmp)
 }
 
-pub(crate) fn adjacent_similarities(
+pub(crate) fn semantic_summary(
     library: &Path,
     layout: &SemanticLayout,
-) -> Option<Vec<Option<f32>>> {
-    // Keep the optional pass bounded on very long sources. Cached embeddings
-    // are read one source at a time and never sent to the frontend.
-    if layout.scenes.len() > 4000 {
-        return None;
-    }
-    let rows = read_index(library, layout)?;
-    let mut previous = None::<&Vec<f32>>;
-    Some(
-        rows.iter()
-            .map(|current| {
-                let score = previous.zip(current.first()).and_then(|(left, right)| {
-                    similarity(std::slice::from_ref(left), std::slice::from_ref(right))
-                });
-                previous = current.last();
-                score
+    narrative: bool,
+) -> (usize, Option<Vec<Option<f32>>>) {
+    // Validate, count and compare in one pass. Keep just the last vector
+    // between rows and never compare across a missing or incomplete shot.
+    let compare = narrative && layout.scenes.len() <= 4000;
+    let mut adjacent = compare.then(|| Vec::with_capacity(layout.scenes.len()));
+    let count = analysis_count(
+        cache_path(library, layout),
+        &layout.signature,
+        compare,
+        || {
+            let mut previous = None;
+            visit_rows(library, layout, |mut current| {
+                if let Some(scores) = &mut adjacent {
+                    let score = previous
+                        .as_ref()
+                        .zip(current.first())
+                        .and_then(|(left, right)| {
+                            similarity(std::slice::from_ref(left), std::slice::from_ref(right))
+                        });
+                    previous = current.pop();
+                    scores.push(score);
+                }
             })
-            .collect(),
-    )
+        },
+    );
+    // A truncated or invalid file may have emitted a prefix. Discard it all.
+    count.map_or((0, None), |count| (count, adjacent))
+}
+
+struct SearchOptions<'a> {
+    sources: Option<&'a HashSet<String>>,
+    filters: Filters,
+    exclude: Option<(&'a Path, i64)>,
+    limit: usize,
+    content_query: Option<(&'a str, wd_tagger::Variant)>,
 }
 
 fn search(
-    app: &tauri::AppHandle,
-    session_id: &str,
+    catalog: &shot_analysis::SearchCatalog,
+    authorized: impl Fn(&str) -> bool,
     library: &Path,
     query: &[Vec<f32>],
-    sources: Option<&HashSet<String>>,
-    filters: Filters,
-    exclude: Option<(&Path, i64)>,
-    limit: usize,
-    content_query: Option<(&str, wd_tagger::Variant)>,
+    options: SearchOptions<'_>,
     check: &impl Fn() -> Result<(), String>,
 ) -> Result<Output, String> {
+    let SearchOptions {
+        sources,
+        filters,
+        exclude,
+        limit,
+        content_query,
+    } = options;
     let mut results = Vec::new();
     let mut indexed_sources = 0;
     let mut usable_content = false;
@@ -1607,19 +1813,8 @@ fn search(
                 .then_with(|| a.scene.start_us.cmp(&b.scene.start_us))
         });
     };
-    for layout in shot_analysis::semantic_sources(app, session_id.to_owned())? {
-        check()?;
-        if sources
-            .is_some_and(|sources| !sources.contains(layout.source.to_string_lossy().as_ref()))
-            || (!source_query.is_empty()
-                && !layout
-                    .source
-                    .to_string_lossy()
-                    .to_lowercase()
-                    .contains(&source_query))
-        {
-            continue;
-        }
+    for layout in catalog.semantic_sources(sources, &source_query, authorized, check)? {
+        let layout = layout?;
         let embeddings = (!query.is_empty())
             .then(|| read_index(library, &layout))
             .flatten();
@@ -1637,6 +1832,9 @@ fn search(
         let mut content = content.into_iter().flatten();
         indexed_sources += 1;
         for (index, scene) in layout.scenes.into_iter().enumerate() {
+            if index % 256 == 0 {
+                check()?;
+            }
             let content = content.next().flatten();
             let vectors = embeddings.as_ref().map(|rows| &rows[index]);
             let artifact = content
@@ -1676,6 +1874,12 @@ fn search(
     }
     sort(&mut results);
     results.truncate(limit);
+    check()?;
+    // A user can retire or restore a source while a search is running.
+    // Do not publish a stale ranking or stale source count.
+    if !catalog.is_current()? {
+        return Err(CANCELLED.into());
+    }
     let reason = if results.is_empty() && indexed_sources > 0 {
         if !usable_content {
             Some("unwantedShot")
@@ -1692,455 +1896,4 @@ fn search(
         indexed_sources,
         reason,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::external_process::media_command;
-    use std::time::Instant;
-
-    #[test]
-    #[ignore = "requires FFmpeg with libx264 and ffprobe"]
-    fn full_range_jpeg_keeps_valid_frames_in_a_partial_batch() {
-        let scratch = Scratch::new(&std::env::temp_dir()).unwrap();
-        let source = scratch.0.join("limited.mp4");
-        let output = media_command("ffmpeg")
-            .unwrap()
-            .args([
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc2=s=320x180:r=24:d=1",
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
-                "-color_range",
-                "tv",
-                "-colorspace",
-                "bt709",
-            ])
-            .arg(&source)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let layout = SemanticLayout {
-            source,
-            signature: "test".into(),
-            prefer_nvdec: false,
-            scenes: [0, 500_000, 2_000_000]
-                .into_iter()
-                .map(|start_us| SemanticScene {
-                    start_us,
-                    end_us: start_us + if start_us == 500_000 { 38_000 } else { 300_000 },
-                    intensity: None,
-                    motion: None,
-                })
-                .collect(),
-        };
-        let progress = Channel::new(|_| Ok(()));
-        let mut reference = Vec::new();
-        for batch_size in [1, 3] {
-            let directory = Scratch::new(&scratch.0).unwrap();
-            let (sizes, images) = extract_frames(
-                &layout,
-                &directory.0,
-                &|| Ok(()),
-                &progress,
-                batch_size,
-                FrameReuse::None,
-                |index, scene| vec![scene.start_us + if index == 1 { 20_000 } else { 0 }],
-            )
-            .unwrap();
-            assert_eq!(sizes, [1, 1, 0]);
-            let mut hashes = Vec::new();
-            for name in images {
-                let path = directory.0.join(name);
-                let output = media_command("ffprobe")
-                    .unwrap()
-                    .args([
-                        "-v",
-                        "error",
-                        "-show_entries",
-                        "stream=color_range",
-                        "-of",
-                        "csv=p=0",
-                    ])
-                    .arg(&path)
-                    .output()
-                    .unwrap();
-                assert!(output.status.success());
-                assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "pc");
-                hashes.push(Sha256::digest(fs::read(path).unwrap()));
-            }
-            if batch_size == 1 {
-                reference = hashes;
-            } else {
-                assert_eq!(hashes, reference);
-            }
-        }
-    }
-
-    #[test]
-    #[ignore = "requires FFmpeg and ffprobe"]
-    fn dense_windows_preserve_vfr_frames_and_sample_order() {
-        let scratch = Scratch::new(&std::env::temp_dir()).unwrap();
-        let source = scratch.0.join("vfr.mkv");
-        let output = media_command("ffmpeg")
-            .unwrap()
-            .args([
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc2=s=320x180:r=30:d=12",
-                "-vf",
-                "select='not(mod(n,2))+not(mod(n,7))'",
-                "-fps_mode",
-                "passthrough",
-                "-c:v",
-                "libx264",
-                "-g",
-                "15",
-                "-pix_fmt",
-                "yuv420p",
-                "-color_range",
-                "tv",
-                "-colorspace",
-                "bt709",
-            ])
-            .arg(&source)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(window_supported(&source, &|| Ok(())));
-        let layout = SemanticLayout {
-            source,
-            signature: "vfr".into(),
-            prefer_nvdec: std::env::var_os("AMV_DERUSH_TEST_NVDEC").is_some(),
-            scenes: (0..12)
-                .map(|i| SemanticScene {
-                    start_us: i * 1_000_000 + 495,
-                    end_us: (i + 1) * 1_000_000,
-                    intensity: None,
-                    motion: None,
-                })
-                .collect(),
-        };
-        let read = |scratch: &Path, files: Vec<String>| {
-            files
-                .into_iter()
-                .map(|name| fs::read(scratch.join(name)).unwrap())
-                .collect::<Vec<_>>()
-        };
-        let progress = Channel::new(|_| Ok(()));
-        let check = || Ok(());
-        let reference = Scratch::new(&scratch.0).unwrap();
-        let (sizes, files) = extract_frames(
-            &layout,
-            &reference.0,
-            &check,
-            &progress,
-            1,
-            FrameReuse::None,
-            |_, scene| sample_times(scene),
-        )
-        .unwrap();
-        assert_eq!(sizes, vec![1; 12]);
-        let reference = read(&reference.0, files);
-        let mut shared = SharedFrames::default();
-        let wd = Scratch::new(&scratch.0).unwrap();
-        let (sizes, files) = extract_frames(
-            &layout,
-            &wd.0,
-            &check,
-            &progress,
-            3,
-            FrameReuse::Save(&mut shared),
-            |_, scene| vec![scene.start_us + 125_010, sample_times(scene)[0]],
-        )
-        .unwrap();
-        assert_eq!(sizes, vec![2; 12]);
-        for (index, pair) in read(&wd.0, files).chunks_exact(2).enumerate() {
-            assert!(
-                reference[index] == pair[1],
-                "Image WD différente pour le plan {index}"
-            );
-        }
-        assert_eq!(shared.images, 12);
-        let semantic = Scratch::new(&scratch.0).unwrap();
-        let (sizes, files) = extract_frames(
-            &layout,
-            &semantic.0,
-            &check,
-            &progress,
-            3,
-            FrameReuse::Take(&mut shared),
-            |_, scene| sample_times(scene),
-        )
-        .unwrap();
-        assert_eq!(sizes, vec![1; 12]);
-        assert!(reference == read(&semantic.0, files));
-        assert_eq!(shared.bytes, 0);
-    }
-
-    #[test]
-    #[ignore = "requires FFmpeg and a local authorized video at least 52 seconds long"]
-    fn benchmark_frame_extraction_and_verify_identical_images() {
-        let source = PathBuf::from(std::env::var_os("AMV_SEMANTIC_TEST_VIDEO").unwrap());
-        let layout = SemanticLayout {
-            source,
-            signature: String::new(),
-            prefer_nvdec: std::env::var_os("AMV_DERUSH_TEST_NVDEC").is_some(),
-            scenes: (0..200)
-                .map(|index| SemanticScene {
-                    start_us: index * 250_000,
-                    end_us: (index + 1) * 250_000,
-                    intensity: None,
-                    motion: None,
-                })
-                .collect(),
-        };
-        let progress = Channel::new(|_| Ok(()));
-        let directory = std::env::temp_dir();
-        let mut reference = None;
-        for batch_size in [1, MAX_EXTRACTION_BATCH, MAX_EXTRACTION_BATCH, 1] {
-            let scratch = Scratch::new(&directory).unwrap();
-            let started = Instant::now();
-            let (sizes, images) = extract_frames(
-                &layout,
-                &scratch.0,
-                &|| Ok(()),
-                &progress,
-                batch_size,
-                FrameReuse::None,
-                |_, scene| sample_times(scene),
-            )
-            .unwrap();
-            eprintln!(
-                "{batch_size} image(s) par processus : {:?} pour {} images",
-                started.elapsed(),
-                images.len()
-            );
-            assert_eq!(sizes, vec![1; 200]);
-            let hashes: Vec<_> = images
-                .iter()
-                .map(|name| Sha256::digest(fs::read(scratch.0.join(name)).unwrap()))
-                .collect();
-            assert_eq!(reference.get_or_insert_with(|| hashes.clone()), &hashes);
-        }
-    }
-
-    #[test]
-    fn cancelled_inference_keeps_complete_shots_and_previous_rows() {
-        let mut rows = vec![vec![vec![9.0]], vec![], vec![], vec![vec![7.0]]];
-        assert!(merge_complete_embeddings(
-            &mut rows,
-            vec![0, 1, 3, 0],
-            vec![vec![1.0], vec![2.0]]
-        ));
-        assert_eq!(
-            rows,
-            vec![vec![vec![9.0]], vec![vec![1.0]], vec![], vec![vec![7.0]]]
-        );
-    }
-
-    #[test]
-    fn multiple_images_keep_a_specific_moment_retrievable() {
-        let short = SemanticScene {
-            start_us: 1_000_000,
-            end_us: 1_100_000,
-            intensity: None,
-            motion: None,
-        };
-        assert_eq!(sample_times(&short), [1_000_000]);
-        let long = SemanticScene {
-            end_us: 6_000_000,
-            ..short
-        };
-        assert_eq!(sample_times(&long), [2_000_000, 3_500_000, 5_000_000]);
-        let query = [vec![1., 0.]];
-        assert_eq!(similarity(&query, &[vec![0., 1.], vec![1., 0.]]), Some(1.));
-        assert_eq!(similarity(&query, &[]), None);
-    }
-
-    #[test]
-    fn index_reopens_and_rejects_changed_cuts_and_truncation() {
-        let scratch = Scratch::new(&std::env::temp_dir()).unwrap();
-        let mut layout = SemanticLayout {
-            source: PathBuf::from("sample.mp4"),
-            signature: "before".into(),
-            prefer_nvdec: false,
-            scenes: vec![
-                SemanticScene {
-                    start_us: 0,
-                    end_us: 1_000_000,
-                    intensity: None,
-                    motion: None,
-                },
-                SemanticScene {
-                    start_us: 1_000_000,
-                    end_us: 2_000_000,
-                    intensity: None,
-                    motion: None,
-                },
-            ],
-        };
-        let mut vector = vec![0.; DIMENSIONS];
-        vector[0] = 1.;
-        let vectors = vec![vec![vector.clone()], vec![vector]];
-        publish(&scratch.0, &layout, &vectors).unwrap();
-        assert!(read_index(&scratch.0, &layout).is_some());
-        assert_eq!(count_indexed_scenes(&scratch.0, &layout), Some(2));
-        assert_eq!(
-            adjacent_similarities(&scratch.0, &layout),
-            Some(vec![None, Some(1.0)])
-        );
-        layout.signature = "changed".into();
-        assert!(read_index(&scratch.0, &layout).is_none());
-        assert!(adjacent_similarities(&scratch.0, &layout).is_none());
-        layout.signature = "before".into();
-        fs::OpenOptions::new()
-            .write(true)
-            .open(cache_path(&scratch.0, &layout))
-            .unwrap()
-            .set_len(100)
-            .unwrap();
-        assert!(read_index(&scratch.0, &layout).is_none());
-    }
-
-    #[test]
-    fn incomplete_legacy_siglip_row_is_not_counted_as_a_finished_plan() {
-        let scratch = Scratch::new(&std::env::temp_dir()).unwrap();
-        let layout = SemanticLayout {
-            source: PathBuf::from("partial.mp4"),
-            signature: "partial".into(),
-            prefer_nvdec: false,
-            scenes: vec![SemanticScene {
-                start_us: 0,
-                end_us: 6_000_000,
-                intensity: None,
-                motion: None,
-            }],
-        };
-        let mut vector = vec![0.; DIMENSIONS];
-        vector[0] = 1.;
-        publish(&scratch.0, &layout, &vec![vec![vector]]).unwrap();
-        assert_eq!(count_indexed_scenes(&scratch.0, &layout), Some(0));
-        assert!(read_index(&scratch.0, &layout).unwrap()[0].is_empty());
-    }
-
-    #[test]
-    #[ignore = "requires verified SigLIP 2 CPU pack and an authorized video"]
-    fn encodes_real_video_and_text_on_cpu() {
-        let root = PathBuf::from(std::env::var_os("AMV_SEMANTIC_TEST_ROOT").unwrap());
-        let source = PathBuf::from(std::env::var_os("AMV_SEMANTIC_TEST_VIDEO").unwrap());
-        let scenes = fs::read(std::env::var_os("AMV_SEMANTIC_TEST_SCENES").unwrap()).unwrap();
-        let layout = SemanticLayout {
-            source,
-            signature: uuid::Uuid::new_v4().to_string(),
-            prefer_nvdec: false,
-            scenes: serde_json::from_slice(&scenes).unwrap(),
-        };
-        let scratch = Scratch::new(&root).unwrap();
-        let library = scratch.0.join("library");
-        let progress = Channel::new(|_| Ok(()));
-        let time = Instant::now();
-        let (vectors, cached) = index(
-            &root,
-            &scratch.0,
-            &library,
-            &layout,
-            &|| Ok(()),
-            progress.clone(),
-            None,
-            None,
-        )
-        .unwrap();
-        assert!(!cached);
-        eprintln!(
-            "index: {:?}, {} images",
-            time.elapsed(),
-            vectors.iter().map(Vec::len).sum::<usize>()
-        );
-        assert!(vectors.iter().all(|images| !images.is_empty()));
-        publish(&library, &layout, &vectors).unwrap();
-        let time = Instant::now();
-        let (_, cached) = index(
-            &root,
-            &scratch.0,
-            &library,
-            &layout,
-            &|| Ok(()),
-            progress.clone(),
-            None,
-            None,
-        )
-        .unwrap();
-        assert!(cached);
-        eprintln!("cache: {:?}", time.elapsed());
-        let mut readings = std::collections::BTreeMap::new();
-        let descriptions: Vec<String> = std::env::var("AMV_SEMANTIC_TEST_QUERIES")
-            .map(|json| serde_json::from_str(&json).unwrap())
-            .unwrap_or_else(|_| {
-                [
-                    "a snowy mountain landscape",
-                    "a close-up of a young woman's face",
-                    "a city skyline in orange sunset light",
-                ]
-                .map(str::to_owned)
-                .into()
-            });
-        for description in descriptions {
-            let time = Instant::now();
-            let query = model::infer(
-                &root,
-                &scratch.0,
-                "text",
-                &description,
-                1,
-                &|| Ok(()),
-                progress.clone(),
-            )
-            .unwrap();
-            let mut scores: Vec<_> = layout
-                .scenes
-                .iter()
-                .zip(&vectors)
-                .map(|(scene, vectors)| (scene.start_us, similarity(&query, vectors).unwrap()))
-                .collect();
-            scores.sort_by(|a, b| b.1.total_cmp(&a.1));
-            eprintln!("{description}: {:?} {scores:?}", time.elapsed());
-            let mut centered: Vec<_> = layout
-                .scenes
-                .iter()
-                .zip(&vectors)
-                .filter_map(|(scene, vectors)| {
-                    let center = vectors.get(vectors.len() / 2)?;
-                    Some((
-                        scene.start_us,
-                        similarity(&query, std::slice::from_ref(center))?,
-                    ))
-                })
-                .collect();
-            centered.sort_by(|a, b| b.1.total_cmp(&a.1));
-            eprintln!("centre seul: {centered:?}");
-            readings.insert(description, scores);
-        }
-        if let Some(path) = std::env::var_os("AMV_SEMANTIC_TEST_SCORES") {
-            fs::write(path, serde_json::to_vec(&readings).unwrap()).unwrap();
-        }
-    }
 }

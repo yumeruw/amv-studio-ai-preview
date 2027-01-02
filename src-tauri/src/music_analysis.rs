@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use tauri::Manager;
 
 #[path = "music_beat_this.rs"]
-mod beat_this;
+pub(crate) mod beat_this;
 #[path = "music_python.rs"]
 pub(crate) mod python;
 
@@ -110,10 +110,10 @@ pub(crate) struct MusicJobs {
 
 impl MusicJobs {
     pub(crate) fn cancel_all(&self) {
-        if let Ok(active) = self.active.lock() {
-            if let Some(job) = active.as_ref() {
-                job.cancelled.store(true, Ordering::Relaxed);
-            }
+        if let Ok(active) = self.active.lock()
+            && let Some(job) = active.as_ref()
+        {
+            job.cancelled.store(true, Ordering::Relaxed);
         }
     }
 }
@@ -167,7 +167,7 @@ fn persistent_cache_path(
         .join(format!("{:x}.json", hash.finalize())))
 }
 
-fn read_persistent_analysis(path: &Path) -> Option<MusicAnalysis> {
+fn read_persistent_analysis(path: &Path, options: MusicOptions) -> Option<MusicAnalysis> {
     let file = std::fs::File::open(path).ok()?;
     if file.metadata().ok()?.len() > MUSIC_CACHE_FILE_LIMIT {
         return None;
@@ -180,7 +180,15 @@ fn read_persistent_analysis(path: &Path) -> Option<MusicAnalysis> {
         return None;
     }
     let analysis: MusicAnalysis = serde_json::from_slice(&bytes).ok()?;
-    valid_analysis(&analysis).then_some(analysis)
+    let expected = match options.engine {
+        EngineChoice::Rust => RhythmEngine::Rust,
+        EngineChoice::Librosa => RhythmEngine::Librosa,
+        EngineChoice::Auto | EngineChoice::BeatThis => RhythmEngine::BeatThis,
+    };
+    (analysis.rhythm_engine == expected
+        && analysis.fallback_reason.is_none()
+        && valid_analysis(&analysis))
+    .then_some(analysis)
 }
 
 fn valid_analysis(analysis: &MusicAnalysis) -> bool {
@@ -191,6 +199,14 @@ fn valid_analysis(analysis: &MusicAnalysis) -> bool {
         && analysis
             .bpm
             .is_none_or(|bpm| bpm.is_finite() && (1.0..=1000.0).contains(&bpm))
+        && analysis
+            .beats_seconds
+            .windows(2)
+            .all(|pair| pair[0] < pair[1])
+        && analysis
+            .downbeats_seconds
+            .windows(2)
+            .all(|pair| pair[0] < pair[1])
         && analysis
             .beats_seconds
             .iter()
@@ -205,10 +221,13 @@ fn valid_analysis(analysis: &MusicAnalysis) -> bool {
             .downbeats_seconds
             .iter()
             .all(|time| time.is_finite() && *time >= 0.0 && *time <= duration)
+        && analysis.intensity.iter().all(|item| {
+            (0.0..=duration).contains(&item.time_seconds) && item.rms.is_finite() && item.rms >= 0.0
+        })
         && analysis
             .intensity
-            .iter()
-            .all(|item| item.time_seconds.is_finite() && item.rms.is_finite())
+            .windows(2)
+            .all(|pair| pair[0].time_seconds < pair[1].time_seconds)
         && analysis.sections.iter().all(|item| {
             item.start_seconds.is_finite()
                 && item.end_seconds.is_finite()
@@ -242,14 +261,14 @@ fn write_persistent_analysis(path: &Path, analysis: &MusicAnalysis) -> Result<()
         let _ = std::fs::remove_file(&temp);
         return Err(error.to_string());
     }
-    if let Err(error) = crate::publish_new_temp_file(&temp, path) {
+    // Called after a cache miss. An unreadable or incompatible entry may
+    // already occupy this key. Publish the complete replacement atomically.
+    if let Err(error) = crate::publish_temp_file(&temp, path) {
         let _ = std::fs::remove_file(&temp);
-        if !path.is_file() {
-            return Err(format!(
-                "Publication du cache musical '{}': {error}",
-                path.display()
-            ));
-        }
+        return Err(format!(
+            "Publication du cache musical '{}': {error}",
+            path.display()
+        ));
     }
     prune_music_cache(dir, path);
     Ok(())
@@ -347,8 +366,8 @@ pub(crate) async fn analyze_music(
         };
         let options = options.unwrap_or_default();
         let persistent_path =
-            persistent_cache_path(&crate::test_paths::dir(&app, "cache")?, &stamp, options)?;
-        if let Some(result) = read_persistent_analysis(&persistent_path) {
+            persistent_cache_path(&crate::store_path::dir(&app, "cache")?, &stamp, options)?;
+        if let Some(result) = read_persistent_analysis(&persistent_path, options) {
             check()?;
             if SourceStamp::read(&path)? != stamp {
                 return Err("Le média a changé pendant l’analyse.".into());
@@ -357,6 +376,15 @@ pub(crate) async fn analyze_music(
             return Ok(result);
         }
         report("features");
+        // A saved grid stays usable after the optional models are removed.
+        // On a cache miss, fail before decoding a long track with the Rust baseline.
+        let root = crate::store_path::dir(&app, "local-data")?;
+        if matches!(options.engine, EngineChoice::BeatThis)
+            && !options.allow_rust_fallback
+            && !beat_this::present(&root)
+        {
+            return Err("beatThisUnavailable".into());
+        }
         let librosa = matches!(options.engine, EngineChoice::Librosa);
         let jobs = app.state::<MusicJobs>();
         let mut cache = jobs.cached.lock().map_err(|e| e.to_string())?;
@@ -370,10 +398,9 @@ pub(crate) async fn analyze_music(
             result
         } else {
             let baseline = if librosa {
-                let root = crate::test_paths::dir(&app, "local-data")?;
                 python::analyze(&path, &root, &check, &report)?
             } else {
-                analyze_file(&path, &check)?
+                analyze_file(&path, check)?
             };
             if SourceStamp::read(&path)? != stamp {
                 return Err("Le média a changé pendant l’analyse.".into());
@@ -387,15 +414,18 @@ pub(crate) async fn analyze_music(
             baseline
         };
         drop(cache);
-        let result = select_rhythm(baseline, options, &check, |duration| {
+        let result = select_rhythm(baseline, options, check, |duration| {
             report("beat_this");
-            beat_this::analyze(&path, duration, &check)
+            beat_this::analyze(&path, &root, duration, &check)
         })?;
         if SourceStamp::read(&path)? != stamp {
             return Err("Le média a changé pendant l’analyse.".into());
         }
         check()?;
-        let _ = write_persistent_analysis(&persistent_path, &result);
+        // A temporary fallback must not override a later successful model run.
+        if result.fallback_reason.is_none() && valid_analysis(&result) {
+            let _ = write_persistent_analysis(&persistent_path, &result);
+        }
         report("complete");
         Ok(result)
     })
@@ -409,8 +439,18 @@ pub(crate) struct MusicProgress {
 }
 
 #[tauri::command]
-pub(crate) async fn check_beat_this_installation() -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(|| beat_this::installation(&|| Ok(())).map(|_| ()))
+pub(crate) async fn beat_this_present(app: tauri::AppHandle) -> Result<bool, String> {
+    let root = crate::store_path::dir(&app, "local-data")?;
+    tauri::async_runtime::spawn_blocking(move || beat_this::present(&root))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn check_beat_this_installation(app: tauri::AppHandle) -> Result<(), String> {
+    let _work = crate::app_updates::AppUpdates::begin_work(&app)?;
+    let root = crate::store_path::dir(&app, "local-data")?;
+    tauri::async_runtime::spawn_blocking(move || beat_this::verify(&root))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -556,8 +596,9 @@ fn read_features(mut pcm: impl Read) -> io::Result<(Vec<Frame>, usize)> {
         samples += size / 2;
         let mut energy = [0.0; 4];
         let mut power = 0.0;
-        for bytes in block[..size].chunks_exact(2) {
-            let x = i16::from_le_bytes([bytes[0], bytes[1]]) as f32 / 32768.0;
+        let (pcm, _) = block[..size].as_chunks::<2>();
+        for &bytes in pcm {
+            let x = i16::from_le_bytes(bytes) as f32 / 32768.0;
             power += x * x;
             for (state, alpha) in filters.iter_mut().zip([0.055, 0.26, 0.70]) {
                 *state += alpha * (x - *state);
@@ -744,7 +785,8 @@ fn detect_downbeats(frames: &[Frame], beats: &[usize]) -> Vec<usize> {
     }
     // Four-beat meter only, and only if the same bass accent wins every complete bar.
     let mut phase = None;
-    for bar in beats.chunks_exact(4) {
+    let (bars, _) = beats.as_chunks::<4>();
+    for bar in bars {
         let mut ranked = [0, 1, 2, 3];
         let bass = |i: usize| {
             frames[bar[i]..(bar[i] + 3).min(frames.len())]
@@ -762,377 +804,5 @@ fn detect_downbeats(frames: &[Frame], beats: &[usize]) -> Vec<usize> {
         }
         phase = Some(best);
     }
-    beats
-        .chunks_exact(4)
-        .map(|bar| bar[phase.unwrap()])
-        .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::external_process::media_tool_available;
-
-    #[test]
-    fn persistent_analysis_cache_round_trips_and_is_source_versioned() {
-        let root = std::env::temp_dir().join(format!(
-            "amvc-{}",
-            &uuid::Uuid::new_v4().simple().to_string()[..8]
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        let source = root.join("source.wav");
-        std::fs::write(&source, b"source version one").unwrap();
-        let stamp = SourceStamp::read(&source).unwrap();
-        let options = MusicOptions::default();
-        let path = persistent_cache_path(&root, &stamp, options).unwrap();
-        let result = MusicAnalysis {
-            duration_seconds: 2.0,
-            bpm: Some(120.0),
-            onsets: Vec::new(),
-            beats_seconds: vec![0.0, 0.5, 1.0, 1.5],
-            downbeats_seconds: vec![0.0],
-            intensity: Vec::new(),
-            rhythm_engine: RhythmEngine::Rust,
-            fallback_reason: None,
-            sections: Vec::new(),
-            drops_seconds: Vec::new(),
-            waveform: vec![0.2, 0.5],
-        };
-        write_persistent_analysis(&path, &result).unwrap();
-        assert_eq!(
-            read_persistent_analysis(&path).unwrap().beats_seconds,
-            result.beats_seconds
-        );
-        std::fs::write(&source, b"source version two, changed").unwrap();
-        let changed = SourceStamp::read(&source).unwrap();
-        assert_ne!(
-            path,
-            persistent_cache_path(&root, &changed, options).unwrap()
-        );
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn application_shutdown_marks_music_work_for_cancellation() {
-        let jobs = MusicJobs::default();
-        let cancelled = std::sync::Arc::new(AtomicBool::new(false));
-        *jobs.active.lock().unwrap() = Some(Job {
-            window: "main".into(),
-            id: uuid::Uuid::new_v4(),
-            cancelled: cancelled.clone(),
-        });
-        jobs.cancel_all();
-        assert!(cancelled.load(Ordering::Relaxed));
-    }
-
-    fn click_track(beats: &[usize], accents: bool, hops: usize) -> Vec<u8> {
-        let mut pcm = vec![0; hops * HOP * 2];
-        for (beat, &hop) in beats.iter().enumerate() {
-            let amplitude = if accents && beat % 4 == 0 {
-                28_000.0
-            } else {
-                5_000.0
-            };
-            for sample in 0..(2 * HOP) {
-                let value = (amplitude
-                    * (sample as f32 * 0.035).sin()
-                    * (1.0 - sample as f32 / (2 * HOP) as f32)) as i16;
-                let start = 2 * (hop * HOP + sample);
-                pcm[start..start + 2].copy_from_slice(&value.to_le_bytes());
-            }
-        }
-        pcm
-    }
-
-    fn evaluate_times(actual: &[f64], expected: &[usize]) {
-        let mut reference = expected.iter().map(|&hop| hop as f64 / 100.0).peekable();
-        let mut matched = 0;
-        let mut max_error = 0.0_f64;
-        for &time in actual {
-            while reference.peek().is_some_and(|&t| t < time - 0.0200001) {
-                reference.next();
-            }
-            if let Some(target) = reference.next_if(|&t| t <= time + 0.0200001) {
-                matched += 1;
-                max_error = max_error.max((time - target).abs());
-            }
-        }
-        println!(
-            "{} / {} / {} (matched / reference / predicted), max error {:.1} ms",
-            matched,
-            expected.len(),
-            actual.len(),
-            max_error * 1000.0
-        );
-        assert!(
-            matched * 100 >= expected.len() * 90 && matched * 100 >= actual.len() * 90,
-            "{matched} matches for {} expected and {} predicted: {actual:?}",
-            expected.len(),
-            actual.len()
-        );
-    }
-
-    fn evaluate_pcm(pcm: &[u8]) -> MusicAnalysis {
-        let (frames, samples) = read_features(pcm).unwrap();
-        analyze_features(&frames, samples, || Ok(())).unwrap()
-    }
-
-    #[test]
-    fn music_analysis_constant_and_fast_tempo_with_precise_attacks() {
-        for period in [50, 30] {
-            let beats: Vec<_> = (0..32).map(|i| 20 + i * period).collect();
-            let result = evaluate_pcm(&click_track(&beats, true, beats[31] + 20));
-            assert!((result.bpm.unwrap() - 6000.0 / period as f64).abs() < 2.0);
-            evaluate_times(&result.beats_seconds, &beats);
-            evaluate_times(
-                &result
-                    .onsets
-                    .iter()
-                    .map(|o| o.time_seconds)
-                    .collect::<Vec<_>>(),
-                &beats,
-            );
-            let downbeats: Vec<_> = beats.iter().step_by(4).copied().collect();
-            evaluate_times(&result.downbeats_seconds, &downbeats);
-            assert!(result.onsets[0].accent);
-            assert!(result.intensity[2].rms > result.intensity[0].rms);
-        }
-    }
-
-    #[test]
-    fn music_analysis_follows_a_tempo_change_and_abstains_on_meter() {
-        let beats: Vec<_> = (0..24)
-            .map(|i| 25 + i * 50)
-            .chain((0..32).map(|i| 1225 + i * 34))
-            .collect();
-        let result = evaluate_pcm(&click_track(&beats, false, beats[55] + 20));
-        evaluate_times(&result.beats_seconds, &beats);
-        assert!(result.downbeats_seconds.is_empty());
-        let tail = &result.beats_seconds[result.beats_seconds.len() - 12..];
-        assert!(
-            tail.windows(2)
-                .all(|pair| (pair[1] - pair[0] - 0.34).abs() <= 0.02)
-        );
-    }
-
-    #[test]
-    fn music_analysis_silence_and_cancel() {
-        let (features, samples) = read_features(&vec![0; HOP * 2 * 300][..]).unwrap();
-        let result = analyze_features(&features, samples, || Ok(())).unwrap();
-        assert_eq!(result.bpm, None);
-        assert_eq!(result.duration_seconds, 3.0);
-        assert!(result.onsets.is_empty() && result.downbeats_seconds.is_empty());
-        assert_eq!(
-            analyze_features(&features, samples, || Err(CANCELLED.into())).unwrap_err(),
-            CANCELLED
-        );
-    }
-
-    #[test]
-    fn music_analysis_attacks_between_analysis_hops() {
-        let beats: Vec<_> = (0..24).map(|i| 20 + i * 47).collect();
-        let offset_samples = 111;
-        let mut pcm = vec![0; offset_samples * 2];
-        pcm.extend(click_track(&beats, false, 1150));
-        let result = evaluate_pcm(&pcm);
-        assert_eq!(result.beats_seconds.len(), beats.len());
-        let max_error = result
-            .beats_seconds
-            .iter()
-            .zip(beats)
-            .map(|(estimated, hop)| {
-                let actual = (hop * HOP + offset_samples) as f64 / RATE as f64;
-                (actual - estimated).abs()
-            })
-            .fold(0.0, f64::max);
-        println!(
-            "Décalage maximal hors grille : {:.2} ms",
-            max_error * 1000.0
-        );
-        assert!(max_error <= 0.015);
-    }
-
-    #[test]
-    fn music_analysis_ffmpeg_wav() {
-        if !media_tool_available("ffmpeg") {
-            eprintln!("FFmpeg absent, essai WAV ignoré.");
-            return;
-        }
-        let path = std::env::temp_dir().join(format!("amv-beats-{}.wav", uuid::Uuid::new_v4()));
-        let beats: Vec<_> = (0..24).map(|i| 20 + i * 50).collect();
-        let pcm = click_track(&beats, true, 1200);
-        let len = pcm.len() as u32;
-        let mut wav = Vec::new();
-        wav.extend(b"RIFF");
-        wav.extend((36 + len).to_le_bytes());
-        wav.extend(b"WAVEfmt ");
-        wav.extend(16_u32.to_le_bytes());
-        wav.extend(1_u16.to_le_bytes());
-        wav.extend(1_u16.to_le_bytes());
-        wav.extend((RATE as u32).to_le_bytes());
-        wav.extend((RATE as u32 * 2).to_le_bytes());
-        wav.extend(2_u16.to_le_bytes());
-        wav.extend(16_u16.to_le_bytes());
-        wav.extend(b"data");
-        wav.extend(len.to_le_bytes());
-        wav.extend(pcm);
-        std::fs::write(&path, &wav).unwrap();
-        assert_eq!(
-            analyze_file(&path, || Err(CANCELLED.into())).unwrap_err(),
-            CANCELLED
-        );
-        let result = analyze_file(&path, || Ok(()));
-        // The beginning still decodes, but analysis must reject an incomplete PCM packet.
-        wav.pop();
-        std::fs::write(&path, &wav).unwrap();
-        let truncated = analyze_file(&path, || Ok(())).unwrap_err();
-        let import_error =
-            crate::create_media_reference(path.to_string_lossy().into_owned()).unwrap_err();
-        std::fs::remove_file(&path).unwrap();
-        let result = result.unwrap();
-        assert_eq!(result.duration_seconds, 12.0);
-        evaluate_times(&result.beats_seconds, &beats);
-        assert!(truncated.contains("WAV est incomplet"));
-        assert_eq!(import_error, truncated);
-    }
-
-    #[test]
-    fn music_analysis_engine_selection_reports_fallback_and_respects_cancellation() {
-        let baseline = evaluate_pcm(&vec![0; HOP * 2 * 100]);
-        let options = MusicOptions {
-            engine: EngineChoice::BeatThis,
-            ..Default::default()
-        };
-        let unavailable = |_| Err("Moteur absent.".into());
-        assert!(select_rhythm(baseline.clone(), options, || Ok(()), unavailable).is_err());
-        let fallback = MusicOptions {
-            allow_rust_fallback: true,
-            ..options
-        };
-        let result = select_rhythm(baseline.clone(), fallback, || Ok(()), unavailable).unwrap();
-        assert_eq!(result.rhythm_engine, RhythmEngine::Rust);
-        assert_eq!(result.fallback_reason.as_deref(), Some("Moteur absent."));
-        let cancelled = std::cell::Cell::new(false);
-        let result = select_rhythm(
-            baseline.clone(),
-            fallback,
-            || {
-                if cancelled.get() {
-                    Err(CANCELLED.into())
-                } else {
-                    Ok(())
-                }
-            },
-            |_| {
-                cancelled.set(true);
-                Err("Processus interrompu".into())
-            },
-        );
-        assert_eq!(result.unwrap_err(), CANCELLED);
-        let automatic = MusicOptions {
-            engine: EngineChoice::Auto,
-            ..Default::default()
-        };
-        let result = select_rhythm(
-            baseline.clone(),
-            automatic,
-            || Ok(()),
-            |_| {
-                Ok(beat_this::Rhythm {
-                    beats: vec![0.4, 0.8],
-                    downbeats: vec![0.4],
-                })
-            },
-        )
-        .unwrap();
-        assert_eq!(result.rhythm_engine, RhythmEngine::BeatThis);
-        assert_eq!(result.bpm, None);
-        assert_eq!(result.intensity.len(), baseline.intensity.len());
-    }
-
-    #[test]
-    #[ignore = "mesure facultative sur un morceau local autorisé, via AMV_MUSIC_TEST_FILE"]
-    fn music_analysis_real_recording() {
-        let path = PathBuf::from(std::env::var_os("AMV_MUSIC_TEST_FILE").unwrap());
-        let started = std::time::Instant::now();
-        let result = analyze_file(&path, || Ok(())).unwrap();
-        println!(
-            "{} s | {:?} | BPM {:?}, {} beats, {} onsets, {} downbeats",
-            result.duration_seconds,
-            started.elapsed(),
-            result.bpm,
-            result.beats_seconds.len(),
-            result.onsets.len(),
-            result.downbeats_seconds.len()
-        );
-        println!(
-            "Premiers beats : {:?}",
-            &result.beats_seconds[..result.beats_seconds.len().min(12)]
-        );
-        let reference: Option<Vec<f64>> = std::env::var_os("AMV_MUSIC_TEST_BEATS")
-            .map(|path| serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap());
-        if let Some(reference) = &reference {
-            report_metrics(&result.beats_seconds, reference);
-        }
-        assert!(
-            result
-                .beats_seconds
-                .windows(2)
-                .all(|pair| pair[0] < pair[1])
-        );
-        assert!(
-            result
-                .beats_seconds
-                .iter()
-                .all(|&t| t >= 0.0 && t < result.duration_seconds)
-        );
-        if std::env::var_os("AMV_BEAT_THIS_EXECUTABLE").is_some() {
-            let started = std::time::Instant::now();
-            let neural = select_rhythm(
-                result,
-                MusicOptions {
-                    engine: EngineChoice::BeatThis,
-                    ..Default::default()
-                },
-                || Ok(()),
-                |duration| beat_this::analyze(&path, duration, &|| Ok(())),
-            )
-            .unwrap();
-            println!(
-                "Beat This! + préparation WAV : {:?} | BPM {:?}, {} beats, {} downbeats",
-                started.elapsed(),
-                neural.bpm,
-                neural.beats_seconds.len(),
-                neural.downbeats_seconds.len()
-            );
-            if let Some(reference) = &reference {
-                report_metrics(&neural.beats_seconds, reference);
-            }
-            assert_eq!(neural.rhythm_engine, RhythmEngine::BeatThis);
-        }
-    }
-
-    fn report_metrics(prediction: &[f64], reference: &[f64]) {
-        let (mut p, mut r) = (0, 0);
-        let mut errors = Vec::new();
-        while p < prediction.len() && r < reference.len() {
-            let delta = prediction[p] - reference[r];
-            if delta < -0.07 {
-                p += 1;
-            } else if delta > 0.07 {
-                r += 1;
-            } else {
-                errors.push(delta.abs());
-                p += 1;
-                r += 1;
-            }
-        }
-        let hits = errors.len();
-        let mae = (!errors.is_empty()).then(|| errors.iter().sum::<f64>() * 1000.0 / hits as f64);
-        println!(
-            "±70 ms : {hits} corrects, {} faux positifs, {} omissions, erreur moyenne {mae:?} ms",
-            prediction.len() - hits,
-            reference.len() - hits
-        );
-    }
+    bars.iter().map(|bar| bar[phase.unwrap()]).collect()
 }

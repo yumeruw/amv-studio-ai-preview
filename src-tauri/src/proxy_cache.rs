@@ -74,8 +74,7 @@ fn owned_directory(path: &Path) -> bool {
 }
 
 fn regular_size(path: &Path) -> Option<u64> {
-    let metadata = fs::symlink_metadata(path).ok()?;
-    metadata.is_file().then_some(metadata.len())
+    crate::owned_storage::file_size(path)
 }
 
 fn remove_entry(path: &Path) -> std::io::Result<()> {
@@ -83,6 +82,8 @@ fn remove_entry(path: &Path) -> std::io::Result<()> {
     if !owned_directory(path) {
         return Err(std::io::Error::other("Dossier de proxy non reconnu"));
     }
+    let directory = same_file::Handle::from_path(path)?;
+    let mut files = Vec::new();
     for item in fs::read_dir(path)? {
         let item = item?;
         let name = item.file_name();
@@ -90,13 +91,40 @@ fn remove_entry(path: &Path) -> std::io::Result<()> {
         let timestamp_temp = name
             .strip_prefix(".amv-times-")
             .is_some_and(|id| Uuid::parse_str(id).is_ok());
-        if (matches!(name.as_ref(), MEDIA | RECEIPT) || timestamp_temp)
-            && item.file_type()?.is_file()
+        if !(matches!(name.as_ref(), MEDIA | RECEIPT) || timestamp_temp)
+            || regular_size(&item.path()).is_none()
         {
-            fs::remove_file(item.path())?;
+            return Err(std::io::ErrorKind::InvalidData.into());
         }
+        files.push((item.path(), same_file::Handle::from_path(item.path())?));
+    }
+    // Validate the entire entry before removing anything, then check that
+    // each name still refers to the same file immediately before removal.
+    for (file, original) in files {
+        if !owned_directory(path)
+            || same_file::Handle::from_path(path)? != directory
+            || regular_size(&file).is_none()
+            || same_file::Handle::from_path(&file)? != original
+        {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        fs::remove_file(file)?;
+    }
+    if !owned_directory(path) || same_file::Handle::from_path(path)? != directory {
+        return Err(std::io::ErrorKind::InvalidData.into());
     }
     fs::remove_dir(path)
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for ProjectSessions {
+    fn drop(&mut self) {
+        // A child between fork and exec can briefly share the open file
+        // description. Release the lock when its actual owner goes away.
+        if let Ok(Some(lock)) = self.proxy_cache_lock.get_mut() {
+            let _ = lock.unlock();
+        }
+    }
 }
 
 fn lock_cache(sessions: &ProjectSessions, directory: &Path) -> Result<(), String> {

@@ -35,7 +35,7 @@ export function resolveLocale(
 export type MessageCatalog = Record<string, readonly [fr: string, en: string]>;
 type Variables = Readonly<Record<string, number | string>>;
 
-export function createLocalizer<Key extends string>(locale: Locale, catalog: Record<Key, readonly [string, string]>) {
+function createFormats(locale: Locale) {
   const tag = localeTags[locale];
   const number = new Intl.NumberFormat(tag, { maximumFractionDigits: 1 });
   const preciseNumber = new Intl.NumberFormat(tag, { maximumFractionDigits: 3, useGrouping: false });
@@ -44,6 +44,15 @@ export function createLocalizer<Key extends string>(locale: Locale, catalog: Rec
   const percent = new Intl.NumberFormat(tag, { style: 'percent', maximumFractionDigits: 0 });
   const seconds = new Intl.NumberFormat(tag, { style: 'unit', unit: 'second', unitDisplay: 'short', maximumFractionDigits: 3 });
   const minutes = new Intl.NumberFormat(tag, { style: 'unit', unit: 'minute', unitDisplay: 'short' });
+  return { number, preciseNumber, plural, date, percent, seconds, minutes };
+}
+
+// Share the formatters across catalogues and every visible timeline clip.
+const formats: Partial<Record<Locale, ReturnType<typeof createFormats>>> = {};
+
+export function createLocalizer<Key extends string>(locale: Locale, catalog: Record<Key, readonly [string, string]>) {
+  const { number, preciseNumber, plural, date, percent, seconds, minutes } =
+    formats[locale] ??= createFormats(locale);
   const t = (key: Key, values: Variables = {}) =>
     catalog[key][locale === 'fr' ? 0 : 1].replace(/\{(\w+)\}/g, (token, name: string) => {
       const value = values[name];

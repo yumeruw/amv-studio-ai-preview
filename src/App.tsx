@@ -1,11 +1,13 @@
 import './App.css';
-import InitialSetup from './InitialSetup';
+import { readablePath } from './mediaImport';
+import { ariaShortcut, editorShortcuts, resolveEditorCommand } from './editorShortcuts';
+import type { Command } from './EditorTools';
 import { readSetup } from './setupPreferences';
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { CSSProperties, FormEvent } from 'react';
+import type { CSSProperties } from 'react';
+import type { ProjectFormat } from './projectFormat';
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
-import SettingsScreen from './SettingsScreen';
 import { AppUpdateNotice } from './AppUpdateSettings';
 import { initializeAppUpdates } from './appUpdates';
 import { MediaDependencyControls, useMediaDependencies } from './DependencySetup';
@@ -19,9 +21,10 @@ import welcomeArtwork from './assets/branding/Sakura-home-4k.webp';
 import amvMascotLogo from './assets/branding/amv-studio-mascot-ui.png';
 import { removeProjectPathPreferences } from './studioProjectState';
 import ProjectCreation, { createProjectInFolder, projectNameError } from './ProjectCreation';
-import type { ShotRange } from './AnalysisWorkspace';
+import type { InsertShots } from './derushInsertion';
 import {
   closeProjectSession,
+  createDemoProject,
   createProjectFromDocumentAtPath,
   createDraftSession,
   discardProjectRecovery,
@@ -43,10 +46,28 @@ import type {
   ProjectRecoverySummary,
 } from './projectApi';
 
-const EditorScreen = lazy(() => import('./EditorScreen'));
+const InitialSetup = lazy(() => import('./InitialSetup'));
+const SettingsScreen = lazy(() => import('./SettingsScreen'));
+const loadEditor = () => import('./EditorScreen');
+// A speculative request must not lock React.lazy into a rejected promise.
+const prepareEditor = () => { void loadEditor().catch(() => undefined); };
 const DerushWorkspace = lazy(() => import('./AnalysisWorkspace').then(({ DerushWorkspace }) => ({ default: DerushWorkspace })));
-const AnalysisTaskIndicator = lazy(() => import('./AnalysisWorkspace').then(({ AnalysisTaskIndicator }) => ({ default: AnalysisTaskIndicator })));
+const HomePalette = lazy(() => import('./EditorTools').then(m => ({ default: m.CommandPalette })));
+const HomeActivity = lazy(() => import('./ActivityCenter'));
+const HomeActivityButton = lazy(() => import('./ActivityCenter').then(m => ({ default: m.ActivityTrigger })));
+const AnalysisTaskIndicator = lazy(() => import('./AnalysisTaskIndicator'));
 const NO_MEDIA: ProjectDocument['media'] = [];
+
+function WorkspaceLoading({ label }: { label: string }) {
+  return <main className="workspace-loading">
+    <div role="status" className="workspace-loading-content">
+      <img src={amvMascotLogo} width="42" height="42" alt="" />
+      <strong>AMV STUDIO AI</strong>
+      <span>{label}</span>
+      <progress aria-label={label} />
+    </div>
+  </main>;
+}
 
 interface RecentProjectCardProps {
   project: ProjectSummary;
@@ -182,7 +203,7 @@ function RecentProjectCard({
         <span className="recent-project-main">
           <span className="recent-project-name" title={project.name}>{project.name}</span>
           <span className="recent-project-date">{dateLabel}</span>
-          <span className="recent-project-path" title={project.path}>{project.path}</span>
+          <span className="recent-project-path" title={readablePath(project.path)}>{readablePath(project.path)}</span>
         </span>
         <span className="recent-project-open-indicator" aria-hidden="true">›</span>
       </button>
@@ -232,11 +253,13 @@ function App() {
   const { locale } = useLocale();
   const [view, setView] = useState<'setup' | 'welcome' | 'projects' | 'editor' | 'settings' | 'derush'>(() =>
     readSetup(() => localStorage)?.configured ? 'welcome' : 'setup');
+  const [homeTool, setHomeTool] = useState<'palette' | 'activity'>();
   const [settingsReturnView, setSettingsReturnView] = useState<'welcome' | 'projects' | 'derush'>('welcome');
-  const [initialSettingsSection, setInitialSettingsSection] = useState<'updates' | 'cuts'>();
+  const [initialSettingsSection, setInitialSettingsSection] = useState<'updates' | 'cuts' | 'images'>();
   const [newProjectName, setNewProjectName] = useState<string | null>(null);
   const [creationError, setCreationError] = useState<string | null>(null);
   const [currentProject, setCurrentProject] = useState<ProjectDocument | null>(null);
+  const [EditorScreen, setEditorScreen] = useState<typeof import('./EditorScreen').default>();
   const [activeSession, setActiveSession] = useState<ProjectSessionInfo | null>(null);
   const [derushSession, setDerushSession] = useState<string>();
   const [derushError, setDerushError] = useState<string>();
@@ -249,11 +272,22 @@ function App() {
     return element;
   });
   const derushParking = useRef<HTMLDivElement>(null);
-  const derushInsert = useRef<((source: string, scene: ShotRange) => Promise<void>) | null>(null);
-  const editorCutsSettings = useRef<(() => void) | null>(null);
+  const derushInsert = useRef<InsertShots | null>(null);
+  const editorCutsSettings = useRef<((section?: 'cuts' | 'images') => void) | null>(null);
   const derushFromEditor = view === 'editor' && editorDerushHost !== null;
   const derushVisible = view === 'derush' || derushFromEditor;
   const [recentProjects, setRecentProjects] = useState<ProjectSummary[]>([]);
+  const [projectFilter, setProjectFilter] = useState('');
+  const filterInput = useRef<HTMLInputElement>(null);
+  const filteredProjects = useMemo(() => {
+    const normalize = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+    const words = normalize(projectFilter.trim()).split(/\s+/);
+    if (!words[0]) return recentProjects;
+    return recentProjects.filter(({ name, path }) => {
+      const text = normalize(name + ' ' + path);
+      return words.every((word) => text.includes(word));
+    });
+  }, [projectFilter, recentProjects]);
   const [recoveries, setRecoveries] = useState<ProjectRecoverySummary[]>([]);
   const [recoveryWarnings, setRecoveryWarnings] = useState<string[]>([]);
   const [showRecoveryDialog, setShowRecoveryDialog] = useState(false);
@@ -339,12 +373,20 @@ function App() {
 
   useEffect(() => {
     if (setupRequired) return;
-    void refreshProjects();
-    void refreshRecoveries(true);
+    // StrictMode immediately cleans up its first mount in development.
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      void refreshProjects();
+      void refreshRecoveries(true);
+    });
+    const frame = requestAnimationFrame(() => { if (active) prepareEditor(); });
+    return () => { active = false; cancelAnimationFrame(frame); };
   }, [setupRequired, refreshProjects, refreshRecoveries]);
 
   const handleRestoreRecovery = async (recoveryId: string) => {
     if (openingProjectRef.current) return;
+    prepareEditor();
     openingProjectRef.current = true;
     setRestoringRecoveryId(recoveryId);
     setRecoveryError(null);
@@ -384,14 +426,20 @@ function App() {
   };
 
   const handleIgnoreRecovery = async (recovery: ProjectRecoverySummary) => {
+    if (openingProjectRef.current) return;
     const confirmed = window.confirm(t('confirmDiscard', { name: recovery.project_name }));
     if (!confirmed) return;
+    openingProjectRef.current = true;
     setRecoveryError(null);
     try {
-      await discardProjectRecovery(recovery.recovery_id);
-      setRecoveries((items) => items.filter((item) => item.recovery_id !== recovery.recovery_id));
+      // Discard only the version the user saw. The backend preserves newer
+      // writes under the same id, so reload the list even on success.
+      await discardProjectRecovery(recovery.recovery_id, recovery.captured_at);
+      await refreshRecoveries();
     } catch (cause) {
       setRecoveryError(errorMessage(cause, t('recoveryDiscardError')));
+    } finally {
+      openingProjectRef.current = false;
     }
   };
 
@@ -406,6 +454,19 @@ function App() {
     };
     try {
       const previous = activeSessionRef.current;
+      // Keep the initiating screen visible until the editor is ready. Swapping
+      // to a Suspense fallback here adds a second, throttled React commit.
+      if (!EditorScreen) {
+        try {
+          const editor = await loadEditor();
+          setEditorScreen(() => editor.default);
+        } catch (cause) {
+          if (previous?.session_id !== nextSession.session_id) {
+            await closeProjectSession(nextSession.session_id).catch(() => undefined);
+          }
+          throw cause;
+        }
+      }
       if (previous && previous.session_id !== nextSession.session_id) {
         try {
           await closeProjectSession(previous.session_id);
@@ -430,14 +491,17 @@ function App() {
     }
   };
 
-  const handleOpenProject = async (path: string, operationId: string) => {
+  const handleOpenProject = async (path: string | null, operationId: string) => {
     if (openingProjectRef.current) return;
+    prepareEditor();
 
     openingProjectRef.current = true;
     setOpeningProjectId(operationId);
     setOpenError(null);
     try {
-      await activateSession(await openProjectAtPath(path, locale));
+      const session = await (path === null ? createDemoProject(locale) : openProjectAtPath(path, locale));
+      await activateSession(session);
+      if (path === null) void refreshProjects();
     } catch (cause) {
       setOpenError(errorMessage(cause, t('openError')));
       void refreshProjects();
@@ -449,6 +513,7 @@ function App() {
 
   const handleBrowseForProject = async () => {
     if (openingProjectRef.current) return;
+    prepareEditor();
     openingProjectRef.current = true;
     setOpeningProjectId('file-picker');
     setOpenError(null);
@@ -532,8 +597,7 @@ function App() {
     }
   };
 
-  const handleCreateProject = async (event: FormEvent) => {
-    event.preventDefault();
+  const handleCreateProject = async (format: ProjectFormat) => {
     if (openingProjectRef.current || newProjectName === null) return;
     const name = newProjectName.trim();
     const problem = projectNameError(name);
@@ -545,7 +609,7 @@ function App() {
     setOpeningProjectId('create');
     setCreationError(null);
     try {
-      const created = await createProjectInFolder(name, ui);
+      const created = await createProjectInFolder(name, ui, format);
       if (!created) return;
       await activateSession(created);
       setNewProjectName(null);
@@ -558,24 +622,75 @@ function App() {
     }
   };
 
-  const renderView = () => {
-  if (view === 'setup') return <InitialSetup onFinish={() => setView('welcome')} />;
+  const startNewProject = () => {
+    prepareEditor();
+    setCreationError(null);
+    setNewProjectName('');
+  };
+  const browseFromShortcut = useEffectEvent(handleBrowseForProject);
+  useEffect(() => {
+    if ((view !== 'welcome' && view !== 'projects' && view !== 'derush') || homeTool || showRecoveryDialog || newProjectName !== null || openingProjectId !== null) return;
+    const shortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || document.querySelector('dialog[open],[aria-modal="true"]')) return;
+      if (resolveEditorCommand(event) === 'palette' && (event.ctrlKey || event.metaKey ||
+        !(event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable=true]')))) {
+        event.preventDefault();
+        if (!event.repeat) setHomeTool('palette');
+        return;
+      }
+      if (view === 'derush' || event.altKey || event.shiftKey || !(event.ctrlKey || event.metaKey)) return;
+      const key = event.key.toLowerCase();
+      if (key === 'f' && view === 'projects') {
+        event.preventDefault();
+        filterInput.current?.select();
+      } else if (key === 'n' || key === 'o') {
+        event.preventDefault();
+        if (event.repeat || openingProjectRef.current) return;
+        if (key === 'n') startNewProject();
+        else void browseFromShortcut();
+      }
+    };
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  }, [view, homeTool, showRecoveryDialog, newProjectName, openingProjectId]);
 
-  if (view === 'editor') {
-    return <Suspense fallback={<div className="app home-screen">
-      <header className="home-topbar">
-        <button type="button" className="home-back-button" onClick={() => {
-          void closeEditor().catch((cause) => setOpenError(errorMessage(cause, t('closeBusy'))));
-        }}>
-          <span aria-hidden="true">←</span> {t('home')}
-        </button>
-      </header>
-      <main className="home-main">
-        <p role="status">{t('editorLoading')}</p>
-        {openError && <div className="welcome-error" role="alert"><OperationErrorContent error={openError} fallback={t('openError')} /></div>}
-      </main>
-    </div>}>
-      <EditorScreen
+  const openHomeSettings = () => {
+    setSettingsReturnView(view === 'projects' || view === 'derush' ? view : 'welcome');
+    setInitialSettingsSection(undefined);
+    setView('settings');
+  };
+  const homeCommands = (): Command[] => {
+    const group = t('home');
+    const actions: Command[] = [
+      { group, label: t('create'), shortcut: view === 'derush' ? undefined : t('shortcutNew'), onSelect: startNewProject },
+      { group, label: t('openProject'), shortcut: view === 'derush' ? undefined : t('shortcutOpen'), onSelect: () => void handleBrowseForProject() },
+      { group, label: t('demo'), terms: t('demoHint'), onSelect: () => void handleOpenProject(null, 'demo') },
+      { group, label: t('recent'), onSelect: () => { setProjectFilter(''); setView('projects'); } },
+      { group, label: t('settings'), terms: 'moteurs engines paramètres', onSelect: openHomeSettings },
+      { group, label: ui('activityTitle'), terms: 'historique history', onSelect: () => setHomeTool('activity') },
+    ];
+    if (view !== 'derush') actions.push({ group, label: t('openDerush'), terms: 'plans scènes shots', onSelect: () => setView('derush') });
+    if (view !== 'welcome') actions.push({ group, label: t('home'), onSelect: () => setView('welcome') });
+    return actions.concat(recentProjects.slice(0, 30).map(p => ({
+      group: t('recent'), label: p.name, detail: readablePath(p.path), onSelect: () => void handleOpenProject(p.path, p.path),
+    })));
+  };
+  const homeTools = view !== 'editor' && view !== 'settings' && view !== 'setup' && <div className="home-tools">
+    <button type="button" className="command-search" aria-label={ui('findCommand')} title={ui('findCommand')}
+      disabled={openingProjectId !== null} aria-keyshortcuts={ariaShortcut('palette')} onClick={() => setHomeTool('palette')}>
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="10" cy="10" r="6.8"/><path d="m15 15 6 6"/></svg>
+      <kbd>{editorShortcuts(locale).find(s => s.id === 'palette')?.keys}</kbd>
+    </button>
+    <Suspense fallback={null}><HomeActivityButton onOpen={() => setHomeTool('activity')} /></Suspense>
+  </div>;
+
+  const renderView = () => {
+  if (view === 'setup') return <Suspense fallback={<WorkspaceLoading label={t('setupLoading')} />}>
+    <InitialSetup onFinish={() => setView('welcome')} />
+  </Suspense>;
+
+  if (view === 'editor' && EditorScreen) {
+    return <EditorScreen
         project={currentProject}
         session={activeSession}
         mediaDependencies={mediaDependencies}
@@ -583,6 +698,7 @@ function App() {
         onProjectOpened={activateSession}
         onSaved={refreshProjects}
         recoveryId={activeRecoveryId}
+        recoveryCapturedAt={activeRecoveryId ? recoveries.find((copy) => copy.recovery_id === activeRecoveryId)?.captured_at : undefined}
         recovered={activeRecoveryId !== null}
         recoveredSourceChanged={recoveredSourceChanged}
         onRecoveryResolved={() => {
@@ -593,13 +709,14 @@ function App() {
         onDerushHost={setEditorDerushHost}
         derushInsert={derushInsert}
         derushCutsSettings={editorCutsSettings}
-      />
-    </Suspense>;
+      />;
   }
 
   if (view === 'settings') {
-    return <SettingsScreen initialSection={initialSettingsSection}
-      mediaDependencies={mediaDependencies} onBack={() => setView(settingsReturnView)} />;
+    return <Suspense fallback={<WorkspaceLoading label={t('settingsLoading')} />}>
+      <SettingsScreen initialSection={initialSettingsSection}
+        mediaDependencies={mediaDependencies} onBack={() => setView(settingsReturnView)} />
+    </Suspense>;
   }
 
   if (view === 'derush') {
@@ -609,8 +726,9 @@ function App() {
           <span aria-hidden="true">←</span> {t('home')}
         </button>
         <strong>{t('openDerush')}</strong>
-        <Suspense fallback={null}><AnalysisTaskIndicator /></Suspense>
+        {homeTools}
       </header>
+      <Suspense fallback={null}><AnalysisTaskIndicator shotsOpen /></Suspense>
       <div className="derush-standalone-host" ref={setStandaloneDerushHost} />
     </div>;
   }
@@ -624,7 +742,7 @@ function App() {
             <img className="welcome-brand-mark" src={amvMascotLogo} alt="" />
             <span>AMV STUDIO AI</span>
           </div>
-          <span className="welcome-signature">MADE BY YUMERUW</span>
+          <div className="home-tools"><span className="welcome-signature">MADE BY YUMERUW</span>{homeTools}</div>
         </header>
         <main
           className="welcome-main"
@@ -636,26 +754,38 @@ function App() {
             <button
               type="button"
               className="welcome-launch"
-              onClick={() => setView('projects')}
+              onClick={startNewProject}
+              aria-keyshortcuts="Control+N"
               disabled={openingProjectId !== null}
             >
-              {t('startEditing')} <span aria-hidden="true">→</span>
+              <span aria-hidden="true">＋</span> {t('create')} <kbd>{t('shortcutNew')}</kbd>
             </button>
+            <button type="button" className="welcome-open" aria-keyshortcuts="Control+O"
+              onClick={() => void handleBrowseForProject()} disabled={openingProjectId !== null}>
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 19V5h7l2 3h8v3M3 19l3-8h16l-3 8Z" /></svg>
+              {t(openingProjectId === 'file-picker' ? 'opening' : 'openProject')} <kbd>{t('shortcutOpen')}</kbd>
+            </button>
+          </div>
+          <div className="welcome-history">
+            {lastProject && (
             <button
               type="button"
               className="welcome-resume"
-              onClick={() => lastProject && void handleOpenProject(lastProject.path, lastProject.path)}
-              disabled={!lastProject || loading || openingProjectId !== null}
-              aria-busy={openingProjectId === lastProject?.path}
+              onClick={() => void handleOpenProject(lastProject.path, lastProject.path)}
+              disabled={loading || openingProjectId !== null}
+              aria-busy={openingProjectId === lastProject.path}
+              title={readablePath(lastProject.path)}
             >
-              {t(openingProjectId === lastProject?.path ? 'opening' : 'resume')}
-              {lastProject && <small>{lastProject.name}</small>}
-              {!lastProject && !loading && <small>{t('noRecent')}</small>}
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M7 4v16l13-8Z" /></svg>
+              <span>{t(openingProjectId === lastProject.path ? 'opening' : 'resume')}
+                <strong>{lastProject.name}</strong></span>
             </button>
+            )}
             <button
               type="button"
               className="welcome-recent"
-              onClick={() => setView('projects')}
+              disabled={openingProjectId !== null}
+              onClick={() => { setProjectFilter(''); setView('projects'); }}
             >
               <svg className="welcome-recent-icon" viewBox="0 0 24 24" aria-hidden="true">
                 <rect x="3.5" y="4" width="17" height="16" rx="2" />
@@ -669,7 +799,16 @@ function App() {
           {openError && <div className="welcome-error" role="alert"><OperationErrorContent error={openError} fallback={t('openError')} /></div>}
           {listError && <div className="welcome-error" role="alert"><OperationErrorContent error={listError} fallback={t('loadError')} /></div>}
           <nav className="welcome-secondary" aria-label={t('actions')}>
-            <button type="button" onClick={() => setView('derush')}>{t('openDerush')}</button>
+            <button type="button" disabled={openingProjectId !== null} onClick={() => setView('derush')}>
+              <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 4v16M17 4v16M2 9h5m10 0h5M2 15h5m10 0h5" /></svg>
+              {t('openDerush')}
+            </button>
+            <button type="button" className="welcome-demo" title={t('demoHint')}
+              disabled={openingProjectId !== null} aria-busy={openingProjectId === 'demo'}
+              onClick={() => void handleOpenProject(null, 'demo')}>
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9h18v11H3zM3 9l-1-4 18-3 1 4zM7 4l3 3m4-4 3 3M10 12l5 2.5-5 2.5z" /></svg>
+              {t(openingProjectId === 'demo' ? 'demoOpening' : 'demo')}
+            </button>
             {recoveries.length > 0 && (
               <button type="button" onClick={() => setShowRecoveryDialog(true)}>
                 <span aria-hidden="true">↻</span> {count('recoveryOne', 'recoveryOther', recoveries.length)}
@@ -677,6 +816,7 @@ function App() {
             )}
             <button
               type="button"
+              disabled={openingProjectId !== null}
               onClick={() => {
                 setSettingsReturnView('welcome');
                 setInitialSettingsSection(undefined);
@@ -687,7 +827,7 @@ function App() {
             </button>
           </nav>
           <div className="welcome-loading" aria-live="polite">
-            {loading && t('refreshRecent')}
+            {openingProjectId === lastProject?.path ? t('editorLoading') : loading && t('refreshRecent')}
           </div>
           {recoveryWarnings.map((warning, index) => <div key={index} className="recovery-warning" role="status"><OperationErrorContent error={warning} fallback={t('recoveryCheckError')} /></div>)}
           {recoveryError && <div className="recovery-warning" role="alert"><OperationErrorContent error={recoveryError} fallback={t('recoveryRestoreError')} /></div>}
@@ -715,7 +855,7 @@ function App() {
           <img className="home-brand-mark" src={amvMascotLogo} alt="" />
           <span>AMV STUDIO AI</span>
         </div>
-        <span className="home-topbar-label">MADE BY YUMERUW</span>
+        <div className="home-tools"><span className="home-topbar-label">MADE BY YUMERUW</span>{homeTools}</div>
         {derushSession && <Suspense fallback={null}><AnalysisTaskIndicator onNavigate={() => setView('derush')} /></Suspense>}
       </header>
 
@@ -732,7 +872,7 @@ function App() {
             <button
               type="button"
               className="home-create-button"
-              onClick={() => { setCreationError(null); setNewProjectName(''); }}
+              onClick={startNewProject}
               disabled={openingProjectId !== null}
             >
               <span aria-hidden="true">＋</span> {t('create')}
@@ -751,7 +891,16 @@ function App() {
         <section className="home-recent-section" aria-labelledby="recent-projects-title">
           <div className="home-section-heading">
             <h2 id="recent-projects-title">{t('projectList')}</h2>
-            <span className="home-project-count">{count('projectOne', 'projectOther', recentProjects.length)}</span>
+            {recentProjects.length > 0 && <input ref={filterInput} type="search" className="project-filter"
+              placeholder={t('filterProjects')} aria-label={t('filterProjects')} aria-keyshortcuts="Control+F"
+              value={projectFilter} onChange={(event) => setProjectFilter(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing && filteredProjects.length === 1) {
+                  const path = filteredProjects[0]!.path;
+                  void handleOpenProject(path, path);
+                }
+              }} />}
+            <span className="home-project-count" aria-live="polite">{count('projectOne', 'projectOther', filteredProjects.length)}</span>
           </div>
           {listError && <div className="home-error" role="alert"><OperationErrorContent error={listError} fallback={t('loadError')} /></div>}
           {openError && <div className="home-error" role="alert"><OperationErrorContent error={openError} fallback={t('openError')} /></div>}
@@ -764,9 +913,17 @@ function App() {
               <strong>{t('noRecent')}</strong>
               <span>{t('emptyHint')}</span>
             </div>
+          ) : !filteredProjects.length ? (
+            <div className="home-empty-state">
+              <span>{t('noMatches')}</span>
+              <button type="button" className="home-open-button" onClick={() => {
+                setProjectFilter('');
+                filterInput.current?.focus();
+              }}>{t('clearFilter')}</button>
+            </div>
           ) : (
             <ul className="recent-project-list">
-              {recentProjects.map((project) => (
+              {filteredProjects.map((project) => (
                 <RecentProjectCard
                   key={project.path}
                   project={project}
@@ -792,13 +949,18 @@ function App() {
         onIgnore={(item) => void handleIgnoreRecovery(item)}
         onLater={() => setShowRecoveryDialog(false)}
       />}
-      {newProjectName !== null && <ProjectCreation name={newProjectName} busy={openingProjectId === 'create'}
-        error={creationError} onName={setNewProjectName} onSubmit={handleCreateProject} onClose={() => setNewProjectName(null)} />}
     </div>
   );
   };
   return <>
     {renderView()}
+    {homeTools && homeTool && <Suspense fallback={null}>
+      {homeTool === 'palette'
+        ? <HomePalette items={homeCommands()} placeholder={t('commandPrompt')} close={() => setHomeTool(undefined)} />
+        : <HomeActivity close={() => setHomeTool(undefined)} settings={openHomeSettings} />}
+    </Suspense>}
+    {newProjectName !== null && <ProjectCreation name={newProjectName} busy={openingProjectId === 'create'}
+      error={creationError} onName={setNewProjectName} onSubmit={handleCreateProject} onClose={() => setNewProjectName(null)} />}
     {view === 'welcome' && derushSession && <div className="home-analysis-status">
       <Suspense fallback={null}><AnalysisTaskIndicator onNavigate={() => setView('derush')} /></Suspense>
     </div>}
@@ -810,15 +972,16 @@ function App() {
           projectSessionId={derushFromEditor ? activeSession?.session_id : undefined}
           projectPath={derushFromEditor ? activeSession?.path : undefined}
           media={derushFromEditor ? currentProject?.media ?? NO_MEDIA : NO_MEDIA}
-          onInsert={derushFromEditor ? async (source, scene) => {
+          project={derushFromEditor ? currentProject ?? undefined : undefined}
+          onInsert={derushFromEditor ? async (source, scene, following) => {
             if (!derushInsert.current) throw new Error(ui('destinationChanged'));
-            await derushInsert.current(source, scene);
+            await derushInsert.current(source, scene, following);
           } : undefined}
-          onOpenCutsSettings={() => {
-            if (derushFromEditor) editorCutsSettings.current?.();
+          onOpenCutsSettings={(section = 'cuts') => {
+            if (derushFromEditor) editorCutsSettings.current?.(section);
             else {
               setSettingsReturnView('derush');
-              setInitialSettingsSection('cuts');
+              setInitialSettingsSection(section);
               setView('settings');
             }
           }} /> : derushError

@@ -33,7 +33,7 @@ export function saveAgentResources(resources: AgentResources) {
     else localStorage.setItem(contextPreference, String(contextTokens));
   } catch { /* Preferences may be unavailable. */ }
 }
-export type AgentPack = { device: AgentDevice; bytes: number; download_bytes: number; installed: boolean; recommended: boolean;
+export type AgentPack = { device: AgentDevice; bytes: number; download_bytes: number; installed: boolean; recommended: boolean; needs_vc_runtime?: boolean;
   automatic_context: number; estimated_context_budget: number | null };
 export type AgentUsage = { promptTokens: number; completionTokens: number };
 export type AgentRuntime = { state: 'unloaded' | 'loading' | 'ready' | 'active' | 'waiting'; device: AgentDevice | null;

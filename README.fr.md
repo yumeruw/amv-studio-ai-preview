@@ -33,7 +33,7 @@ Microsoft Defender a signalé l’exécutable avec d’anciennes définitions. A
 
 ## Last Train, du dérushage au MP4
 
-Le train traverse le pont. À 1,50 s, sur un coup de caisse claire, le train apparaît dans l’œil de la voyageuse. Ouvrez le projet et essayez d’avancer la coupe de deux images. Écoutez la différence.
+Le train traverse le pont. À 1,50 s, au coup de caisse claire, on le retrouve dans l’œil de la voyageuse. Dans le projet, avancez cette coupe de deux images et écoutez la différence.
 
 [![Last Train. Télécharger la démo en français, 48 secondes.](docs/brand/preview-fr.webp)](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/last-train-fr.mp4)
 
@@ -52,7 +52,7 @@ Décompressez le ZIP. Gardez les trois fichiers ensemble et ouvrez `Last-Train.a
 Les écrans du Studio montrent un découpage préparé pour l’exercice. La dernière séquence est le rendu du projet fourni. [Comment la démo a été réalisée](docs/PROJECT_OVERVIEW.md#last-train)
 
 <details>
-<summary>Voir les écrans du Dérushage, du Studio IA et de Montage</summary>
+<summary>Voir le dérushage, le Studio IA et la timeline en images</summary>
 
 Le Dérushage conserve les analyses compatibles pour vos prochains projets. Depuis un projet ouvert, vous pouvez ajouter un plan directement à la timeline.
 
@@ -85,7 +85,9 @@ Il n’y a pas encore de minimum de mémoire validé pour tous les usages. Les p
 
 Les liens en haut de page installent la **0.2.2-alpha.1**. Vous pouvez déjà monter sur plusieurs pistes, détecter les coupes, chercher un plan par description et modifier une proposition du Studio. Relisez le montage avant l’export. Une action brève peut passer inaperçue ou un raccord tomber au mauvais moment.
 
-La **0.2.3 est en développement**. Elle ajoute notamment Beat This! pour le repérage des temps et l’export de timelines en XML ou en OpenTimelineIO. Pour DaVinci Resolve, nous recommandons le XML. Lors de nos essais, Resolve a associé un plan ralenti au mauvais média en OTIO.
+La branche `main` contient les sources de la **0.2.3 en développement**. Si vous la compilez, cliquez sur **Essayer la démo · 16 s** à l’accueil pour ouvrir [Ligne de nuit](docs/MONTAGE_PRATIQUE.md). Vous trouverez Beat This! dans **Paramètres → Analyse musicale**. Ces deux boutons sont absents de la 0.2.2.
+
+La 0.2.3 permet aussi d’exporter la timeline en XML ou en OpenTimelineIO. Pour DaVinci Resolve, choisissez le XML. Lors de nos essais en OTIO, Resolve a associé un plan au ralenti au mauvais fichier.
 
 Nous vérifions aussi la détection des flashes et des fondus, le temps d’ouverture des projets et la réutilisation des analyses. Le suivi d’un personnage d’un plan à l’autre et la comparaison de raccords sur un même passage restent à l’étude.
 

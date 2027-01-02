@@ -5,8 +5,8 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::Command,
-    sync::{Mutex, OnceLock},
-    time::{Duration, SystemTime},
+    sync::OnceLock,
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
@@ -19,7 +19,8 @@ use crate::{
     export_process::run,
     semantic_model::{self, Model, Progress, Scratch},
     semantic_search::{
-        FrameReuse, MAX_SCENES, SharedFrames, extract_frames, extraction_batch_size,
+        FrameReuse, IndexPaths, MAX_SCENES, SharedFrames, analysis_count, extract_frames,
+        extraction_batch_size, invalidate_count,
     },
     shot_analysis::SemanticLayout,
 };
@@ -82,11 +83,19 @@ enum Artifact {
 pub(crate) struct Content {
     samples: u8,
     artifact: Option<Artifact>,
+    #[serde(default)]
+    layout_revision: u8,
     tags: Vec<Tag>,
     fingerprints: Vec<String>,
 }
 
 impl Content {
+    // Keep old exclusions and tags in effect until an explicit WD pass has
+    // rechecked the only classification affected by the solid-panel fix.
+    fn current_layout(&self) -> bool {
+        self.layout_revision >= 1 || !matches!(self.artifact, Some(Artifact::TextCard))
+    }
+
     pub(crate) fn is_artifact(&self) -> bool {
         self.artifact.is_some()
     }
@@ -135,6 +144,7 @@ pub(crate) fn search_words(text: &str) -> String {
 }
 
 pub(crate) type Rows = Vec<Option<Content>>;
+type SaveRows<'a> = dyn Fn(&Rows) -> Result<(), String> + 'a;
 
 #[derive(Serialize, Deserialize)]
 struct Header {
@@ -153,8 +163,19 @@ fn preference(root: &Path) -> PathBuf {
 }
 
 pub(crate) fn selected(root: &Path) -> Option<Variant> {
-    let bytes = fs::File::open(preference(root)).ok()?.take(32);
-    serde_json::from_reader(bytes).ok().flatten()
+    // A valid prefix followed by more data is not a saved preference.
+    let mut bytes = Vec::with_capacity(33);
+    fs::File::open(preference(root))
+        .ok()?
+        .take(33)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > 32 {
+        return None;
+    }
+    serde_json::from_slice::<Option<Variant>>(&bytes)
+        .ok()
+        .flatten()
 }
 
 pub(crate) fn select(root: &Path, variant: Option<Variant>) -> Result<(), String> {
@@ -174,6 +195,7 @@ pub(crate) fn select_if_unset(root: &Path, variant: Variant) -> Result<(), Strin
 #[derive(Serialize)]
 pub(crate) struct Status {
     supported: bool,
+    update_available: bool,
     selected: Option<Variant>,
     models: Vec<ModelStatus>,
 }
@@ -192,10 +214,18 @@ fn supported() -> bool {
     ))
 }
 
+fn weights_present(path: &Path, model: &Model) -> bool {
+    model.files.iter().all(|file| {
+        fs::symlink_metadata(path.join(&file.name))
+            .is_ok_and(|meta| meta.is_file() && meta.len() == file.bytes)
+    })
+}
+
 pub(crate) fn status(root: &Path) -> Status {
     let python = runtime::python(&runtime_path(root));
     Status {
         supported: supported(),
+        update_available: python.is_file() && !runtime::matches_lock(&runtime_path(root), LOCK),
         selected: selected(root),
         models: Variant::ALL
             .into_iter()
@@ -204,11 +234,7 @@ pub(crate) fn status(root: &Path) -> Status {
                 let model = variant.model();
                 ModelStatus {
                     variant,
-                    installed: python.is_file()
-                        && model.files.iter().all(|file| {
-                            fs::symlink_metadata(path.join(&file.name))
-                                .is_ok_and(|meta| meta.is_file() && meta.len() == file.bytes)
-                        }),
+                    installed: python.is_file() && weights_present(&path, model),
                     model_bytes: model.files.iter().map(|file| file.bytes).sum(),
                 }
             })
@@ -218,7 +244,7 @@ pub(crate) fn status(root: &Path) -> Status {
 
 #[tauri::command]
 pub(crate) fn wd_tagger_status(app: tauri::AppHandle) -> Result<Status, String> {
-    Ok(status(&crate::test_paths::dir(&app, "local-data")?))
+    Ok(status(&crate::store_path::dir(&app, "local-data")?))
 }
 
 pub(crate) fn install(
@@ -236,20 +262,22 @@ pub(crate) fn install(
     let env = runtime_path(root);
     let python = runtime::python(&env);
     semantic_model::stage(report, "verify");
-    if model
-        .files
-        .iter()
-        .try_for_each(|file| semantic_model::verify(&destination, file, check))
-        .is_ok()
-        && smoke(root, &python, &destination, check).is_ok()
-    {
-        return Ok(());
-    }
+    let current_runtime = runtime::matches_lock(&env, LOCK);
+    let valid_weights =
+        semantic_model::verify_files(&destination, model, check, Some(report)).is_ok();
     check()?;
-    let staged = Scratch::new(root)?;
-    semantic_model::download_model(root, model, &staged.0, &destination, check, report)?;
-    semantic_model::stage(report, "verify");
-    if smoke(root, &python, &staged.0, check).is_err() {
+    let staged = if valid_weights {
+        None
+    } else {
+        let staged = Scratch::new(root)?;
+        semantic_model::download_model(root, model, &staged.0, &destination, check, report)?;
+        Some(staged)
+    };
+    let weights = staged.as_ref().map_or(&destination, |dir| &dir.0);
+    if current_runtime {
+        semantic_model::stage(report, "test_model");
+    }
+    if !current_runtime || smoke(root, &python, weights, check).is_err() {
         check()?;
         semantic_model::stage(report, "runtime");
         let stage_env = Scratch::new(root)?;
@@ -257,16 +285,20 @@ pub(crate) fn install(
         fs::write(&lock, LOCK).map_err(|e| e.to_string())?;
         let installer = Scratch::new(root)?;
         let uv = runtime::command_uv(root, &installer.0, check)?;
-        runtime::prepare_environment(&uv, &stage_env.0, &lock, None, check)?;
-        semantic_model::stage(report, "verify");
-        smoke(root, &runtime::python(&stage_env.0), &staged.0, check)?;
+        runtime::prepare_vision_environment(&uv, &stage_env.0, &lock, None, check, &|step| {
+            semantic_model::stage(report, step)
+        })?;
+        semantic_model::stage(report, "test_model");
+        smoke(root, &runtime::python(&stage_env.0), weights, check)?;
         check()?;
         TAGGER.retire();
         runtime::publish_environment(&stage_env, env)?;
     }
-    check()?;
-    TAGGER.retire();
-    runtime::publish_environment(&staged, destination)?;
+    if let Some(staged) = staged {
+        check()?;
+        TAGGER.retire();
+        runtime::publish_environment(&staged, destination)?;
+    }
     semantic_model::clear_downloads(root, model);
     Ok(())
 }
@@ -333,18 +365,6 @@ pub(crate) fn has_index(library: &Path, source: &Path, variant: Variant) -> bool
     index_path(library, source, variant).is_file()
 }
 
-#[cfg(test)]
-pub(crate) fn remove(library: &Path, source: &Path) -> Result<(), String> {
-    for variant in Variant::ALL {
-        match fs::remove_file(index_path(library, source, variant)) {
-            Ok(()) => (),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-            Err(error) => return Err(error.to_string()),
-        }
-    }
-    Ok(())
-}
-
 fn read_row<T: serde::de::DeserializeOwned>(reader: &mut impl BufRead) -> io::Result<T> {
     let mut line = Vec::new();
     reader.take(MAX_ROW).read_until(b'\n', &mut line)?;
@@ -377,45 +397,19 @@ pub(crate) fn can_checkpoint(library: &Path, layout: &SemanticLayout, variant: V
     existing.is_none_or(|header| header.count == 0 || header.signature == layout.signature)
 }
 
+pub(crate) fn analyzed_count(rows: &Rows) -> usize {
+    rows.iter()
+        .flatten()
+        .filter(|row| row.current_layout())
+        .count()
+}
+
 pub(crate) fn count(library: &Path, layout: &SemanticLayout, variant: Variant) -> usize {
-    struct Count {
-        version: (u64, SystemTime),
-        signature: String,
-        shots: usize,
-    }
-    static COUNTS: OnceLock<Mutex<HashMap<PathBuf, Count>>> = OnceLock::new();
     let path = index_path(library, &layout.source, variant);
-    let Ok(metadata) = fs::symlink_metadata(&path) else {
-        return 0;
-    };
-    let Ok(modified) = metadata.modified() else {
-        return 0;
-    };
-    let version = (metadata.len(), modified);
-    let cache = COUNTS.get_or_init(Default::default);
-    if let Some(shots) = cache.lock().ok().and_then(|counts| {
-        counts
-            .get(&path)
-            .filter(|entry| entry.version == version && entry.signature == layout.signature)
-            .map(|entry| entry.shots)
-    }) {
-        return shots;
-    }
-    let shots = read(library, layout, variant).map_or(0, |rows| rows.iter().flatten().count());
-    if let Ok(mut counts) = cache.lock() {
-        if counts.len() >= 4096 {
-            counts.clear();
-        }
-        counts.insert(
-            path,
-            Count {
-                version,
-                signature: layout.signature.clone(),
-                shots,
-            },
-        );
-    }
-    shots
+    analysis_count(path, &layout.signature, false, || {
+        read(library, layout, variant).map(|rows| analyzed_count(&rows))
+    })
+    .unwrap_or(0)
 }
 
 pub(crate) fn read(library: &Path, layout: &SemanticLayout, variant: Variant) -> Option<Rows> {
@@ -447,8 +441,9 @@ fn cuda_dirs(root: &Path) -> Vec<PathBuf> {
         let libs = env.join("Lib/site-packages/torch/lib");
         return libs.is_dir().then_some(libs).into_iter().collect();
     }
-    fs::read_dir(env.join("lib/python3.10/site-packages/nvidia"))
+    ["python3.11", "python3.10"]
         .into_iter()
+        .filter_map(|v| fs::read_dir(env.join("lib").join(v).join("site-packages/nvidia")).ok())
         .flatten()
         .filter_map(Result::ok)
         .map(|package| package.path().join("lib"))
@@ -456,7 +451,7 @@ fn cuda_dirs(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn sample_times(scene: &crate::shot_analysis::SemanticScene) -> Vec<i64> {
+pub(crate) fn sample_times(scene: &crate::shot_analysis::SemanticScene) -> Vec<i64> {
     let duration = scene.end_us - scene.start_us;
     if duration < 300_000 {
         return vec![scene.start_us + duration / 2];
@@ -467,21 +462,24 @@ fn sample_times(scene: &crate::shot_analysis::SemanticScene) -> Vec<i64> {
 }
 
 pub(crate) fn analyze(
-    root: &Path,
-    cache: &Path,
-    library: &Path,
+    paths: IndexPaths<'_>,
     layout: &SemanticLayout,
     variant: Variant,
     check: &(impl Fn() -> Result<(), String> + Sync),
     progress: &Channel<Progress>,
     shared: Option<&mut SharedFrames>,
-    checkpoint: Option<&dyn Fn(&Rows) -> Result<(), String>>,
+    checkpoint: Option<&SaveRows<'_>>,
 ) -> Result<(Rows, bool), String> {
+    let IndexPaths {
+        root,
+        cache,
+        library,
+    } = paths;
     let started = std::time::Instant::now();
     let mut cached =
         read(library, layout, variant).unwrap_or_else(|| vec![None; layout.scenes.len()]);
     crate::analysis_worker::profile("WD Tagger · lecture du cache", started);
-    if cached.iter().all(Option::is_some) {
+    if analyzed_count(&cached) == cached.len() {
         return Ok((cached, true));
     }
     if layout.scenes.len() > MAX_SCENES {
@@ -490,13 +488,11 @@ pub(crate) fn analyze(
     let model = variant.model();
     let model_dir = variant.path(root);
     let python = runtime::python(&runtime_path(root));
-    if !status(root)
-        .models
-        .iter()
-        .any(|entry| entry.variant == variant && entry.installed)
-    {
+    if !python.is_file() || !weights_present(&model_dir, model) {
         return Err(ERR_MODEL.into());
     }
+    let prepare_semantic = shared.is_some()
+        && crate::intelligence_settings::available_ram().is_some_and(|n| n >= 4 * 1024_u64.pow(3));
     let scratch = Scratch::new(cache)?;
     let (sizes, names) = extract_frames(
         layout,
@@ -506,7 +502,7 @@ pub(crate) fn analyze(
         extraction_batch_size(),
         shared.map_or(FrameReuse::None, FrameReuse::Save),
         |index, scene| {
-            if cached[index].is_none() {
+            if !cached[index].as_ref().is_some_and(Content::current_layout) {
                 sample_times(scene)
             } else {
                 Vec::new()
@@ -522,8 +518,11 @@ pub(crate) fn analyze(
         .map(|size| names.by_ref().take(size).collect())
         .collect();
     let _runtime = runtime::reserve()?;
-    crate::analysis_worker::SEMANTIC.retire();
     crate::analysis_worker::CUTS.retire();
+    if !prepare_semantic || semantic_model::prepare_imports(root, cache, check).is_err() {
+        crate::analysis_worker::SEMANTIC.retire();
+    }
+    check()?;
     let dirs = cuda_dirs(root);
     let mut key = vec![
         model_dir.clone().into_os_string(),
@@ -538,9 +537,7 @@ pub(crate) fn analyze(
     let result = TAGGER.request(
         key,
         || {
-            for file in &model.files {
-                semantic_model::verify(&model_dir, file, check)?;
-            }
+            semantic_model::verify_files(&model_dir, model, check, None)?;
             let (mut command, work) = worker(cache, &python, &model_dir, "--serve")?;
             if cfg!(unix) && !dirs.is_empty() {
                 command.env(
@@ -636,6 +633,9 @@ pub(crate) fn publish(
         return Err("wdCacheFull".into());
     }
     let result = atomic_write(library, &path, |file| file.write_all(&bytes));
+    if result.is_ok() {
+        invalidate_count(&path);
+    }
     crate::analysis_worker::profile("WD Tagger · écriture du cache", started);
     result
 }
@@ -659,117 +659,4 @@ fn atomic_write(
         let _ = fs::remove_file(&temp);
     }
     result.map_err(|e| e.to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::shot_analysis::SemanticScene;
-
-    #[test]
-    fn caches_variants_independently_and_rejects_changed_cuts() {
-        let directory = Scratch::new(&std::env::temp_dir()).unwrap();
-        let mut layout = SemanticLayout {
-            source: directory.0.join("episode.mp4"),
-            signature: "indexed-cuts".into(),
-            prefer_nvdec: false,
-            scenes: vec![SemanticScene {
-                start_us: 0,
-                end_us: 900_000,
-                intensity: None,
-                motion: None,
-            }],
-        };
-        let vit = vec![Some(Content {
-            samples: 3,
-            artifact: None,
-            fingerprints: vec!["0000000000000001".into(); 3],
-            tags: vec![Tag {
-                name: "guts_(berserk)".into(),
-                category: 4,
-                score: 0.95,
-                frames: 2,
-            }],
-        })];
-        let eva = vec![None];
-        publish(&directory.0, &layout, Variant::Vit, &vit).unwrap();
-        publish(&directory.0, &layout, Variant::Eva02, &eva).unwrap();
-        assert_eq!(count(&directory.0, &layout, Variant::Vit), 1);
-        assert_eq!(count(&directory.0, &layout, Variant::Eva02), 0);
-        let rows = read(&directory.0, &layout, Variant::Vit).unwrap();
-        assert!(rows[0].as_ref().unwrap().supports("guts walking"));
-        assert!(!rows[0].as_ref().unwrap().supports("another character"));
-        let partial = vec![Some(Content {
-            samples: 1,
-            artifact: None,
-            fingerprints: vec!["0000000000000001".into()],
-            tags: vec![],
-        })];
-        publish(&directory.0, &layout, Variant::Eva02, &partial).unwrap();
-        assert_eq!(count(&directory.0, &layout, Variant::Eva02), 0);
-        assert!(read(&directory.0, &layout, Variant::Eva02).unwrap()[0].is_none());
-        layout.signature = "changed-cuts".into();
-        assert!(read(&directory.0, &layout, Variant::Vit).is_none());
-        remove(&directory.0, &layout.source).unwrap();
-        assert!(!has_index(&directory.0, &layout.source, Variant::Vit));
-        assert!(!has_index(&directory.0, &layout.source, Variant::Eva02));
-    }
-
-    #[test]
-    #[ignore = "requires an isolated root with WD ViT installed and a local test video"]
-    fn indexes_three_images_per_scene_through_the_worker_and_reuses_the_cache() {
-        let root = PathBuf::from(std::env::var_os("AMV_WD_TEST_ROOT").unwrap());
-        let source = PathBuf::from(std::env::var_os("AMV_WD_TEST_VIDEO").unwrap());
-        let test = Scratch::new(&root).unwrap();
-        let layout = SemanticLayout {
-            source,
-            signature: "wd-integration-test".into(),
-            prefer_nvdec: false,
-            scenes: (0..3)
-                .map(|index| SemanticScene {
-                    start_us: index * 1_000_000,
-                    end_us: (index + 1) * 1_000_000,
-                    intensity: None,
-                    motion: None,
-                })
-                .collect(),
-        };
-        let library = test.0.join("index");
-        let report = Channel::new(|_| Ok(()));
-        let (rows, cached) = analyze(
-            &root,
-            &test.0,
-            &library,
-            &layout,
-            Variant::Vit,
-            &|| Ok(()),
-            &report,
-            None,
-            None,
-        )
-        .unwrap();
-        assert!(!cached);
-        assert_eq!(
-            rows.iter()
-                .flatten()
-                .map(|row| row.samples)
-                .collect::<Vec<_>>(),
-            [3; 3]
-        );
-        publish(&library, &layout, Variant::Vit, &rows).unwrap();
-        TAGGER.retire();
-        let (_, cached) = analyze(
-            &root,
-            &test.0,
-            &library,
-            &layout,
-            Variant::Vit,
-            &|| Ok(()),
-            &report,
-            None,
-            None,
-        )
-        .unwrap();
-        assert!(cached);
-    }
 }

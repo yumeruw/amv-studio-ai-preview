@@ -1,5 +1,5 @@
 .project-timeline {
-  --timeline-bg: #100d16;
+  --timeline-bg: var(--app-inset);
   position: relative;
   height: 100%;
   min-height: 0;
@@ -55,6 +55,7 @@
 .project-timeline .timeline-track-add-popover button:hover { background: #352443; }
 
 .project-timeline .timeline-toolbar {
+  container-type: inline-size;
   min-width: 0;
   display: flex;
   flex: 1 1 auto;
@@ -94,14 +95,7 @@
 
 .project-timeline .timeline-toolbar button:disabled { opacity: .4; cursor: default; }
 .project-timeline .timeline-toolbar button[aria-pressed="true"] { border-color: #a94cda; background: #392246; color: #e9c7ff; }
-.project-timeline .timeline-toolbar button[aria-label="Outil lame (B)"][aria-pressed="true"],
-.project-timeline .timeline-toolbar button[aria-label="Outil de sélection (V)"][aria-pressed="true"] { border-color: #e39cff; background: linear-gradient(145deg, #68327c, #3e254e); color: #fff; box-shadow: 0 0 8px rgba(190, 93, 231, .22); }
-.project-timeline .timeline-toolbar button[aria-label="Activer le mode échange"][aria-pressed="true"],
-.project-timeline .timeline-toolbar button[aria-label="Désactiver le mode échange"][aria-pressed="true"] { border-color: #e39cff; background: linear-gradient(145deg, #68327c, #3e254e); color: #fff; box-shadow: 0 0 8px rgba(190, 93, 231, .22); }
-.project-timeline .timeline-toolbar output,
-.project-timeline .timeline-toolbar span { color: #bca8ca; font-size: 10px; }
-.project-timeline .timeline-toolbar output { min-width: 42px; text-align: right; font-variant-numeric: tabular-nums; }
-.project-timeline .timeline-toolbar output { min-width: 45px; text-align: center; }
+.project-timeline .timeline-toolbar output { min-width: 45px; text-align: center; font-variant-numeric: tabular-nums; font-size: 12px; }
 
 @media (max-width: 720px) {
   .project-timeline .timeline-heading { flex-wrap: wrap; padding-block: 5px; }
@@ -129,6 +123,70 @@
 }
 
 .timeline-prototype-canvas.blade-tool-active .prototype-action { cursor: crosshair !important; }
+.timeline-guides {
+  position: absolute;
+  inset: 0 0 var(--timeline-horizontal-scrollbar-height) 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 6;
+}
+.timeline-beat, .timeline-marker { position: absolute; top: 24px; bottom: 0; width: 1px; }
+.timeline-beat { background: #64e0c43d; border-top: 7px solid #65d9bf; }
+.timeline-beat.downbeat { background: #75ffda70; border-color: #9ffde7; border-top-width: 10px; top: 21px; }
+.timeline-marker { background: #ffc669a8; }
+.timeline-marker button {
+  position: absolute;
+  left: -6px;
+  top: -7px;
+  width: 13px;
+  height: 15px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.timeline-marker button::before {
+  content: '';
+  position: absolute;
+  inset: 7px 1px 0;
+  background: #ffc776;
+  clip-path: polygon(0 0, 100% 0, 100% 36%, 50% 100%, 0 36%);
+}
+.timeline-marker button:is(:hover, :focus-visible)::before { background: white; }
+.timeline-marker-dialog {
+  width: min(330px, 85vw);
+  color: #eee7f4;
+  background: transparent;
+  border: 1px solid #724d88;
+  padding: 16px;
+  border-radius: 10px;
+  font: inherit;
+  font-size: 13px;
+}
+.timeline-marker-dialog::backdrop { background: #0504098c; }
+.timeline-marker-dialog label { display: grid; gap: 8px; }
+.timeline-marker-dialog input, .timeline-marker-dialog button {
+  padding: 7px 10px;
+  font: inherit;
+  color: inherit;
+  background: #18121d;
+  border: 1px solid #5d486a;
+  border-radius: 6px;
+}
+.timeline-marker-dialog form > div { display: flex; gap: 6px; margin-top: 14px; }
+.timeline-marker-dialog button { cursor: pointer; }
+.timeline-marker-dialog button:first-child { margin-right: auto; color: #ffafbd; }
+.timeline-marker-dialog button[type=submit] { background: #693981; }
+.timeline-marker-dialog button:disabled { opacity: .5; cursor: default; }
+.timeline-marker-dialog :is(input, button):focus-visible { outline: 2px solid #dd9aff; outline-offset: 1px; }
+.timeline-track-lock svg { width: 13px; height: 13px; stroke: currentColor; fill: none; stroke-width: 1.5; }
+.timeline-locked-row .timeline-editor-action { cursor: default; opacity: .68; }
+.timeline-locked-row .prototype-action { background-image: repeating-linear-gradient(130deg, #0001 0 5px, #0004 5px 8px); }
+.timeline-track-header[data-locked="true"] .timeline-track-lock { color: #ffd793; border-color: #996930; background: #4a351e; }
+
+.project-timeline .timeline-beat-toggle[aria-busy=true] { color: #ffd793; border-color: #996930; }
+.project-timeline .timeline-toolbar .timeline-marker-add { color: #ffce88; }
 .timeline-blade-marker {
   display: none;
   position: absolute;
@@ -161,7 +219,7 @@
   width: 150px;
   overflow: hidden;
   border-right: 1px solid #34283f;
-  background: #17131e;
+  background: var(--app-surface);
   pointer-events: none;
 }
 
@@ -210,7 +268,7 @@
 .timeline-track-kind-icon { width: 16px; flex: 0 0 auto; text-align: center; font-size: 13px; }
 .timeline-track-header strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 650; }
 .timeline-track-audio-controls { position: absolute; right: 28px; bottom: 2px; z-index: 2; display: flex; align-items: center; gap: 3px; pointer-events: auto; }
-.timeline-track-audio-controls button { box-sizing: border-box; width: 19px; height: 17px; min-width: 19px; padding: 0; border: 1px solid #41334d; border-radius: 4px; background: #211a29; color: #bdaac9; font-family: inherit; font-size: 9px; font-weight: 600; line-height: 1; cursor: pointer; }
+.timeline-track-audio-controls button { box-sizing: border-box; width: 19px; height: 17px; min-width: 19px; padding: 0; border: 1px solid #41334d; border-radius: 4px; background: transparent; color: #bdaac9; font-family: inherit; font-size: 9px; font-weight: 600; line-height: 1; cursor: pointer; }
 .timeline-track-audio-controls button:hover:not(:disabled) { border-color: #9e5ac2; color: #fff; }
 .timeline-track-audio-controls button[aria-pressed="true"] { border-color: #c06ce4; background: #472859; color: #f1d7ff; }
 .timeline-track-audio-controls button:disabled { opacity: .4; cursor: default; }
@@ -235,7 +293,7 @@
 .timeline-track-remove svg path { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 .timeline-track-remove:hover:not(:disabled) { border-color: #75465b; background: #3a202d; color: #ffb9c4; }
 .timeline-track-remove:disabled { opacity: .72; color: #b8adbf; cursor: not-allowed; }
-.timeline-track-volume-popover { position: fixed; z-index: 10000; box-sizing: border-box; width: min(228px, calc(100vw - 16px)); padding: 9px 11px; border: 1px solid #654b78; border-radius: 8px; background: #211a29; box-shadow: 0 10px 28px rgba(0, 0, 0, .48); color: #eee7f4; }
+.timeline-track-volume-popover { position: fixed; z-index: 10000; box-sizing: border-box; width: min(228px, calc(100vw - 16px)); padding: 9px 11px; border: 1px solid #654b78; border-radius: 8px; background: transparent; box-shadow: 0 10px 28px rgba(0, 0, 0, .48); color: #eee7f4; }
 .timeline-track-volume-popover label { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; }
 .timeline-track-volume-popover output { color: #ddb0f5; font-variant-numeric: tabular-nums; }
 .timeline-track-volume-popover input { display: block; width: 100%; margin: 9px 0 5px; accent-color: #c06ce4; }
@@ -252,7 +310,7 @@
   height: 28px;
   border: 1px solid #463550;
   border-radius: 5px;
-  background: #211a29;
+  background: transparent;
   color: #c6a7d5;
   opacity: .84;
   cursor: grab;
@@ -300,7 +358,7 @@
   font-size: 10px;
 }
 
-.timeline-prototype-canvas .timeline-editor-time-area { background: #17131e; border-bottom: 1px solid #33273e; }
+.timeline-prototype-canvas .timeline-editor-time-area { background: var(--app-surface); border-bottom: 1px solid var(--app-border-soft); }
 .timeline-prototype-canvas .timeline-editor-time-unit { border-color: #43354d; }
 .timeline-prototype-canvas .timeline-editor-time-unit-big { border-color: #715185; }
 .timeline-prototype-canvas .timeline-editor-time-unit-scale { color: #b9a9c3; font-size: 9px; font-variant-numeric: tabular-nums; }
@@ -308,18 +366,18 @@
 .timeline-prototype-canvas .timeline-editor-edit-area { margin-top: 0; background: #110e17; }
 .timeline-prototype-canvas .timeline-editor-edit-area .ReactVirtualized__Grid {
   overflow: auto !important;
-  scrollbar-color: #76518a #201a28;
+  scrollbar-color: #545f78 var(--app-inset);
   scrollbar-width: auto;
 }
 /* The library sets this scrollbar to 0px (4px on hover). Use higher specificity
    so the horizontal native scrollbar remains usable in the Tauri/WebView2 grid. */
 .timeline-prototype-canvas .timeline-editor.timeline-editor .timeline-editor-edit-area .ReactVirtualized__Grid::-webkit-scrollbar { width: 12px !important; height: var(--timeline-horizontal-scrollbar-height) !important; }
-.timeline-prototype-canvas .timeline-editor.timeline-editor .timeline-editor-edit-area .ReactVirtualized__Grid::-webkit-scrollbar-track { background: #201a28 !important; border-radius: 8px; }
-.timeline-prototype-canvas .timeline-editor.timeline-editor .timeline-editor-edit-area .ReactVirtualized__Grid::-webkit-scrollbar-thumb { border: 3px solid #201a28; border-radius: 8px; background: #76518a; }
-.timeline-prototype-canvas .timeline-editor.timeline-editor .timeline-editor-edit-area .ReactVirtualized__Grid::-webkit-scrollbar-thumb:hover { background: #a46bc0; }
+.timeline-prototype-canvas .timeline-editor.timeline-editor .timeline-editor-edit-area .ReactVirtualized__Grid::-webkit-scrollbar-track { background: var(--app-inset) !important; border-radius: 8px; }
+.timeline-prototype-canvas .timeline-editor.timeline-editor .timeline-editor-edit-area .ReactVirtualized__Grid::-webkit-scrollbar-thumb { border: 3px solid var(--app-inset); border-radius: 8px; background: #545f78; }
+.timeline-prototype-canvas .timeline-editor.timeline-editor .timeline-editor-edit-area .ReactVirtualized__Grid::-webkit-scrollbar-thumb:hover { background: var(--app-accent-bright); }
 .timeline-prototype-canvas .timeline-editor-edit-row {
   border-bottom: 1px solid #292130;
-  background-image: linear-gradient(#15111b, #15111b), linear-gradient(90deg, rgba(178, 126, 205, .08) 1px, transparent 0);
+  background-image: linear-gradient(var(--app-surface), var(--app-surface)), linear-gradient(90deg, rgba(178, 126, 205, .08) 1px, transparent 0);
 }
 .timeline-prototype-canvas .timeline-editor-edit-row:nth-child(even) { background-image: linear-gradient(#120f18, #120f18), linear-gradient(90deg, rgba(178, 126, 205, .08) 1px, transparent 0); }
 .timeline-prototype-canvas .timeline-editor-edit-row::before { background: #c25af1; }
@@ -402,7 +460,9 @@
     inset: 0;
     width: 100%;
     height: 100%;
-    opacity: .58;
+    /* The shared waveform is purple. Differentiate the audio lane from video. */
+    filter: hue-rotate(-116deg);
+    opacity: .85;
     pointer-events: none;
   }
   .project-timeline .prototype-action.audio > :not(.prototype-action-thumbnail):not(.prototype-action-waveform) {
@@ -514,10 +574,10 @@
 .timeline-track-removal-actions button.danger:hover { border-color: #c65c74; background: #572b3b; }
 
 /* Visual consistency pass: retain the current timeline geometry and interactions. */
-.project-timeline { color: #f1eaf5; background: #15111b; }
+.project-timeline { color: #f1eaf5; background: var(--app-surface); }
 .project-timeline .timeline-heading {
   border-bottom-color: #403149;
-  background: linear-gradient(180deg, #211a2a, #191520);
+  background: var(--app-surface);
 }
 .project-timeline .timeline-heading h2 { color: #f3eaf7; }
 .project-timeline .timeline-track-add-button {
@@ -534,18 +594,39 @@
 .project-timeline .timeline-track-add-popover button:focus-visible { background: #382643; }
 
 .project-timeline .timeline-toolbar button {
-  border-color: #51405f;
-  background: #211a29;
+  border-color: transparent;
+  background: transparent;
   color: #e2d5e9;
+  font-size: 12px;
+  min-height: 29px;
+}
+.timeline-toolbar-tools button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.timeline-toolbar-tools svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  stroke-width: 1.8;
+}
+@container (max-width: 1090px) {
+  .timeline-toolbar-tools button span { display: none; }
+  .project-timeline .timeline-toolbar button { padding-inline: 6px; font-size: 11px; }
 }
 .project-timeline .timeline-toolbar button:hover:not(:disabled) {
   border-color: #a76bc2;
-  background: #34223f;
+  background: var(--control-hover);
   color: #fff;
 }
 .project-timeline .timeline-toolbar button[aria-pressed="true"] {
-  border-color: #c17ae2;
-  background: linear-gradient(145deg, #593069, #382344);
+  border-color: var(--control-hover-border);
+  background: linear-gradient(145deg, #494067, #393259);
   color: #fff;
 }
 .project-timeline .timeline-toolbar button:focus-visible,
@@ -554,28 +635,28 @@
   outline: 1px solid #e1b1f5;
   outline-offset: 1px;
 }
-.timeline-toolbar-divider { background: #55445f; }
-.project-timeline .timeline-toolbar output,
-.project-timeline .timeline-toolbar span { color: #d0c0d8; }
+.timeline-toolbar-divider { background: var(--control-border); }
+.project-timeline .timeline-beat-toggle[aria-pressed="true"] { color: #a7fce3; border-color: #3a977e; background: #15332e; }
+.project-timeline .timeline-toolbar output { color: #d0c0d8; }
 
 .timeline-track-header {
-  border-bottom-color: #3a2d45;
-  background: linear-gradient(110deg, #211a2a, #191520);
+  border-bottom-color: var(--app-border);
+  background: var(--app-surface);
   color: #eee4f3;
 }
-.timeline-track-header.selected { background: linear-gradient(110deg, #392648, #261d31); }
+.timeline-track-header.selected { background: var(--app-surface-raised); box-shadow: inset 3px 0 var(--app-accent-bright); }
 .timeline-track-header strong { color: #f0e9f4; }
-.timeline-track-header-video .timeline-track-kind-icon { color: #d9aaff; }
-.timeline-track-header-audio .timeline-track-kind-icon { color: #91e4bc; }
+.timeline-track-header-video .timeline-track-kind-icon { color: var(--app-accent-bright); }
+.timeline-track-header-audio .timeline-track-kind-icon { color: var(--app-success); }
 .timeline-track-audio-controls button {
-  border-color: #5a4568;
-  background: #211a29;
+  border-color: var(--control-border);
+  background: transparent;
   color: #ded0e5;
 }
-.timeline-track-audio-controls button:hover:not(:disabled) { border-color: #bc7bd9; background: #382544; }
+.timeline-track-audio-controls button:hover:not(:disabled) { border-color: #bc7bd9; background: var(--control-hover); }
 .timeline-track-audio-controls button[aria-pressed="true"] {
   border-color: #d08aeb;
-  background: #4b2d5b;
+  background: var(--control-selected);
   color: #fff;
 }
 
@@ -588,7 +669,7 @@
 .timeline-clip-context-menu {
   border-color: #705582;
   border-radius: 9px;
-  background: #1c1625;
+  background: var(--app-surface);
   color: #f1e8f5;
   box-shadow: 0 12px 30px rgba(0, 0, 0, .5);
 }

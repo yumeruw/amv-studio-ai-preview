@@ -1,0 +1,60 @@
+.relink-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(760px, 94vw);
+  max-height: 88vh;
+  margin: auto;
+  border: 1px solid #494055;
+  border-radius: 14px;
+  color: #f5f2fb;
+  background: #19161f;
+  box-shadow: 0 22px 84px #0009;
+  padding: 0;
+  font-size: 13px;
+  text-align: left;
+  color-scheme: dark;
+}
+.relink-dialog::backdrop { background: #07050bc4; }
+.relink-dialog header, .relink-dialog footer { padding: 17px 22px; }
+.relink-dialog h2 { font-size: 19px; margin: 0; font-weight: 650; }
+.relink-dialog p { margin: 7px 0 13px; color: #c4bdce; line-height: 1.45; }
+.relink-dialog footer p { margin-top: 0; }
+.relink-dialog button, .relink-dialog select {
+  font: inherit;
+  color: inherit;
+  background: #2a2435;
+  border: 1px solid #534760;
+  border-radius: 7px;
+  min-height: 33px;
+  padding: 6px 12px;
+}
+.relink-dialog button:enabled:hover { background: #41354f; cursor: pointer; }
+.relink-dialog .relink-primary:enabled { color: #170e22; background: #ccafff; border-color: transparent; font-weight: 600; }
+.relink-dialog .relink-primary:enabled:hover { background: #dec8ff; }
+.relink-dialog button:disabled { opacity: .53; }
+.relink-dialog :focus-visible { outline: 2px solid #dcc5ff; outline-offset: 2px; }
+.relink-dialog nav, .relink-tools, .relink-row, .relink-dialog label {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.relink-dialog nav { justify-content: center; padding-top: 12px; }
+.relink-tools { flex-wrap: wrap; }
+.relink-dialog label { gap: 7px; cursor: pointer; }
+.relink-dialog input { accent-color: #cbadff; margin: 0; }
+.relink-dialog footer .relink-tools > :first-child { margin-right: auto; }
+.relink-list { overflow-y: auto; min-height: 65px; background: #110f17; border-block: 1px solid #352f40; }
+.relink-row { justify-content: space-between; padding: 14px 22px; }
+.relink-row + .relink-row { border-top: 1px solid #2e2938; }
+.relink-row button { flex-shrink: 0; }
+.relink-details { flex: 1; min-width: 0; display: grid; gap: 5px; overflow-wrap: anywhere; color: #b6aec5; font-size: 12px; line-height: 1.45; }
+.relink-details select { min-width: 0; width: 100%; color: #fff; }
+.relink-details strong { color: #f5f1fb; font-size: 14px; }
+.relink-new-path { color: #d3b9ff; display: flex; align-items: center; gap: 7px; }
+.relink-new-path button { min-height: 23px; width: 23px; font-size: 15px; padding: 0; }
+.relink-dialog .relink-warning { color: #f9c484; }
+.relink-ok { color: #8de0b0; }
+@media (max-width: 640px) {
+  .relink-row { flex-direction: column; align-items: stretch; }
+  .relink-tools { gap: 7px; }
+}

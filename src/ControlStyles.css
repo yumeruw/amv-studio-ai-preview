@@ -1,11 +1,11 @@
 :root {
-  --control-bg: #241c2d;
-  --control-border: #614d70;
-  --control-hover: #352642;
-  --control-hover-border: #a773c4;
-  --control-selected: #3c254e;
-  --control-muted: #c8bdd1;
-  --control-focus: #dfb9f4;
+  --control-bg: #222735;
+  --control-border: #41495f;
+  --control-hover: #303748;
+  --control-hover-border: #9582df;
+  --control-selected: #393259;
+  --control-muted: #c5cbdd;
+  --control-focus: #ccbbff;
   --control-radius: 7px;
 }
 
@@ -77,3 +77,4 @@ select option { background: var(--app-surface-raised); color: var(--app-text); }
   gap: 0.25rem 0.75rem;
   font-variant-numeric: tabular-nums;
 }
+.install-transfer :is(strong, .install-signal[data-silent=true]) { color: #ffce8b; }

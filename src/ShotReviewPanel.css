@@ -1,0 +1,13 @@
+.shot-review {
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--control-border);
+  border-radius: 8px;
+}
+.shot-review > summary { cursor: pointer; color: #dec7fa; }
+.shot-review > summary:hover { color: #fff; }
+.shot-review > summary:focus-visible { outline: 2px solid #bc91ff; outline-offset: 3px; }
+.shot-review > summary span { margin-inline-start: 10px; font-variant-numeric: tabular-nums; }
+.shot-review label, .shot-review select { max-width: 100%; min-width: 0; }
+.shot-review .derush-player { margin-top: 8px; grid-template-columns: minmax(0, 1fr); }
+.shot-review .derush-player > * { min-width: 0; max-width: 100%; }

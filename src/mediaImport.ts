@@ -1,5 +1,8 @@
 import type { MediaReference, ProjectDocument } from './projectApi';
 
+// Display only. Never feed this form back into permissions or file access.
+export const readablePath = (path: string) => path.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\(?=[a-z]:\\)/i, '');
+
 export interface MediaImportUpdate {
   document: ProjectDocument;
   importedCount: number;

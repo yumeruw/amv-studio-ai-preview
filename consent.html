@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AMV STUDIO AI</title>
+  </head>
+  <body>
+    <main class="derush-consent" role="dialog" aria-modal="true" aria-labelledby="title" aria-describedby="description">
+      <header>
+        <h1 id="title"></h1>
+        <p id="description"></p>
+        <p id="error" role="alert" hidden></p>
+      </header>
+      <section id="groups" class="derush-consent-groups" tabindex="0"></section>
+      <footer>
+        <span id="total"></span>
+        <button id="cancel" type="button" disabled></button>
+        <button id="allow" type="button" disabled></button>
+      </footer>
+    </main>
+    <script type="module" src="/src/derushConsent.ts"></script>
+  </body>
+</html>

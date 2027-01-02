@@ -1,6 +1,6 @@
 import { presentOperationError } from './operationErrorPresentation';
 import { useInterfaceLocalizer, useLocale } from './LocaleProvider';
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { Timeline } from '@xzdarcy/react-timeline-editor';
 import type { TimelineState } from '@xzdarcy/react-timeline-editor';
@@ -8,20 +8,25 @@ import type { TimelineAction, TimelineEffect, TimelineRow } from '@xzdarcy/timel
 import '@xzdarcy/react-timeline-editor/dist/react-timeline-editor.css';
 import { getAudioWaveform, getImageThumbnail, getVideoThumbnails } from './projectApi';
 import type { MediaReference, ProjectDocument, TimelineClip, TrackAudioSettings } from './projectApi';
-import { applyTimelineRows, canSetTimelineClipRange, commitTimelineDrop, planTimelineDrop, snapTimelineStillEnd, toTimelineRows } from './timelineEditorAdapter';
+import { applyTimelineRows, canSetTimelineClipRange, commitTimelineDrop, planTimelineDrop, snapTimelineTrim, toTimelineRows } from './timelineEditorAdapter';
+import { changesLockedTracks, setTimelineMarker, toggleTimelineTrackLock } from './timelineOperations';
+import { nearestTimelineGuide } from './timelineGuides';
+import { ProjectTimelineGuides, TimelineMarkerEditor, useTimelineRhythm } from './ProjectTimelineGuides';
+import { ariaShortcut, editorShortcuts, getShortcuts, resolveEditorCommand, subscribeShortcuts, type EditorCommand } from './editorShortcuts';
 import { canPasteTimelineClipsOnTrack, copyTimelineClips, duplicateTimelineClips, pasteTimelineClips, planTimelineClipSplit, planTimelineTrackRemoval, removeTimelineClip, removeTimelineClips, removeTimelineTrack, reorderTimelineTracks, splitTimelineClip, swapTimelineClipContents, timelineCutFrameAtPointer, timelineTrackDisplayName, timelineTracksForDisplay, updateTimelineClipAudio } from './timelineOperations';
 import { clipAudioSettings, timelineDurationSeconds, trackAudioSettings, MIN_TRACK_GAIN_DB, MAX_TRACK_GAIN_DB } from './timelinePlayback';
 import { projectFramesToSeconds, secondsToProjectFrames } from './frameRate.js';
 import { waveformSourceCrop } from './timelineWaveform';
 import { TimelineHistory } from './timelineHistory';
 import { isMediaImportOnlyAppend } from './mediaImport';
-import { resolveTimelineActionClick, resolveTimelineShortcut, shouldCommitClipExchange, shouldReturnToSelectionAfterSplit, shouldToggleTimelineSelection } from './timelineInteraction';
+import { resolveTimelineActionClick, shouldCommitClipExchange, shouldReturnToSelectionAfterSplit, shouldToggleTimelineSelection } from './timelineInteraction';
 import { fitTimelineZoom, isTimelineDrag, timelineClipPixelGeometry, timelineFramePositionLabel, timelinePointerSeconds, timelineRulerStep, timelineSnapToleranceSeconds, timelineStartFromPointerDelta, TIMELINE_MAX_ZOOM, TIMELINE_MIN_MANUAL_ZOOM, zoomAtPointer } from './timelineDrag';
 import { resolveTimelineClipDropHit, resolveTimelineDropHit } from './timelineDropHitTest';
 import { positionTimelineContextMenu, timelineContextPasteSeconds } from './timelineContextMenu';
-import { clampTimelineScrollLeft } from './timelineScroll';
+import { clampTimelineScrollLeft, scrollToRevealCut } from './timelineScroll';
 import { timelineVideoThumbnailSamples } from './timelineVideoThumbnails';
-import { queueTimelineThumbnailTask } from './timelineThumbnailQueue';
+import { createTimelineThumbnailRequests } from './timelineThumbnailQueue';
+import { observePreviewVisibility } from './previewVisibility';
 import { TimelineNoticeController } from './timelineNotice';
 import type { TimelineNotice } from './timelineNotice';
 import type { TimelineWorkspaceMode } from './timelineWorkspace';
@@ -46,36 +51,7 @@ const audioTargetKey = (target: TimelineAudioTarget) => `${target.kind}:${target
 
 const timelineImageThumbnailRequests = new Map<string, Promise<string>>();
 const timelineAudioWaveformRequests = new Map<string, Promise<string>>();
-const timelineVideoThumbnailRequests = new Map<string, Promise<string[]>>();
-const timelinePreviewObservers = new WeakMap<Element, {
-  observer: IntersectionObserver;
-  listeners: Map<Element, (visible: boolean) => void>;
-}>();
-
-const observeTimelinePreview = (element: HTMLElement, listener: (visible: boolean) => void) => {
-  const root = element.closest('.timeline-prototype-canvas');
-  if (!root) return;
-  let pool = timelinePreviewObservers.get(root);
-  if (!pool) {
-    const listeners = new Map<Element, (visible: boolean) => void>();
-    const observer = new IntersectionObserver((entries) => {
-      for (const entry of entries) listeners.get(entry.target)?.(entry.isIntersecting);
-    }, { root, rootMargin: '120px' });
-    pool = { observer, listeners };
-    timelinePreviewObservers.set(root, pool);
-  }
-  const { observer, listeners } = pool;
-  listeners.set(element, listener);
-  observer.observe(element);
-  return () => {
-    listeners.delete(element);
-    observer.unobserve(element);
-    if (listeners.size === 0) {
-      observer.disconnect();
-      timelinePreviewObservers.delete(root);
-    }
-  };
-};
+const timelineVideoThumbnailRequests = createTimelineThumbnailRequests<string[]>();
 
 const requestTimelineImageThumbnail = (path: string, sessionId: string) => {
   const key = JSON.stringify([sessionId, path]);
@@ -92,15 +68,7 @@ const requestTimelineImageThumbnail = (path: string, sessionId: string) => {
 
 const requestTimelineVideoThumbnails = (path: string, times: number[], sessionId: string) => {
   const key = JSON.stringify([sessionId, path, times.map((time) => Math.round(time * 1000))]);
-  const pending = timelineVideoThumbnailRequests.get(key);
-  if (pending) return pending;
-  const request = queueTimelineThumbnailTask(() => getVideoThumbnails(path, times, sessionId));
-  timelineVideoThumbnailRequests.set(key, request);
-  void request.then(
-    () => { if (timelineVideoThumbnailRequests.get(key) === request) timelineVideoThumbnailRequests.delete(key); },
-    () => { if (timelineVideoThumbnailRequests.get(key) === request) timelineVideoThumbnailRequests.delete(key); },
-  );
-  return request;
+  return timelineVideoThumbnailRequests(key, () => getVideoThumbnails(path, times, sessionId));
 };
 
 const requestTimelineAudioWaveform = (path: string, sessionId: string) => {
@@ -142,6 +110,8 @@ const TimelineActionContent = ({ action, clip, media, selected, fps, sessionId, 
   const [waveformUrl, setWaveformUrl] = useState<string | null>(null);
   const [waveformImage, setWaveformImage] = useState<HTMLImageElement | null>(null);
   const clipDuration = Math.max(0, action.end - action.start);
+  const sourceIn = clip && clip.source_in.value * clip.source_in.timebase_num / clip.source_in.timebase_den;
+  const sourceDuration = clipDuration * (clip?.playback_rate ?? 1);
   const hasPreview = Boolean(media && !media.missing);
   useEffect(() => {
     const element = elementRef.current;
@@ -149,7 +119,7 @@ const TimelineActionContent = ({ action, clip, media, selected, fps, sessionId, 
       setNearViewport(false);
       return;
     }
-    return observeTimelinePreview(element, setNearViewport);
+    return observePreviewVisibility(element, element.closest('.timeline-prototype-canvas'), setNearViewport);
   }, [hasPreview]);
 
   useEffect(() => {
@@ -165,22 +135,25 @@ const TimelineActionContent = ({ action, clip, media, selected, fps, sessionId, 
   }, [nearViewport, thumbnailUrl, media?.id, media?.media_type, media?.missing, media?.path, sessionId]);
 
   useEffect(() => {
-    if (!nearViewport || media?.media_type !== 'video' || media.missing || !elementRef.current || !clip) return;
+    if (!nearViewport || media?.media_type !== 'video' || media.missing || !elementRef.current || sourceIn === undefined) return;
     setVideoThumbnails([]);
     let active = true;
     let requestVersion = 0;
     let requestedCount = 0;
+    let release: (() => void) | undefined;
     const element = elementRef.current;
-    const sourceIn = clip.source_in.value * clip.source_in.timebase_num / clip.source_in.timebase_den;
     const load = () => {
       if (!active) return;
       const width = element.getBoundingClientRect().width;
-      if (!Number.isFinite(width) || width <= 0 || clipDuration <= 0) return;
-      const samples = timelineVideoThumbnailSamples(sourceIn, clipDuration * (clip.playback_rate ?? 1), width);
+      if (!Number.isFinite(width) || width <= 0 || sourceDuration <= 0) return;
+      const samples = timelineVideoThumbnailSamples(sourceIn, sourceDuration, width);
       if (!samples.length || samples.length === requestedCount) return;
       requestedCount = samples.length;
       const version = ++requestVersion;
-      void requestTimelineVideoThumbnails(media.path, samples.map((sample) => sample.timeSeconds), sessionId)
+      release?.();
+      const request = requestTimelineVideoThumbnails(media.path, samples.map((sample) => sample.timeSeconds), sessionId);
+      release = request.release;
+      void request.promise
         .then((urls) => {
           if (active && version === requestVersion) {
             setVideoThumbnails(samples.flatMap((sample, index) => urls[index]
@@ -193,8 +166,8 @@ const TimelineActionContent = ({ action, clip, media, selected, fps, sessionId, 
     load();
     const observer = new ResizeObserver(load);
     observer.observe(element);
-    return () => { active = false; observer.disconnect(); };
-  }, [nearViewport, clipDuration, clip?.id, clip?.source_in.value, clip?.source_in.timebase_num, clip?.source_in.timebase_den, clip?.playback_rate, media?.id, media?.media_type, media?.missing, media?.path, sessionId]);
+    return () => { active = false; observer.disconnect(); release?.(); };
+  }, [nearViewport, sourceIn, sourceDuration, media?.id, media?.media_type, media?.missing, media?.path, sessionId]);
 
   useEffect(() => {
     setWaveformUrl(null);
@@ -238,9 +211,8 @@ const TimelineActionContent = ({ action, clip, media, selected, fps, sessionId, 
       const context = canvas.getContext('2d');
       context?.clearRect(0, 0, canvas.width, canvas.height);
       const mediaDuration = media.metadata?.duration_seconds;
-      if (!context || !Number.isFinite(mediaDuration) || !mediaDuration || !clip) return;
-      const sourceIn = clip.source_in.value * clip.source_in.timebase_num / clip.source_in.timebase_den;
-      const crop = waveformSourceCrop(sourceIn, clipDuration * (clip.playback_rate ?? 1), mediaDuration, waveformImage.naturalWidth);
+      if (!context || !Number.isFinite(mediaDuration) || !mediaDuration || sourceIn === undefined) return;
+      const crop = waveformSourceCrop(sourceIn, sourceDuration, mediaDuration, waveformImage.naturalWidth);
       if (!crop) return;
       const inset = Math.round(5 * pixelRatio);
       context.drawImage(
@@ -259,7 +231,7 @@ const TimelineActionContent = ({ action, clip, media, selected, fps, sessionId, 
     const observer = new ResizeObserver(draw);
     observer.observe(elementRef.current);
     return () => observer.disconnect();
-  }, [nearViewport, clipDuration, clip?.id, clip?.source_in.value, clip?.source_in.timebase_num, clip?.source_in.timebase_den, clip?.playback_rate, media?.media_type, media?.metadata?.duration_seconds, waveformImage]);
+  }, [nearViewport, sourceIn, sourceDuration, media?.media_type, media?.metadata?.duration_seconds, waveformImage]);
 
   const icon = media?.media_type === 'audio' ? '♫' : media?.media_type === 'image' ? '▧' : '▶';
   const durationFrames = Math.max(0, secondsToProjectFrames(action.end - action.start, fps));
@@ -314,7 +286,7 @@ export interface ProjectTimelineHandle {
   commitMediaImport: (project: ProjectDocument) => boolean;
   hasActivePointerInteraction: () => boolean;
   setPlayhead: (seconds: number, updateReadout?: boolean) => void;
-  revealClip: (id: string, seconds: number) => void;
+  revealClip: (id: string, seconds: number, focusTimeline?: boolean) => void;
   undo: () => void;
   redo: () => void;
   cut: () => void;
@@ -327,6 +299,10 @@ export interface ProjectTimelineHandle {
   toggleExchange: () => void;
   setTool: (tool: 'select' | 'blade') => void;
   toggleMagnet: () => void;
+  marker: () => void;
+  ripple: () => void;
+  toggleTrackLock: () => void;
+  toggleBeats: () => void;
   zoomIn: () => void;
   zoomOut: () => void;
   fit: () => void;
@@ -352,17 +328,21 @@ export interface TimelineCommandState {
   fitMode: boolean;
   workspaceMode: TimelineWorkspaceMode;
   canSplitAtPlayhead: boolean;
+  canLockTrack: boolean;
+  canRipple: boolean;
+  canBeats: boolean;
 }
 
 interface ProjectTimelineProps {
   project: ProjectDocument;
   sessionId: string;
   onProjectChanged: (project: ProjectDocument) => void;
-  onSelectMedia?: (media: MediaReference) => void;
+  onSelectMedia?: (media: MediaReference, revealInLibrary?: boolean) => void;
   onSelectClip?: (clip: TimelineClip | null) => void;
   onAddTrack?: (kind: 'video' | 'audio') => ProjectDocument | undefined;
   canEdit?: () => boolean;
   disabled?: boolean;
+  shortcutsEnabled: boolean;
   controlsRef?: React.Ref<ProjectTimelineHandle>;
   workspaceMode?: TimelineWorkspaceMode;
   onWorkspaceModeChange?: (mode: TimelineWorkspaceMode) => void;
@@ -371,11 +351,17 @@ interface ProjectTimelineProps {
   transportPlaying?: boolean;
 }
 
-export default function ProjectTimeline({ project, sessionId, onProjectChanged, onSelectMedia, onSelectClip, onAddTrack, canEdit = () => true, disabled, controlsRef, workspaceMode = 'normal', onWorkspaceModeChange, onPlayheadChange, onScrubbingChange, transportPlaying = false }: ProjectTimelineProps) {
+export default memo(ProjectTimeline);
+
+function ProjectTimeline({ project, sessionId, onProjectChanged, onSelectMedia, onSelectClip, onAddTrack, canEdit = () => true, disabled, shortcutsEnabled, controlsRef, workspaceMode = 'normal', onWorkspaceModeChange, onPlayheadChange, onScrubbingChange, transportPlaying = false }: ProjectTimelineProps) {
   const { t: ui, count, percent, seconds } = useInterfaceLocalizer();
   const effects = useMemo(() => timelineEffects(ui), [ui]);
   const { locale } = useLocale();
-  const [time, setTime] = useState(0);
+  const bindings = useSyncExternalStore(subscribeShortcuts, getShortcuts);
+  const hints = useMemo(() => new Map(editorShortcuts(locale, bindings).map((entry) => [entry.id, entry])), [locale, bindings]);
+  const hint = (id: EditorCommand, text?: string) => (text ?? hints.get(id)!.command) + ' (' + hints.get(id)!.keys + ')';
+  const playhead = useRef(0);
+  const [, refreshSplitMenu] = useState(0);
   const [manualZoom, setManualZoom] = useState(1);
   const [magnetEnabled, setMagnetEnabled] = useState(true);
   const [fitMode, setFitMode] = useState(false);
@@ -398,25 +384,40 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
   const noticeControllerRef = useRef<TimelineNoticeController | null>(null);
   if (!noticeControllerRef.current) noticeControllerRef.current = new TimelineNoticeController(setTimelineNotice);
   const noticeProjectKey = `${project.id}\u0000${sessionId ?? ''}`;
-  const setError = (message: string | null) => {
+  const setError = useCallback((message: string | null) => {
     const controller = noticeControllerRef.current;
     if (!controller) return;
     if (message === null) controller.clear(noticeProjectKey);
     else controller.show(noticeProjectKey, presentOperationError(message, ui('editRejected'), locale).summary, 'error');
-  };
+  }, [locale, noticeProjectKey, ui]);
   const setStatus = (message: string) => noticeControllerRef.current?.show(noticeProjectKey, message, 'status');
   useLayoutEffect(() => {
     noticeControllerRef.current?.bindProject(noticeProjectKey);
   }, [noticeProjectKey]);
   useEffect(() => () => noticeControllerRef.current?.dispose(), []);
-  const selected = [...selectedIds].reverse().find((id) => project.timeline.tracks.some((track) => track.clips.some((clip) => clip.id === id))) ?? null;
-  const setSelected = (id: string | null) => {
-    setSelectedIds(id ? [id] : []);
+  const clipById = useMemo(() => new Map(project.timeline.tracks.flatMap((track) => track.clips.map((clip) => [clip.id, clip] as const))), [project.timeline.tracks]);
+  const mediaByClip = useMemo(() => {
+    const library = new Map(project.media.map((item) => [item.id.toLowerCase(), item]));
+    return new Map(project.timeline.tracks.flatMap((track) => track.clips.map((clip) => [clip.id, library.get(clip.media_id.toLowerCase())] as const)));
+  }, [project.media, project.timeline.tracks]);
+  const selected = [...selectedIds].reverse().find((id) => clipById.has(id)) ?? null;
+  const selectedTrack = project.timeline.tracks.find((track) => track.id === selectedTrackId);
+  const lockedIds = useMemo(() => new Set(project.timeline.tracks.flatMap((track) =>
+    track.locked ? track.clips.map((clip) => clip.id) : [])), [project.timeline.tracks]);
+  const canRipple = Boolean(selected && !selectedIds.some((id) => lockedIds.has(id)));
+  const [editMarkerId, setEditMarkerId] = useState<string | null>(null);
+  const editingMarker = editMarkerId && project.timeline.markers?.find((marker) => marker.id === editMarkerId);
+  const scrollGuidesRef = useRef<((position: number) => void) | null>(null);
+  const rhythm = useTimelineRhythm(project, sessionId, selected, selectedTrackId, setStatus, setError);
+  const guides = rhythm.guides;
+  const snapGuide = useCallback((time: number) =>
+    nearestTimelineGuide(guides, time, timelineSnapToleranceSeconds(zoom, magnetEnabled)) ?? time, [guides, zoom, magnetEnabled]);
+  const clearSelection = () => {
+    setSelectedIds([]);
     setError(null);
-    if (!id) onSelectClip?.(null);
+    onSelectClip?.(null);
   };
   const tracks = useMemo(() => timelineTracksForDisplay(project.timeline.tracks), [project.timeline.tracks]);
-  const clipById = useMemo(() => new Map(project.timeline.tracks.flatMap((track) => track.clips.map((clip) => [clip.id, clip] as const))), [project.timeline.tracks]);
   const [rowsRevision, setRowsRevision] = useState(0);
   const historyRef = useRef<TimelineHistory | null>(null);
   if (!historyRef.current) historyRef.current = new TimelineHistory(project);
@@ -427,6 +428,24 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
   const trackHeadersContentRef = useRef<HTMLDivElement>(null);
   const zoomScrollFrame = useRef(0);
   const canvasRef = useRef<HTMLDivElement>(null);
+  const cursorRef = useRef<HTMLElement | null>(null);
+  // Library setTime renders every clip in each visible track. Keep its own
+  // cursor (including scroll and drag support) and move it by the difference
+  // from its last native position during transport and frame stepping.
+  const positionCursor = useCallback((seconds: number) => {
+    const timeline = timelineRef.current;
+    if (!timeline) return;
+    if (!cursorRef.current?.isConnected) {
+      cursorRef.current = canvasRef.current?.querySelector<HTMLElement>('.timeline-editor-cursor') ?? null;
+    }
+    const cursor = cursorRef.current;
+    if (!cursor) {
+      timeline.setTime(seconds);
+      return;
+    }
+    const offset = (seconds - timeline.getTime()) * pixelsPerSecond;
+    cursor.style.translate = offset ? `${offset}px` : '';
+  }, [pixelsPerSecond]);
   const readHorizontalScrollMetrics = useCallback(() => {
     const grid = canvasRef.current?.querySelector<HTMLElement>('.timeline-editor-edit-area .ReactVirtualized__Grid');
     return grid ? { scrollLeft: grid.scrollLeft, scrollWidth: grid.scrollWidth, clientWidth: grid.clientWidth } : null;
@@ -436,6 +455,7 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
     const next = metrics ? clampTimelineScrollLeft(requested, metrics) : Math.max(0, requested);
     timelineRef.current?.setScrollLeft(next);
     scrollLeftRef.current = next;
+    scrollGuidesRef.current?.(next);
     return next;
   }, [readHorizontalScrollMetrics]);
   const exchangePreviewRef = useRef<HTMLDivElement>(null);
@@ -447,6 +467,11 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
   const copiedClipsRef = useRef<ReturnType<typeof copyTimelineClips>>([]);
   const [clipContextMenu, setClipContextMenu] = useState<TimelineContextMenuState | null>(null);
   const menuTarget = clipContextMenu?.target;
+  // Only the open split menu needs a React refresh as the playhead moves.
+  const setTime = (seconds: number, updateReadout = true) => {
+    playhead.current = seconds;
+    if (updateReadout && menuTarget?.type === 'clip') refreshSplitMenu((version) => version + 1);
+  };
   const clipMenuClip = menuTarget?.type === 'clip'
     ? project.timeline.tracks.flatMap((track) => track.clips).find((clip) => clip.id === menuTarget.id)
     : undefined;
@@ -455,10 +480,12 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
     : undefined;
   const [clipContextMenuPosition, setClipContextMenuPosition] = useState<{ left: number; top: number; maxHeight: number } | null>(null);
   useEffect(() => {
-    setSelectedIds((ids) => ids.filter((id) => project.timeline.tracks.some((track) => track.clips.some((clip) => clip.id === id))));
-  }, [project.timeline.tracks]);
+    setSelectedIds((ids) => ids.every((id) => clipById.has(id)) ? ids : ids.filter((id) => clipById.has(id)));
+  }, [clipById]);
   useEffect(() => {
     setClipContextMenu(null);
+    setEditMarkerId(null);
+    setSelectedTrackId(null);
     setAudioVolumePanel(null);
     setAudioVolumeDraft(null);
   }, [project.id]);
@@ -503,10 +530,33 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
     onProjectChanged(next);
     setHistoryRevision((revision) => revision + 1);
   };
+  const marker = () => {
+    if (disabled || !canEdit() || activeGestureRef.current || activeTrackDragRef.current) return;
+    const frame = secondsToProjectFrames(playhead.current, project.fps);
+    const existing = project.timeline.markers?.find((item) => item.frame === frame);
+    if (existing) { setEditMarkerId(existing.id); return; }
+    const label = ui('timelineMarker', { value: (project.timeline.markers?.length ?? 0) + 1 });
+    commitTimelineChange(setTimelineMarker(project, frame, label));
+    setStatus(label + ' · ' + timelineFramePositionLabel(playhead.current, project.fps, locale));
+  };
+  const toggleTrackLock = (id = selectedTrackId) => {
+    if (!id || disabled || !canEdit() || activeGestureRef.current || activeTrackDragRef.current) return;
+    commitTimelineChange(toggleTimelineTrackLock(project, id));
+    setSelectedTrackId(id);
+    setAudioVolumePanel(null);
+    setClipContextMenu(null);
+    setError(null);
+  };
+  const toggleBeats = () => {
+    if (disabled || !canEdit() || activeGestureRef.current || activeTrackDragRef.current) return;
+    if (!rhythm.busy && !rhythm.enabled && rhythm.available && !magnetEnabled) toggleMagnet();
+    void rhythm.toggle();
+  };
   const updateTrackAudio = (trackId: string, patch: Partial<TrackAudioSettings>) => {
     if (disabled || !canEdit()) return;
     const target = project.timeline.tracks.find((track) => track.id === trackId);
     if (!target) return;
+    if (target.locked) { setError(ui('timelineTrackLocked')); return; }
     const current = trackAudioSettings(target);
     const nextAudio = { ...current, ...patch };
     if (nextAudio.muted === current.muted && nextAudio.solo === current.solo && nextAudio.volume_db === current.volume_db) return;
@@ -554,6 +604,7 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
   }, [audioVolumePanel]);
   const commitExternalChange = (next: ProjectDocument) => {
     if (disabled || !canEdit() || activeGestureRef.current !== null || activeTrackDragRef.current) return false;
+    if (changesLockedTracks(project, next)) { setError(ui('timelineTrackLocked')); return false; }
     commitTimelineChange(next);
     return true;
   };
@@ -563,6 +614,19 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
     commitTimelineChange(next);
     return true;
   };
+  // The new clips are not in this render's lookup maps yet. The timeline, inspector
+  // and media viewer must all target the last selected clip in the updated edit.
+  const selectAfterEdit = (next: ProjectDocument, ids: string[]) => {
+    const activeId = ids[ids.length - 1] ?? null;
+    const track = activeId ? next.timeline.tracks.find(item => item.clips.some(clip => clip.id === activeId)) : undefined;
+    const clip = track?.clips.find(item => item.id === activeId);
+    const media = clip && next.media.find(item => item.id.toLowerCase() === clip.media_id.toLowerCase());
+    setSelectedIds(ids);
+    setSelectedTrackId(track?.id ?? null);
+    if (media) onSelectMedia?.(media);
+    // Notifying the editor also moves the playhead. Keep it still on an unrelated undo.
+    if (activeId !== selected) onSelectClip?.(clip ?? null);
+  };
   const applySplit = (clipId: string, requestedSeconds: number): boolean => {
     try {
       if (disabled || !canEdit()) return false;
@@ -570,12 +634,7 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
       const newRightId = crypto.randomUUID();
       const next = splitTimelineClip(project, plan, newRightId);
       commitTimelineChange(next);
-      setSelected(newRightId);
-      setSelectedTrackId(plan.trackId);
-      const splitMedia = mediaByClip.get(clipId);
-      if (splitMedia) onSelectMedia?.(splitMedia);
-      const splitClip = next.timeline.tracks.flatMap((track) => track.clips).find((clip) => clip.id === newRightId);
-      if (splitClip) onSelectClip?.(splitClip);
+      selectAfterEdit(next, [newRightId]);
       setError(null);
       return true;
     } catch (cause) {
@@ -592,42 +651,30 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
       setError(ui('selectClipToSplit'));
       return;
     }
-    applySplitFromCurrentTool(selected, time);
+    applySplitFromCurrentTool(selected, playhead.current);
   };
-  const undoTimelineChange = () => {
+  const applyHistoryChange = (direction: 'undo' | 'redo') => {
     if (disabled || !canEdit()) return;
-    const previous = history.undo(project);
-    if (!previous) return;
-    onProjectChanged(previous);
-    setSelectedIds((ids) => ids.filter((id) => previous.timeline.tracks.some((track) => track.clips.some((clip) => clip.id === id))));
-    const retained = [...selectedIds].reverse().find((id) => previous.timeline.tracks.some((track) => track.clips.some((clip) => clip.id === id)));
-    const restoredClip = retained && previous.timeline.tracks.flatMap((track) => track.clips).find((clip) => clip.id === retained);
-    const restoredMedia = restoredClip && previous.media.find((item) => item.id.toLowerCase() === restoredClip.media_id.toLowerCase());
-    if (restoredMedia) onSelectMedia?.(restoredMedia);
-    setHistoryRevision((revision) => revision + 1);
-    setError(null);
-  };
-  const redoTimelineChange = () => {
-    if (disabled || !canEdit()) return;
-    const next = history.redo(project);
+    const next = history[direction](project);
     if (!next) return;
     onProjectChanged(next);
-    setSelectedIds((ids) => ids.filter((id) => next.timeline.tracks.some((track) => track.clips.some((clip) => clip.id === id))));
-    const retained = [...selectedIds].reverse().find((id) => next.timeline.tracks.some((track) => track.clips.some((clip) => clip.id === id)));
-    const restoredClip = retained && next.timeline.tracks.flatMap((track) => track.clips).find((clip) => clip.id === retained);
-    const restoredMedia = restoredClip && next.media.find((item) => item.id.toLowerCase() === restoredClip.media_id.toLowerCase());
-    if (restoredMedia) onSelectMedia?.(restoredMedia);
+    if (selectedIds.length) {
+      const available = new Set(next.timeline.tracks.flatMap(track => track.clips.map(clip => clip.id)));
+      selectAfterEdit(next, selectedIds.filter(id => available.has(id)));
+    }
     setHistoryRevision((revision) => revision + 1);
     setError(null);
   };
-  const setTool = (next: 'select' | 'blade') => {
+  const undoTimelineChange = () => applyHistoryChange('undo');
+  const redoTimelineChange = () => applyHistoryChange('redo');
+  const setTool = useCallback((next: 'select' | 'blade') => {
     if (activeGestureRef.current || activeTrackDragRef.current) return;
     setActiveTool(next);
     setExchangeMode(false);
     if (next === 'select' && bladeMarkerRef.current) bladeMarkerRef.current.style.display = 'none';
     setError(null);
-  };
-  const updateBladeMarker = (clientX: number, clientY: number) => {
+  }, [setError]);
+  const updateBladeMarker = useCallback((clientX: number, clientY: number) => {
     bladePointerRef.current = { x: clientX, y: clientY };
     const marker = bladeMarkerRef.current;
     const canvas = canvasRef.current;
@@ -648,25 +695,38 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
     if (!clipId || !clip || !rowBounds || scaleLeft === undefined) { marker.style.display = 'none'; return; }
     const cutFrame = timelineCutFrameAtPointer(clientX, scaleLeft, scrollLeftRef.current, TIMELINE_START_LEFT, pixelsPerSecond, project.fps);
     const requested = projectFramesToSeconds(cutFrame, project.fps);
-    const snappedSeconds = requested;
+    const snappedSeconds = snapGuide(requested);
     let valid = false;
-    try { planTimelineClipSplit(project, clipId, requested); valid = true; } catch { /* Keep the red marker visible for invalid boundaries. */ }
+    try { planTimelineClipSplit(project, clipId, snappedSeconds); valid = true; } catch { /* Keep the red marker visible for invalid boundaries. */ }
     marker.style.display = 'block';
     marker.style.left = `${TIMELINE_START_LEFT + snappedSeconds * pixelsPerSecond - scrollLeftRef.current}px`;
     marker.style.top = `${rowBounds.top - canvasBounds.top}px`;
     marker.style.height = `${rowBounds.height}px`;
     marker.classList.toggle('invalid', !valid);
     marker.setAttribute('aria-label', valid ? ui('cutPossibleAtTime', { time: seconds(snappedSeconds) }) : ui('cutImpossibleHere'));
-  };
+  }, [activeTool, disabled, canEdit, clipById, pixelsPerSecond, project, snapGuide, ui, seconds]);
   useEffect(() => {
     const pointer = bladePointerRef.current;
     if (pointer) updateBladeMarker(pointer.x, pointer.y);
     else if (bladeMarkerRef.current) bladeMarkerRef.current.style.display = 'none';
-  }, [activeTool, project, zoom, disabled]);
-  useEffect(() => {
+  }, [updateBladeMarker]);
+  const initialDuration = useRef(endSeconds);
+  const measuredOnce = useRef(false);
+  useLayoutEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const measure = () => setViewportWidth(canvas.clientWidth);
+    const measure = () => {
+      const width = canvas.clientWidth;
+      if (!width) return;
+      setViewportWidth(width);
+      // Frame a short edit once on opening. Never chase additions or change
+      // the user's zoom while a panel is resized or a workspace is hidden.
+      if (!measuredOnce.current) {
+        measuredOnce.current = true;
+        const fit = fitTimelineZoom(initialDuration.current, width, TIMELINE_START_LEFT, TIMELINE_SCALE_WIDTH);
+        setManualZoom(Math.min(1, Math.max(TIMELINE_MIN_MANUAL_ZOOM, fit)));
+      }
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(canvas);
@@ -683,7 +743,7 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
   const activeActionRef = useRef<string | null>(null);
   const sourceTrackIdRef = useRef<string | null>(null);
   const activeGestureRef = useRef<'move' | 'resize' | null>(null);
-  const rightTrimRef = useRef<string | null>(null);
+  const trimRef = useRef<{ id: string; dir: 'left' | 'right' } | null>(null);
   const activeTrackDragRef = useRef(false);
   const cancelTrackDragRef = useRef(false);
   const cancelledActionRef = useRef(false);
@@ -730,9 +790,9 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
       preciseStart + grabOffsetSecondsRef.current,
       timelineSnapToleranceSeconds(zoom, magnetEnabledRef.current),
       insertTrackIndexRef.current ?? undefined,
-      { playhead: timelineRef.current?.getTime() ?? 0, end: endSeconds },
+      { playhead: playhead.current, end: endSeconds, guides },
     );
-  }, [project, zoom, pixelsPerSecond, endSeconds]);
+  }, [project, zoom, pixelsPerSecond, endSeconds, guides]);
   const autoScrollForDrop = (clientY: number) => {
     const canvas = canvasRef.current;
     const editArea = canvas?.querySelector<HTMLElement>('.timeline-editor-edit-area');
@@ -813,7 +873,7 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
     preview.title = preview.dataset.positionLabel;
     preview.classList.toggle('invalid', !plan.valid);
     preview.dataset.snappedEdge = plan.snappedEdge ?? '';
-  }, [pixelsPerSecond, project.fps]);
+  }, [pixelsPerSecond, project.fps, project.timeline.tracks, locale]);
   const updateSwapPreview = useCallback(() => {
     targetElementRef.current?.classList.remove('prototype-row-drop-target');
     targetElementRef.current = null;
@@ -834,11 +894,8 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
     swapTargetElementRef.current = targetElement;
     targetElement.classList.add('prototype-swap-target');
     const bounds = targetElement.getBoundingClientRect();
-    const findClip = (id: string) => project.timeline.tracks.flatMap((track) => track.clips).find((clip) => clip.id === id);
-    const source = findClip(sourceId);
-    const target = findClip(targetId);
-    const sourceName = source && project.media.find((media) => media.id.toLowerCase() === source.media_id.toLowerCase())?.name;
-    const targetName = target && project.media.find((media) => media.id.toLowerCase() === target.media_id.toLowerCase())?.name;
+    const sourceName = mediaByClip.get(sourceId)?.name;
+    const targetName = mediaByClip.get(targetId)?.name;
     let validationMessage = '';
     try { swapTimelineClipContents(project, sourceId, targetId); }
     catch (cause) { validationMessage = cause instanceof Error ? cause.message : ui('swapUnavailable'); }
@@ -857,13 +914,12 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
     overlay.style.display = 'flex';
     overlay.classList.toggle('invalid', Boolean(validationMessage));
     return !validationMessage;
-  }, [project]);
-  const removeClips = (ids: string[]) => {
+  }, [project, mediaByClip, ui, locale]);
+  const removeClips = (ids: string[], ripple = false) => {
     if (!ids.length || disabled || !canEdit() || activeGestureRef.current) return;
-    commitTimelineChange(ids.length === 1
-      ? removeTimelineClip(project, ids[0]!)
-      : removeTimelineClips(project, ids));
-    setSelected(null);
+    if (ids.some((id) => lockedIds.has(id))) { setError(ui('timelineTrackLocked')); return; }
+    commitTimelineChange(removeTimelineClips(project, ids, ripple));
+    clearSelection();
     setError(null);
   };
   const removeSelected = () => removeClips(selectedIds);
@@ -885,7 +941,7 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
         : removeTimelineClips(project, ids);
       copiedClipsRef.current = copied;
       commitTimelineChange(next);
-      setSelected(null);
+      clearSelection();
       setError(null);
       setClipContextMenu(null);
     } catch (cause) {
@@ -896,7 +952,7 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
   const selectAllClips = () => {
     if (disabled || !canEdit() || activeGestureRef.current) return;
     setError(null);
-    const clips = project.timeline.tracks.flatMap((track) => track.clips.map((clip) => ({ track, clip })));
+    const clips = project.timeline.tracks.flatMap((track) => track.locked ? [] : track.clips.map((clip) => ({ track, clip })));
     const ids = clips.map(({ clip }) => clip.id);
     setSelectedIds(ids);
     const last = clips[clips.length - 1];
@@ -910,13 +966,7 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
     try {
       const outcome = duplicateTimelineClips(project, ids);
       commitTimelineChange(outcome.project);
-      setSelectedIds(outcome.clipIds);
-      const lastId = outcome.clipIds[outcome.clipIds.length - 1];
-      const track = outcome.project.timeline.tracks.find((item) => item.clips.some((clip) => clip.id === lastId));
-      setSelectedTrackId(track?.id ?? null);
-      const duplicate = outcome.project.timeline.tracks.flatMap((item) => item.clips).find((clip) => clip.id === outcome.clipIds[0]);
-      const media = duplicate && outcome.project.media.find((item) => item.id.toLowerCase() === duplicate.media_id.toLowerCase());
-      if (media) onSelectMedia?.(media);
+      selectAfterEdit(outcome.project, outcome.clipIds);
       setClipContextMenu(null);
       setError(null);
     } catch (cause) {
@@ -928,26 +978,20 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
     try {
       const outcome = pasteTimelineClips(project, copiedClipsRef.current, requestedSeconds, undefined, targetTrackId);
       commitTimelineChange(outcome.project);
-      setSelectedIds(outcome.clipIds);
-      const lastId = outcome.clipIds[outcome.clipIds.length - 1];
-      const track = outcome.project.timeline.tracks.find((item) => item.clips.some((clip) => clip.id === lastId));
-      setSelectedTrackId(track?.id ?? null);
-      const pasted = outcome.project.timeline.tracks.flatMap((item) => item.clips).find((clip) => clip.id === outcome.clipIds[0]);
-      const media = pasted && outcome.project.media.find((item) => item.id.toLowerCase() === pasted.media_id.toLowerCase());
-      if (media) onSelectMedia?.(media);
+      selectAfterEdit(outcome.project, outcome.clipIds);
       setClipContextMenu(null);
       setError(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : ui('pasteFailed'));
     }
   };
-  const pasteClipsAtPlayhead = () => pasteClipsAtPosition(time);
+  const pasteClipsAtPlayhead = () => pasteClipsAtPosition(playhead.current);
   const placePlayheadAt = (seconds: number) => {
     if (!Number.isFinite(seconds) || seconds < 0) return;
     setTime(seconds);
-    timelineRef.current?.setTime(seconds);
+    positionCursor(seconds);
     onPlayheadChange?.(seconds);
-    setSelected(null);
+    clearSelection();
     setClipContextMenu(null);
     setError(null);
   };
@@ -977,13 +1021,30 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
       setError(cause instanceof Error ? cause.message : ui('deleteTrackFailed'));
     }
   };
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // The hidden timeline still accepts explicit Shot review and Studio
+    // inserts. Its global shortcuts belong only to the visible montage.
+    if (!shortcutsEnabled) return;
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target;
-      if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select, button, a, [contenteditable], [role="dialog"], [role="menu"]'))) return;
+      if (target instanceof Element) {
+        if (target.closest('input, textarea, select, a, [contenteditable], dialog, [role="dialog"], [role="menu"], [aria-modal=true]')) return;
+        // A click on a timeline tool or transport leaves focus on the button.
+        // Keep editing keys active here, but let Space activate the button.
+        if (target.closest('button') && (event.key === ' ' || !target.closest('.project-timeline, .editor-preview'))) return;
+      }
       if (event.defaultPrevented) return;
       if (activeGestureRef.current || disabled || !canEdit()) return;
-      const shortcut = resolveTimelineShortcut(event);
+      const shortcut = resolveEditorCommand(event);
+      if (shortcut === 'marker' || shortcut === 'lock-track' || shortcut === 'beats' || shortcut === 'ripple') {
+        event.preventDefault();
+        if (event.repeat) return;
+        if (shortcut === 'marker') marker();
+        else if (shortcut === 'lock-track') toggleTrackLock();
+        else if (shortcut === 'beats') toggleBeats();
+        else removeClips(selectedIds, true);
+        return;
+      }
       if (shortcut === 'exchange') {
         if (event.repeat) { event.preventDefault(); return; }
         event.preventDefault();
@@ -998,8 +1059,8 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
       if (shortcut === 'paste') { event.preventDefault(); if (copiedClipsRef.current.length) pasteClipsAtPlayhead(); return; }
       if (shortcut === 'duplicate') { event.preventDefault(); if (selectedIds.length) duplicateClips(selectedIds); return; }
       if (shortcut === 'select-all') { event.preventDefault(); selectAllClips(); return; }
-      if (shortcut === 'blade') { setTool('blade'); return; }
-      if (shortcut === 'select') { setTool('select'); return; }
+      if (shortcut === 'blade') { event.preventDefault(); setTool('blade'); return; }
+      if (shortcut === 'select') { event.preventDefault(); setTool('select'); return; }
       if (shortcut === 'delete' && selectedIds.length) {
         event.preventDefault();
         removeSelected();
@@ -1063,7 +1124,7 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
       activeActionRef.current = null;
       sourceTrackIdRef.current = null;
       activeGestureRef.current = null;
-      rightTrimRef.current = null;
+      trimRef.current = null;
       dragOriginStartSecondsRef.current = null;
       dragStartPointerXRef.current = null;
       currentPointerXRef.current = null;
@@ -1125,9 +1186,9 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
     window.addEventListener('blur', onBlur);
     window.addEventListener('keydown', escape, true);
     return () => { cancelGesture(); if (activeTrackDragRef.current) cancelTrackDragRef.current = true; window.removeEventListener('pointerdown', captureGrabOffset, true); window.removeEventListener('pointermove', trackAtPointer, true); window.removeEventListener('mousemove', trackAtPointer, true); window.removeEventListener('pointerup', trackAtPointer, true); window.removeEventListener('mouseup', trackAtPointer, true); window.removeEventListener('pointercancel', cancelGesture, true); window.removeEventListener('blur', onBlur); window.removeEventListener('keydown', escape, true); };
-  }, [activeTool, clipById, exchangeMode, project, tracks, updateDropPreview, updateSwapPreview, zoom, createCurrentDropPlan]);
-  const snappedStillEnd = (id: string, start: number, end: number) => snapTimelineStillEnd(
-    project, id, start, end, timelineSnapToleranceSeconds(zoom, magnetEnabledRef.current), timelineRef.current?.getTime() ?? 0,
+  }, [activeTool, clipById, exchangeMode, project, tracks, updateDropPreview, updateSwapPreview, zoom, createCurrentDropPlan, setTool]);
+  const snappedTrim = (id: string, dir: 'left' | 'right', start: number, end: number) => snapTimelineTrim(
+    project, id, dir, start, end, timelineSnapToleranceSeconds(zoom, magnetEnabledRef.current), playhead.current, guides,
   );
   const onChange = (nextRows: TimelineRow[]) => {
     // RowDnd is locked to the horizontal axis. Commit the final row once at drop.
@@ -1135,11 +1196,11 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
     if (disabled || !canEdit()) { setRowsRevision((revision) => revision + 1); return false; }
     try {
       const projectRows = nextRows.filter((row) => project.timeline.tracks.some((track) => track.id === row.id));
-      const trimId = rightTrimRef.current;
+      const trimId = trimRef.current?.id;
       const action = trimId ? projectRows.find((row) => row.actions.some((item) => item.id === trimId))?.actions.find((item) => item.id === trimId) : undefined;
-      if (action) {
-        const end = snappedStillEnd(action.id, action.start, action.end);
-        if (end !== null) action.end = end;
+      if (action && trimRef.current) {
+        const snapped = snappedTrim(action.id, trimRef.current.dir, action.start, action.end);
+        if (snapped) Object.assign(action, snapped);
       }
       const candidate = applyTimelineRows(project, projectRows);
       commitTimelineChange(candidate); setError(null);
@@ -1151,11 +1212,17 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
     return true;
   };
 
-  // The library rebuilds its grid when editorData changes identity.
-  const rows = useMemo(() => toTimelineRows({ ...project, timeline: { tracks } }).map((row, index) => ({
-    ...row,
-    classNames: [`prototype-track-${row.id}`, `prototype-track-kind-${tracks[index]?.kind ?? 'video'}`],
-  })), [project, tracks, rowsRevision]);
+  // The library mutates editorData while dragging. On a rejected gesture
+  // restore fresh rows and align the cursor with the unchanged playhead.
+  const grid = useMemo(() => ({
+    revision: rowsRevision,
+    rows: toTimelineRows({ ...project, timeline: { tracks } }).map((row, index) => ({
+      ...row,
+      classNames: [`prototype-track-${row.id}`, `prototype-track-kind-${tracks[index]?.kind ?? 'video'}`,
+        ...(tracks[index]?.locked ? ['timeline-locked-row'] : [])],
+    })),
+  }), [project, tracks, rowsRevision]);
+  useLayoutEffect(() => positionCursor(playhead.current), [positionCursor, grid.revision]);
   const minScaleCount = Math.max(1, Math.ceil(20 / rulerStep), Math.ceil(viewportWidth / (pixelsPerSecond * rulerStep)));
   const maxScaleCount = Math.max(minScaleCount, Math.ceil(Math.max(500, endSeconds + 20) / rulerStep));
   const mediaMarkerRef = useRef<HTMLDivElement>(null);
@@ -1190,13 +1257,9 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
       ...(track ? { trackId: track.id } : {}),
       ...(insertTrackIndex === undefined ? {} : { insertTrackIndex }),
       kind,
-      seconds: timelinePointerSeconds(x, left, TIMELINE_SCALE_WIDTH * zoom),
+      seconds: snapGuide(timelinePointerSeconds(x, left, TIMELINE_SCALE_WIDTH * zoom)),
     } };
   };
-  const mediaByClip = useMemo(() => {
-    const library = new Map(project.media.map((item) => [item.id.toLowerCase(), item]));
-    return new Map(project.timeline.tracks.flatMap((track) => track.clips.map((clip) => [clip.id, library.get(clip.media_id.toLowerCase())] as const)));
-  }, [project.media, project.timeline.tracks]);
   const selectClip = (id: string, toggle = false, revealMedia = true) => {
     setError(null);
     const nextIds = toggle
@@ -1239,15 +1302,10 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
   const fitTimeline = () => { if (!activeGestureRef.current) { setFitMode(true); resetScroll(); } };
   const zoomTimelineIn = () => setZoom(Math.min(TIMELINE_MAX_ZOOM, zoom * 1.25));
   const zoomTimelineOut = () => setZoom(Math.max(minimumZoom, zoom / 1.25));
-  const revealSelectedMedia = () => {
-    const selectedId = [...selectedIds].reverse().find((id) => project.timeline.tracks.some((track) => track.clips.some((clip) => clip.id === id)));
-    if (!selectedId) return false;
-    const media = mediaByClip.get(selectedId);
+  const revealMedia = (id: string | null) => {
+    const media = id && mediaByClip.get(id);
     if (!media) return false;
-    Array.from(document.querySelectorAll<HTMLElement>('[data-media-id]'))
-      .find((element) => element.dataset.mediaId === media.id)
-      ?.scrollIntoView({ block: 'nearest', behavior: transportPlaying ? 'auto' : 'smooth' });
-    onSelectMedia?.(media);
+    onSelectMedia?.(media, true);
     return true;
   };
   useImperativeHandle(controlsRef, () => ({
@@ -1256,18 +1314,18 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
     hasActivePointerInteraction: () => activeGestureRef.current !== null || activeTrackDragRef.current,
     setPlayhead: (seconds, updateReadout = true) => {
       if (!Number.isFinite(seconds)) return;
-      timelineRef.current?.setTime(Math.max(0, seconds));
-      if (updateReadout) setTime(Math.max(0, seconds));
+      positionCursor(Math.max(0, seconds));
+      setTime(Math.max(0, seconds), updateReadout);
     },
-    revealClip: (id, seconds) => {
+    revealClip: (id, seconds, focusTimeline) => {
       const row = tracks.findIndex((track) => track.clips.some((clip) => clip.id === id));
       if (row < 0 || !Number.isFinite(seconds)) return;
       selectClip(id, false, false);
+      if (focusTimeline) canvasRef.current?.focus({ preventScroll: true });
       const x = TIMELINE_START_LEFT + Math.max(0, seconds) * pixelsPerSecond;
       const metrics = readHorizontalScrollMetrics();
-      if (metrics && (x < metrics.scrollLeft || x >= metrics.scrollLeft + metrics.clientWidth)) {
-        setTimelineScrollLeft(x - metrics.clientWidth * 0.15);
-      }
+      const next = metrics && scrollToRevealCut(x, TIMELINE_START_LEFT, metrics);
+      if (next != null) setTimelineScrollLeft(next);
       const grid = canvasRef.current?.querySelector<HTMLElement>('.timeline-editor-edit-area .ReactVirtualized__Grid');
       const y = row * TIMELINE_ROW_HEIGHT;
       if (grid && (y < grid.scrollTop || y + TIMELINE_ROW_HEIGHT > grid.scrollTop + grid.clientHeight)) {
@@ -1286,22 +1344,26 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
     toggleExchange: toggleExchangeMode,
     setTool,
     toggleMagnet,
+    marker,
+    ripple: () => removeClips(selectedIds, true),
+    toggleTrackLock,
+    toggleBeats,
     zoomIn: zoomTimelineIn,
     zoomOut: zoomTimelineOut,
     fit: fitTimeline,
     setWorkspaceMode: (mode) => onWorkspaceModeChange?.(mode),
-    getSelectedMedia: () => {
-      const selectedId = [...selectedIds].reverse().find((id) => project.timeline.tracks.some((track) => track.clips.some((clip) => clip.id === id)));
-      return selectedId ? mediaByClip.get(selectedId) ?? null : null;
-    },
-    revealSelectedMedia,
+    getSelectedMedia: () => selected ? mediaByClip.get(selected) ?? null : null,
+    revealSelectedMedia: () => revealMedia(selected),
     getCommandState: () => ({
       clipCount: project.timeline.tracks.reduce((count, track) => count + track.clips.length, 0),
-      hasSelection: selectedIds.some((id) => project.timeline.tracks.some((track) => track.clips.some((clip) => clip.id === id))),
-      selectionCount: selectedIds.filter((id) => project.timeline.tracks.some((track) => track.clips.some((clip) => clip.id === id))).length,
+      hasSelection: selected !== null,
+      selectionCount: selectedIds.filter((id) => clipById.has(id)).length,
       canUndo: history.canUndo(),
       canRedo: history.canRedo(),
       hasClipboard: copiedClipsRef.current.length > 0,
+      canLockTrack: Boolean(selectedTrack),
+      canRipple,
+      canBeats: rhythm.available,
       exchangeMode,
       activeTool,
       magnetEnabled,
@@ -1309,7 +1371,7 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
       workspaceMode,
       canSplitAtPlayhead: (() => {
         if (!selected) return false;
-        try { planTimelineClipSplit(project, selected, time); return true; }
+        try { planTimelineClipSplit(project, selected, playhead.current); return true; }
         catch { return false; }
       })(),
     }),
@@ -1380,7 +1442,7 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
         {onAddTrack && <div className="timeline-track-add-menu" onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setTrackMenuOpen(false);
         }}>
-          <button type="button" className="timeline-track-add-button" aria-label={ui('addTrack')} aria-expanded={trackMenuOpen} disabled={disabled} onClick={() => setTrackMenuOpen((open) => !open)}>+</button>
+          <button type="button" className="timeline-track-add-button" title={ui('addTrack')} aria-label={ui('addTrack')} aria-expanded={trackMenuOpen} disabled={disabled} onClick={() => setTrackMenuOpen((open) => !open)}>+</button>
           {trackMenuOpen && <div className="timeline-track-add-popover" role="menu">
             <button type="button" role="menuitem" onClick={() => { const next = onAddTrack('video'); if (next) commitTimelineChange(next); setTrackMenuOpen(false); }}>{ui('newVideoTrack')}</button>
             <button type="button" role="menuitem" onClick={() => { const next = onAddTrack('audio'); if (next) commitTimelineChange(next); setTrackMenuOpen(false); }}>{ui('newAudioTrack')}</button>
@@ -1389,18 +1451,48 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
       </div>
       <div className="timeline-toolbar">
         <div className="timeline-toolbar-group timeline-toolbar-tools" aria-label={ui('editingTools')}>
-          <button type="button" aria-label={ui('selectionToolKey')} title={ui('selectToolHint')} aria-pressed={activeTool === 'select' && !exchangeMode} onClick={() => setTool('select')}>↖</button>
-          <button type="button" aria-label={ui('bladeToolKey')} title={ui('bladeToolHint')} aria-pressed={activeTool === 'blade'} disabled={disabled || !canEdit()} onClick={() => setTool('blade')}>✂</button>
-          <button type="button" aria-label={exchangeMode ? ui('swapModeOffHint') : ui('swapModeOnHint')} title={exchangeMode ? ui('swapModeOff') : ui('swapModeOn')} aria-pressed={exchangeMode} disabled={disabled || !canEdit() || activeGestureRef.current !== null} onClick={toggleExchangeMode}>⇄ <span>{ui('swap')}</span></button>
-          <button type="button" className="timeline-magnet-toggle" aria-label={magnetEnabled ? ui('snappingOn') : ui('snappingOff')} title={magnetEnabled ? ui('turnSnappingOff') : ui('turnSnappingOn')} aria-pressed={magnetEnabled} onClick={toggleMagnet}>⌁</button>
+          <button type="button" aria-label={hint('select')} title={hint('select')} aria-keyshortcuts={ariaShortcut('select')} aria-pressed={activeTool === 'select' && !exchangeMode} onClick={() => setTool('select')}>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 3l16 9-7 1-3 7Z" /></svg>
+            <span>{ui('selectToolLabel')}</span>
+          </button>
+          <button type="button" aria-label={hint('blade')} title={hint('blade')} aria-keyshortcuts={ariaShortcut('blade')} aria-pressed={activeTool === 'blade'} disabled={disabled || !canEdit()} onClick={() => setTool('blade')}>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="m8 8 12 12M8 16 20 4" /></svg>
+            <span>{ui('bladeToolLabel')}</span>
+          </button>
+          <button type="button" aria-label={hint('exchange')} title={hint('exchange')} aria-keyshortcuts={ariaShortcut('exchange')} aria-pressed={exchangeMode} disabled={disabled || !canEdit() || activeGestureRef.current !== null} onClick={toggleExchangeMode}>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h17l-4-4M21 16H4l4 4" /></svg>
+            <span>{ui('swap')}</span>
+          </button>
+          <button type="button" className="timeline-magnet-toggle" aria-label={magnetEnabled ? ui('snappingOn') : ui('snappingOff')} title={magnetEnabled ? ui('turnSnappingOff') : ui('turnSnappingOn')} aria-pressed={magnetEnabled} onClick={toggleMagnet}>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h5v9a3 3 0 0 0 6 0V4h5v9a8 8 0 0 1-16 0ZM4 9h5m6 0h5" /></svg>
+            <span>{ui('snapToolLabel')}</span>
+          </button>
+          <button type="button" className="timeline-beat-toggle" aria-label={hint('beats', rhythm.hint)} title={hint('beats', rhythm.hint)}
+            aria-keyshortcuts={ariaShortcut('beats')} aria-busy={rhythm.busy} aria-pressed={rhythm.enabled}
+            disabled={disabled || !canEdit() || !rhythm.available} onClick={toggleBeats}>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9v6M7 5v14M11 8v8M15 3v18M19 7v10M23 10v4" /></svg>
+            <span>{rhythm.busy ? ui('cancel') : ui('timelineBeatLabel')}</span>
+          </button>
+          <button type="button" className="timeline-marker-add" aria-label={hint('marker')} title={hint('marker')}
+            aria-keyshortcuts={ariaShortcut('marker')} disabled={disabled || !canEdit()} onClick={marker}>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3h14v11l-7 7-7-7ZM9 9h6m-3-3v6" /></svg>
+          </button>
+          <button type="button" className="timeline-ripple" aria-label={hint('ripple')} title={hint('ripple') + ' · ' + ui('timelineRippleHint')}
+            aria-keyshortcuts={ariaShortcut('ripple')} disabled={disabled || !canEdit() || !canRipple} onClick={() => removeClips(selectedIds, true)}>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16M2 12h7l-4-4m4 4-4 4M22 12h-7l4-4m-4 4 4 4" /></svg>
+          </button>
           <span className="timeline-toolbar-divider" aria-hidden="true" />
-          <button type="button" aria-label={ui('undoHint')} title={ui('undoHint')} onClick={undoTimelineChange} disabled={disabled || !canEdit() || !history.canUndo()}>↶</button>
-          <button type="button" aria-label={ui('redoHint')} title={ui('redoHint')} onClick={redoTimelineChange} disabled={disabled || !canEdit() || !history.canRedo()}>↷</button>
+          <button type="button" aria-label={hint('undo')} title={hint('undo')} aria-keyshortcuts={ariaShortcut('undo')} onClick={undoTimelineChange} disabled={disabled || !canEdit() || !history.canUndo()}>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 5 4 10l5 5M4 10h10a6 6 0 0 1 6 6v3"/></svg>
+          </button>
+          <button type="button" aria-label={hint('redo')} title={hint('redo')} aria-keyshortcuts={ariaShortcut('redo')} onClick={redoTimelineChange} disabled={disabled || !canEdit() || !history.canRedo()}>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 5 5 5-5 5m5-5H10a6 6 0 0 0-6 6v3"/></svg>
+          </button>
         </div>
         <div className="timeline-toolbar-group timeline-toolbar-layout" role="group" aria-label={ui('editorLayout')}>
-          <button type="button" aria-label={ui('normalLayout')} title={ui('normalLayout')} aria-pressed={workspaceMode === 'normal'} onClick={() => onWorkspaceModeChange?.('normal')}>Normal</button>
-          <button type="button" aria-label={ui('largerTimeline')} title={ui('largerTimeline')} aria-pressed={workspaceMode === 'montage'} onClick={() => onWorkspaceModeChange?.('montage')}>Timeline +</button>
-          <button type="button" aria-label={workspaceMode === 'maximized' ? ui('restoreTimeline') : ui('maximizeTimeline')} title={workspaceMode === 'maximized' ? ui('restoreTimeline') : ui('maximizeTimeline')} aria-pressed={workspaceMode === 'maximized'} onClick={() => onWorkspaceModeChange?.(workspaceMode === 'maximized' ? 'normal' : 'maximized')}>{ui('maximize')}</button>
+          <button type="button" aria-label={ui('normalLayout')} title={ui('normalLayout')} aria-pressed={workspaceMode === 'normal'} onClick={() => onWorkspaceModeChange?.('normal')}>{ui('layoutNormal')}</button>
+          <button type="button" aria-label={ui('largerTimeline')} title={ui('largerTimeline')} aria-pressed={workspaceMode === 'montage'} onClick={() => onWorkspaceModeChange?.('montage')}>{ui('layoutTimelinePlus')}</button>
+          <button type="button" aria-label={workspaceMode === 'maximized' ? ui('restoreTimeline') : ui('maximizeTimeline')} title={workspaceMode === 'maximized' ? ui('restoreTimeline') : ui('maximizeTimeline')} aria-pressed={workspaceMode === 'maximized'} onClick={() => onWorkspaceModeChange?.(workspaceMode === 'maximized' ? 'normal' : 'maximized')}>{ui(workspaceMode === 'maximized' ? 'restoreLayout' : 'maximize')}</button>
         </div>
         <div className="timeline-toolbar-group timeline-toolbar-view" aria-label={ui('timelineZoom')}>
           <button type="button" aria-label={ui('timelineZoomOut')} title={ui('zoomOut')} onClick={zoomTimelineOut}>−</button>
@@ -1417,6 +1509,14 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
       aria-atomic="true"
     >{timelineNotice.message}</div>}
     <div className={`timeline-prototype-canvas${activeTool === 'blade' ? ' blade-tool-active' : ''}`} ref={canvasRef}
+      tabIndex={-1}
+      onPointerDownCapture={(event) => {
+        // Sync the native drag origin before the library handles mousedown.
+        const cursor = cursorRef.current;
+        if (!cursor?.style.translate || !cursor.contains(event.target as Node)) return;
+        timelineRef.current?.setTime(playhead.current);
+        cursor.style.translate = '';
+      }}
       onContextMenu={(event) => {
         setError(null);
         const target = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-prototype-action]') : null;
@@ -1430,7 +1530,7 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
         if (clipId) {
           if (!selectedIds.includes(clipId)) selectClip(clipId);
         } else if (track) {
-          setSelected(null);
+          clearSelection();
           setSelectedTrackId(track.id);
         }
         setClipContextMenuPosition(null);
@@ -1461,7 +1561,7 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
       <Timeline
         ref={timelineRef}
         style={{ height: '100%', width: '100%' }}
-        editorData={rows}
+        editorData={grid.rows}
         effects={effects}
         scale={rulerStep}
         scaleWidth={pixelsPerSecond * rulerStep}
@@ -1498,6 +1598,7 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
         }}
         onScroll={({ scrollLeft, scrollTop }) => {
           scrollLeftRef.current = readHorizontalScrollMetrics()?.scrollLeft ?? scrollLeft;
+          scrollGuidesRef.current?.(scrollLeftRef.current);
           scrollTopRef.current = scrollTop;
           if (trackHeadersContentRef.current) trackHeadersContentRef.current.style.transform = `translateY(${-scrollTop}px)`;
           const pointer = bladePointerRef.current;
@@ -1505,18 +1606,31 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
         }}
         onChange={onChange}
         onCursorDragStart={() => { setError(null); onScrubbingChange?.(true); }}
-        onCursorDrag={(seconds) => { setTime(seconds); onPlayheadChange?.(seconds); }}
-        onCursorDragEnd={(seconds) => { setTime(seconds); onPlayheadChange?.(seconds); onScrubbingChange?.(false); }}
-        onClickTimeArea={(seconds) => { if (activeTool === 'blade') return false; setTime(seconds); onPlayheadChange?.(seconds); setSelected(null); setSelectedTrackId(null); return true; }}
+        onCursorDrag={(seconds) => { const time = snapGuide(seconds); setTime(time); onPlayheadChange?.(time); }}
+        onCursorDragEnd={(seconds) => {
+          const time = Math.min(endSeconds, snapGuide(seconds));
+          setTime(time);
+          positionCursor(time);
+          onPlayheadChange?.(time);
+          onScrubbingChange?.(false);
+        }}
+        onClickTimeArea={(seconds) => {
+          if (activeTool === 'blade') return false;
+          placePlayheadAt(Math.min(snapGuide(seconds), endSeconds));
+          setSelectedTrackId(null);
+          // The library would otherwise overwrite the clamped seek with
+          // the raw ruler position past the last frame.
+          return false;
+        }}
         onClickRow={(event, { row }) => {
           if (activeTool !== 'blade' && (!(event.target instanceof Element) || !event.target.closest('[data-prototype-action]'))) {
-            setSelected(null);
+            clearSelection();
             setSelectedTrackId(row.id);
           }
         }}
         onClickActionOnly={(event, { action, time: clickedTime }) => {
           const intent = resolveTimelineActionClick(activeTool, action.id, clickedTime);
-          if (intent.type === 'split') applySplitFromCurrentTool(intent.clipId, intent.time);
+          if (intent.type === 'split') applySplitFromCurrentTool(intent.clipId, snapGuide(intent.time));
           else selectClip(intent.clipId, shouldToggleTimelineSelection(event));
         }}
         onActionMoveStart={({ action, row }) => {
@@ -1569,10 +1683,7 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
             try {
               const next = swapTimelineClipContents(project, action.id, swapTargetId);
               commitTimelineChange(next);
-              setSelectedIds([action.id]);
-              const movedContent = next.timeline.tracks.flatMap((track) => track.clips).find((clip) => clip.id === action.id);
-              const sourceMedia = movedContent && next.media.find((media) => media.id.toLowerCase() === movedContent.media_id.toLowerCase());
-              if (sourceMedia) onSelectMedia?.(sourceMedia);
+              selectAfterEdit(next, [action.id]);
               setError(null);
             } catch (cause) {
               setRowsRevision((revision) => revision + 1);
@@ -1599,20 +1710,21 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
           setError(null);
           cancelledActionRef.current = false;
           activeGestureRef.current = 'resize';
-          rightTrimRef.current = dir === 'right' ? action.id : null;
+          trimRef.current = { id: action.id, dir };
         }}
-        onActionResizing={({ action, row, start, end }) => {
+        onActionResizing={({ action, row, start, end, dir }) => {
           if (disabled || !canEdit() || cancelledActionRef.current) return false;
-          const snapped = rightTrimRef.current === action.id ? snappedStillEnd(action.id, start, end) : null;
+          const snapped = snappedTrim(action.id, dir, start, end);
           updateDropPreview(snapped === null ? null : {
-            clipId: action.id, targetTrackId: row.id, targetTrackKind: 'video', startSeconds: start,
-            durationSeconds: snapped - start, snappedEdge: 'end', valid: true, error: null,
+            clipId: action.id, targetTrackId: row.id, targetTrackKind: action.effectId === 'audio' ? 'audio' : 'video',
+            startSeconds: snapped.start, durationSeconds: snapped.end - snapped.start,
+            snappedEdge: dir === 'right' ? 'end' : 'start', valid: true, error: null,
           });
           return snapped !== null || canSetTimelineClipRange(project, action.id, start, end).valid;
         }}
         onActionResizeEnd={() => {
           activeGestureRef.current = null;
-          rightTrimRef.current = null;
+          trimRef.current = null;
           cancelledActionRef.current = false;
           updateDropPreview(null);
         }}
@@ -1626,6 +1738,16 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
           onSelect={() => selectClip(action.id)}
         />}
       />
+      {guides.length > 0 && <ProjectTimelineGuides guides={guides} scrollRef={scrollGuidesRef}
+        positionRef={scrollLeftRef} width={viewportWidth} scale={pixelsPerSecond} left={TIMELINE_START_LEFT} fps={project.fps}
+        onSeek={(time) => placePlayheadAt(Math.min(endSeconds, time))}
+        onEdit={(item) => { if (!disabled && canEdit()) setEditMarkerId(item.id); }} />}
+      {editingMarker && shortcutsEnabled && <TimelineMarkerEditor key={editingMarker.id} marker={editingMarker}
+        onClose={() => setEditMarkerId(null)} onSave={(name) => {
+          if (disabled || !canEdit()) return;
+          commitTimelineChange(setTimelineMarker(project, editingMarker.frame, name));
+          setEditMarkerId(null);
+        }} />}
       <div ref={exchangePreviewRef} className="timeline-exchange-preview" aria-hidden="true" />
       {clipContextMenu && menuTarget && createPortal(<div ref={clipContextMenuRef} className="timeline-clip-context-menu" role="menu" style={{ left: clipContextMenuPosition?.left ?? clipContextMenu.x, top: clipContextMenuPosition?.top ?? clipContextMenu.y, maxHeight: clipContextMenuPosition?.maxHeight ?? 'calc(100vh - 16px)', visibility: clipContextMenuPosition ? 'visible' : 'hidden' }} onPointerDown={(event) => event.stopPropagation()} onKeyDown={(event) => {
         const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
@@ -1660,12 +1782,14 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
             </>;
           })()}
           <button type="button" role="menuitem" disabled={disabled || !canEdit()} onClick={() => copyClips(selectedIds.includes(menuTarget.id) ? selectedIds : [menuTarget.id])}>{ui('copy')}</button>
-          <button type="button" role="menuitem" disabled={disabled || !canEdit()} onClick={() => cutClips(selectedIds.includes(menuTarget.id) ? selectedIds : [menuTarget.id])}>{ui('cut')}</button>
+          <button type="button" role="menuitem" disabled={disabled || !canEdit() || lockedIds.has(menuTarget.id)} onClick={() => cutClips(selectedIds.includes(menuTarget.id) ? selectedIds : [menuTarget.id])}>{ui('cut')}</button>
           <button type="button" role="menuitem" disabled={disabled || !canEdit() || !copiedClipsRef.current.length} onClick={pasteClipsAtPlayhead}>{ui('pasteAtPlayhead')}</button>
-          <button type="button" role="menuitem" disabled={disabled || !canEdit()} onClick={() => duplicateClips(selectedIds.includes(menuTarget.id) ? selectedIds : [menuTarget.id])}>{ui('duplicate')}</button>
-          <button type="button" role="menuitem" disabled={disabled || !canEdit() || (() => { try { planTimelineClipSplit(project, menuTarget.id, time); return false; } catch { return true; } })()} onClick={() => applySplit(menuTarget.id, time)}>{ui('splitAtPlayhead')}</button>
-          <button type="button" role="menuitem" disabled={disabled || !canEdit()} onClick={() => { removeClips(selectedIds.includes(menuTarget.id) ? selectedIds : [menuTarget.id]); setClipContextMenu(null); }}>{ui('delete')}</button>
-          <button type="button" role="menuitem" onClick={() => { const clip = project.timeline.tracks.flatMap((track) => track.clips).find((item) => item.id === menuTarget.id); const media = clip && project.media.find((item) => item.id.toLowerCase() === clip.media_id.toLowerCase()); if (media) { Array.from(document.querySelectorAll<HTMLElement>('[data-media-id]')).find((element) => element.dataset.mediaId === media.id)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); onSelectMedia?.(media); } setClipContextMenu(null); }}>{ui('findInLibrary')}</button>
+          <button type="button" role="menuitem" disabled={disabled || !canEdit() || lockedIds.has(menuTarget.id)} onClick={() => duplicateClips(selectedIds.includes(menuTarget.id) ? selectedIds : [menuTarget.id])}>{ui('duplicate')}</button>
+          <button type="button" role="menuitem" disabled={disabled || !canEdit() || (() => { try { planTimelineClipSplit(project, menuTarget.id, playhead.current); return false; } catch { return true; } })()} onClick={() => applySplit(menuTarget.id, playhead.current)}>{ui('splitAtPlayhead')}</button>
+          <button type="button" role="menuitem" disabled={disabled || !canEdit() || lockedIds.has(menuTarget.id)} onClick={() => { removeClips(selectedIds.includes(menuTarget.id) ? selectedIds : [menuTarget.id]); setClipContextMenu(null); }}>{ui('delete')}</button>
+          <button type="button" role="menuitem" disabled={disabled || !canEdit() || !canRipple} title={ui('timelineRippleHint')}
+            onClick={() => { removeClips(selectedIds.includes(menuTarget.id) ? selectedIds : [menuTarget.id], true); setClipContextMenu(null); }}>{ui('timelineRipple')}</button>
+          <button type="button" role="menuitem" onClick={() => { revealMedia(menuTarget.id); setClipContextMenu(null); }}>{ui('findInLibrary')}</button>
         </> : menuTarget.type === 'empty' ? <>
           <button
             type="button"
@@ -1683,7 +1807,9 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
         </> : <>
           <button type="button" role="menuitem" disabled={disabled || !canEdit()} onClick={() => { const next = onAddTrack?.('video'); if (next) commitTimelineChange(next); setClipContextMenu(null); }}>{ui('newVideoTrack')}</button>
           <button type="button" role="menuitem" disabled={disabled || !canEdit()} onClick={() => { const next = onAddTrack?.('audio'); if (next) commitTimelineChange(next); setClipContextMenu(null); }}>{ui('newAudioTrack')}</button>
-          <button type="button" role="menuitem" disabled={disabled || !canEdit() || !project.timeline.tracks.some((track) => track.id === menuTarget.id)} onClick={() => { requestTrackRemoval(menuTarget.id); setClipContextMenu(null); }}>{ui('deleteTrack')}</button>
+          <button type="button" role="menuitem" disabled={disabled || !canEdit() || !selectedTrack} onClick={() => toggleTrackLock(menuTarget.id)}>
+            {ui(selectedTrack?.locked ? 'timelineUnlock' : 'timelineLock', { value: selectedTrack?.name ?? '' })}</button>
+          <button type="button" role="menuitem" disabled={disabled || !canEdit() || !selectedTrack || selectedTrack.locked} onClick={() => { requestTrackRemoval(menuTarget.id); setClipContextMenu(null); }}>{ui('deleteTrack')}</button>
         </>}
       </div>, document.body)}
       <div ref={bladeMarkerRef} className="timeline-blade-marker" aria-hidden="true" />
@@ -1714,12 +1840,13 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
           return <div
             key={track.id}
             data-timeline-track-id={track.id}
+            data-locked={Boolean(track.locked)}
             className={`timeline-track-header timeline-track-header-${track.kind}${selectedTrackId === track.id ? ' selected' : ''}`}
             style={{ top: `${index * TIMELINE_ROW_HEIGHT}px`, height: `${TIMELINE_ROW_HEIGHT - TIMELINE_TRACK_INSERTION_GAP}px` }}
             title={`${label} · ${track.kind === 'audio' ? ui('audioTrack') : ui('videoTrack')}`}
             onContextMenu={(event) => {
               event.preventDefault();
-              setSelected(null);
+              clearSelection();
               setSelectedTrackId(track.id);
               setClipContextMenuPosition(null);
               setClipContextMenu({ x: event.clientX, y: event.clientY, target: { type: 'track', id: track.id } });
@@ -1730,21 +1857,28 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
               className="timeline-track-select"
               aria-label={ui('selectItem', { value: label })}
               aria-pressed={selectedTrackId === track.id}
-              onClick={() => { setSelected(null); setSelectedTrackId(track.id); }}
+              onClick={() => { clearSelection(); setSelectedTrackId(track.id); }}
             >
               <span className="timeline-track-kind-icon" aria-hidden="true">{track.kind === 'audio' ? '♫' : '▧'}</span>
               <strong>{label}</strong>
             </button>
             {isProjectTrack && <div className="timeline-track-audio-controls" role="group" aria-label={ui('audioFor', { value: label })} onPointerDown={(event) => event.stopPropagation()}>
-              <button type="button" className="timeline-track-audio-toggle" aria-label={ui(audio.muted ? 'unmuteTrack' : 'muteTrack', { name: label })} title={ui(audio.muted ? 'unmuteTrack' : 'muteTrack', { name: label })} aria-pressed={audio.muted} disabled={disabled || !canEdit()} onClick={() => updateTrackAudio(track.id, { muted: !audio.muted })}>M</button>
-              <button type="button" className="timeline-track-audio-toggle" aria-label={ui(audio.solo ? 'unsoloTrack' : 'soloTrack', { name: label })} title={ui(audio.solo ? 'unsoloTrack' : 'soloTrack', { name: label })} aria-pressed={audio.solo} disabled={disabled || !canEdit()} onClick={() => updateTrackAudio(track.id, { solo: !audio.solo })}>S</button>
+              <button type="button" className="timeline-track-lock" aria-label={ui(track.locked ? 'timelineUnlock' : 'timelineLock', { value: label })}
+                aria-keyshortcuts={selectedTrackId === track.id ? ariaShortcut('lock-track') : undefined}
+                title={hint('lock-track', ui(track.locked ? 'timelineUnlock' : 'timelineLock', { value: label }))}
+                aria-pressed={Boolean(track.locked)} disabled={disabled || !canEdit()} onClick={() => toggleTrackLock(track.id)}>
+                <svg aria-hidden="true" viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="1.5" />
+                  <path d={track.locked ? 'M5 7V5a3 3 0 0 1 6 0v2' : 'M5 7V5a3 3 0 0 1 6 0'} /></svg>
+              </button>
+              <button type="button" className="timeline-track-audio-toggle" aria-label={ui(audio.muted ? 'unmuteTrack' : 'muteTrack', { name: label })} title={ui(audio.muted ? 'unmuteTrack' : 'muteTrack', { name: label })} aria-pressed={audio.muted} disabled={disabled || !canEdit() || track.locked} onClick={() => updateTrackAudio(track.id, { muted: !audio.muted })}>M</button>
+              <button type="button" className="timeline-track-audio-toggle" aria-label={ui(audio.solo ? 'unsoloTrack' : 'soloTrack', { name: label })} title={ui(audio.solo ? 'unsoloTrack' : 'soloTrack', { name: label })} aria-pressed={audio.solo} disabled={disabled || !canEdit() || track.locked} onClick={() => updateTrackAudio(track.id, { solo: !audio.solo })}>S</button>
               <button
                 type="button"
                 className="timeline-track-audio-volume-button"
                 aria-label={ui('volumeInDb', { value1: label, value2: audio.volume_db })}
                 title={ui('volumeInDb', { value1: label, value2: audio.volume_db })}
                 aria-expanded={audioVolumePanel?.target.kind === 'track' && audioVolumePanel.target.id === track.id}
-                disabled={disabled || !canEdit()}
+                disabled={disabled || !canEdit() || track.locked}
                 onClick={(event) => {
                   event.stopPropagation();
                   if (audioVolumePanel?.target.kind === 'track' && audioVolumePanel.target.id === track.id) {
@@ -1762,7 +1896,7 @@ export default function ProjectTimeline({ project, sessionId, onProjectChanged, 
               className="timeline-track-remove"
               title={ui('deleteNamedTrack', { name: label })}
               aria-label={ui('deleteNamedTrack', { name: label })}
-              disabled={disabled}
+              disabled={disabled || track.locked}
               onClick={(event) => { event.stopPropagation(); requestTrackRemoval(track.id); }}
             >
               <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">

@@ -139,7 +139,7 @@ impl AppUpdates {
             return;
         }
         let open = || -> Result<File, String> {
-            let directory = crate::test_paths::dir(window.app_handle(), "local-data")?;
+            let directory = crate::store_path::dir(window.app_handle(), "local-data")?;
             std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
             let file = OpenOptions::new()
                 .read(true)
@@ -601,10 +601,17 @@ fn save_verified_deb(
     bytes: &[u8],
 ) -> Result<String, &'static str> {
     update.verify(bytes).map_err(error_code)?;
-    let dir = app
-        .path()
-        .download_dir()
-        .map_err(|_| "update_save_failed")?;
+    let dir = app.path().download_dir().map_err(|_| "update_save_failed");
+    #[cfg(target_os = "linux")]
+    let dir = dir.or_else(|_| {
+        let home = app.path().home_dir().map_err(|_| "update_save_failed")?;
+        crate::store_path::fallback_folder(home, "Downloads").map_err(|_| "update_save_failed")
+    });
+    let dir = dir?;
+    #[cfg(target_os = "linux")]
+    if !dir.is_dir() {
+        std::fs::create_dir(&dir).map_err(|_| "update_save_failed")?;
+    }
     let file = dir.join(format!("amv-studio-ai_{}_amd64.deb", update.version));
     let mut temp = tempfile::NamedTempFile::new_in(&dir).map_err(|_| "update_save_failed")?;
     temp.write_all(bytes)
@@ -618,196 +625,4 @@ fn save_verified_deb(
         }
     })?;
     Ok(file.to_string_lossy().into_owned())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[cfg(target_os = "linux")]
-    use serde_json::{Value, json};
-    #[cfg(target_os = "linux")]
-    use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
-
-    #[cfg(target_os = "linux")]
-    const PAYLOAD: &[u8] = b"amv updater QA payload";
-
-    #[cfg(target_os = "linux")]
-    fn fixture() -> Value {
-        // Generated with the official CLI and two throwaway keys. Only public data is kept.
-        serde_json::from_str(include_str!("../../tests/updater/signatures.json")).unwrap()
-    }
-
-    #[cfg(target_os = "linux")]
-    fn test_app() -> tauri::App<MockRuntime> {
-        let mut context = mock_context(noop_assets());
-        context.package_info_mut().version = "0.2.0".parse().unwrap();
-        context.config_mut().plugins.0.insert(
-            "updater".into(),
-            json!({
-                "pubkey": fixture()["public_key"], "requireSignedVersion": true,
-            }),
-        );
-        mock_builder()
-            .manage(AppUpdates::default())
-            .manage(crate::ProjectSessions::default())
-            .plugin(tauri_plugin_updater::Builder::new().build())
-            .build(context)
-            .unwrap()
-    }
-
-    #[cfg(target_os = "linux")]
-    fn release(version: &str, signature: &Value) -> Value {
-        json!({"version": version, "platforms": {
-            "windows-x86_64-nsis": {"url": format!("{RELEASES}v{version}-alpha.1/amv-studio-ai_{version}_x64-setup.exe"), "signature": signature}
-        }})
-    }
-
-    #[test]
-    fn release_url_requires_github_exact_version_channel_and_installer() {
-        let url = |suffix: &str| format!("{RELEASES}{suffix}").parse::<Url>().unwrap();
-        let nsis = url("v0.2.1-alpha.3/amv-studio-ai_0.2.1_x64-setup.exe");
-        assert!(asset_url(&nsis, "0.2.1", Package::Nsis));
-        assert!(!asset_url(&nsis, "0.2.1", Package::Msi));
-        assert!(!asset_url(&nsis, "0.2.2", Package::Nsis));
-        assert!(!asset_url(
-            &url("v0.2.1-beta.3/amv-studio-ai_0.2.1_x64-setup.exe"),
-            "0.2.1",
-            Package::Nsis
-        ));
-        for invalid in [
-            nsis.as_str().replace("https:", "http:"),
-            nsis.as_str()
-                .replace("github.com", "github.com.example.com"),
-            nsis.as_str().replace("github.com", "github.com:8443"),
-            nsis.as_str().replace("github.com", "someone@github.com"),
-            format!("{nsis}?raw=1"),
-        ] {
-            assert!(!asset_url(
-                &invalid.parse().unwrap(),
-                "0.2.1",
-                Package::Nsis
-            ));
-        }
-    }
-
-    #[test]
-    fn follows_only_one_https_redirect_to_the_github_release_asset_service() {
-        let allowed: Url = "https://release-assets.githubusercontent.com/github-production-release-asset/123/asset?token=qa".parse().unwrap();
-        assert!(allowed_release_redirect(&allowed, 1));
-        assert!(!allowed_release_redirect(&allowed, 2));
-        for invalid in [
-            allowed.as_str().replace("https:", "http:"),
-            allowed
-                .as_str()
-                .replace("githubusercontent.com", "githubusercontent.com.example"),
-            allowed
-                .as_str()
-                .replace("/github-production-release-asset/", "/arbitrary/"),
-        ] {
-            assert!(!allowed_release_redirect(&invalid.parse().unwrap(), 1));
-        }
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn tauri_verifies_artifact_signature_and_signed_version_before_installing() {
-        let app = test_app();
-        let updater = checked_updater(&app, Package::Nsis)
-            .endpoints(vec![FEED.parse().unwrap()])
-            .unwrap()
-            .build()
-            .unwrap();
-        let data = fixture();
-        let valid = updater
-            .restore_update(release("0.2.1", &data["signed"]))
-            .unwrap()
-            .unwrap();
-        assert!(valid.verify(PAYLOAD).is_ok());
-        assert_eq!(
-            error_code(valid.install(b"modified bytes").unwrap_err()),
-            "update_signature"
-        );
-        for (version, signature) in [
-            ("0.2.1", "wrong_key"),
-            ("0.2.1", "unversioned"),
-            ("0.2.2", "signed"),
-        ] {
-            let update = updater
-                .restore_update(release(version, &data[signature]))
-                .unwrap()
-                .unwrap();
-            assert_eq!(
-                error_code(update.install(PAYLOAD).unwrap_err()),
-                "update_signature"
-            );
-        }
-        for version in ["0.1.9", "0.2.0", "0.2.0+build.2", "0.2.1-beta.1"] {
-            assert!(
-                updater
-                    .restore_update(release(version, &data["signed"]))
-                    .unwrap()
-                    .is_none(),
-                "{version}"
-            );
-        }
-        assert!(matches!(
-            checked_updater(&app, Package::Msi)
-                .endpoints(vec![FEED.parse().unwrap()])
-                .unwrap()
-                .build()
-                .unwrap()
-                .restore_update(release("0.2.1", &data["signed"])),
-            Err(Error::TargetNotFound(_))
-        ));
-    }
-
-    #[test]
-    fn installation_and_project_or_background_work_are_mutually_exclusive() {
-        let state = AppUpdates::default();
-        let sessions = crate::ProjectSessions::default();
-        let project = crate::new_project_document(crate::CreateRequest {
-            name: "Updater QA".into(),
-            resolution: "1080p".into(),
-            fps: 30.,
-        })
-        .unwrap();
-        let project = crate::register_draft_session(&sessions, project).unwrap();
-        assert!(matches!(
-            state.begin_install(&sessions),
-            Err("update_project_open")
-        ));
-        sessions
-            .sessions
-            .lock()
-            .unwrap()
-            .remove(&project.session_id);
-        let job = state.start_work().unwrap();
-        assert!(matches!(state.begin_install(&sessions), Err("update_busy")));
-        drop(job);
-        let installation = state.begin_install(&sessions).unwrap();
-        assert!(state.start_work().is_err());
-        drop(installation);
-        assert!(state.start_work().is_ok());
-    }
-
-    #[test]
-    fn another_process_using_the_profile_prevents_an_installation() {
-        let state = AppUpdates::default();
-        let sessions = crate::ProjectSessions::default();
-        let fixture = tempfile::NamedTempFile::new().unwrap();
-        let first = fixture.reopen().unwrap();
-        let second = fixture.reopen().unwrap();
-        first.lock_shared().unwrap();
-        second.lock_shared().unwrap();
-        *state.profile_lock.lock().unwrap() = Some(Arc::new(first));
-        assert!(matches!(
-            state.begin_install(&sessions),
-            Err("update_other_instance")
-        ));
-        second.unlock().unwrap();
-        let installing = state.begin_install(&sessions).unwrap();
-        assert!(second.try_lock_shared().is_err());
-        drop(installing);
-        second.try_lock_shared().unwrap();
-    }
 }

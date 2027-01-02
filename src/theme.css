@@ -1,0 +1,40 @@
+:root {
+  color-scheme: dark;
+  --app-bg: #0c0e14;
+  --app-surface: #161922;
+  --app-surface-raised: #1e2230;
+  --app-border: #343949;
+  --app-border-soft: #282d3c;
+  --app-text: #f2f3fb;
+  --app-muted: #b3bbce;
+  --app-dim: #939eb4;
+  --app-accent: #a289ff;
+  --app-accent-bright: #bcaaff;
+  --app-accent-soft: rgb(169 144 255 / 16%);
+  --app-on-accent: #1b1234;
+  --app-action-hover: #d3c7ff;
+  --app-inset: #10131b;
+  --app-success: #60debf;
+  font-family: Inter, "Segoe UI", system-ui, sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+html, body, #root {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  background: var(--app-bg);
+  color: var(--app-text);
+}
+
+body { overflow: hidden; }
+button, input { font: inherit; }
+button:focus-visible { outline: 2px solid var(--app-action-hover); outline-offset: 1px; }
+
+@media (forced-colors: none) {
+  :where(.media-list, .settings-screen, .home-screen, .analysis-workspace) {
+    scrollbar-color: #50576d var(--app-inset);
+  }
+}

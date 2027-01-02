@@ -1,4 +1,21 @@
-import type { ShotEngine, VisualToolsStatus } from './projectApi';
+import type { ShotEngine, ShotReview, ShotReviewCandidate, VisualToolsStatus } from './projectApi';
+
+export function reviewWindow(first: number, last: number, candidate: ShotReviewCandidate) {
+  const { start_us: start, end_us: end } = candidate;
+  if (![first, last, start, end].every(Number.isSafeInteger) || first < 0 || first > start || start >= end || end > last) return;
+  return { start: Math.max(first, start - 300_000) / 1e6, end: Math.min(last, end + 300_000) / 1e6 };
+}
+
+// Keep only the decisions, never source paths or frames. Each scan has a new
+// identifier so stale decisions cannot migrate to a new cut or a changed file.
+export type ReviewChoice = 'kept' | 'ignored' | 'pending';
+export function reviewChoices(review: ShotReview, raw: string | null): ReviewChoice[] {
+  return review.candidates.map((_, i) => raw?.length !== review.candidates.length ? 'pending'
+    : raw[i] === 'k' ? 'kept' : raw[i] === 'i' ? 'ignored' : 'pending');
+}
+export function storeReviewChoices(choices: ReviewChoice[]) {
+  return choices.map((choice) => choice === 'kept' ? 'k' : choice === 'ignored' ? 'i' : '-').join('');
+}
 
 export interface IndexedSourceStatus {
   source: string;
@@ -29,13 +46,13 @@ export function shotEngine(method: ShotMethod, hardware: ShotHardware, status?: 
   if (method === 'ffmpeg') return 'ffmpeg_scdet';
   // Classical CPU is the default. The long test did not find a consistent NVDEC gain.
   const nvidia = hardware === 'nvidia' || (hardware === 'auto' && method === 'hybrid'
-    && status !== undefined && !status.nvdec_error && !status.cuda_error);
+    && status !== undefined && !status.inventory_only && !status.nvdec_error && !status.cuda_error);
   return method === 'hybrid' ? (nvidia ? 'amv_tools_hybrid_nvdec' : 'amv_tools_hybrid')
     : (nvidia ? 'amv_tools_nvdec' : 'amv_tools');
 }
 
 export function shotEngineError(engine: ShotEngine, status?: VisualToolsStatus): string | null {
-  if (!status) return engine === 'ffmpeg_scdet' ? null : 'La disponibilité de ce détecteur reste à vérifier.';
+  if (!status || status.inventory_only) return engine === 'ffmpeg_scdet' ? null : 'La disponibilité de ce détecteur reste à vérifier.';
   if (status.ffmpeg_error || engine === 'ffmpeg_scdet') return status.ffmpeg_error;
   const method = shotMethod(engine);
   const nvidia = engine.endsWith('_nvdec');

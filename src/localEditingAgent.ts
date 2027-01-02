@@ -4,6 +4,7 @@ import { dropTimelineClip, validateTimelineDocument } from './timelineEditorAdap
 import { frameTimeToSeconds, planTimelineClipSplit, replaceTimelineClipContent, splitTimelineClip, swapTimelineClipContents } from './timelineOperations.js';
 import { normalizeMediaPath, planMediaImport } from './mediaImport.js';
 import { agentSourceFolder } from './studioSourceSelection.js';
+import { keepsMontageLocks, sameAgentValue, sameMontageContent } from './agentWorkspace.js';
 import { projectFramesToSeconds, secondsToProjectFrames } from './frameRate.js';
 import { exactWdExclusions, shotEvidence, transitionCost, visualWords } from './studioVisualContext.js';
 import { studioMessages } from './studioMessages.js';
@@ -14,7 +15,7 @@ import { agentMusicMarkers, agentMusicWindow, nearMusicMarkers } from './agentMu
 import { agentMessages } from './agentMessages.js';
 import { createLocalizer } from './localization.js';
 import type { MontagePlan } from './automaticMontage';
-import type { IndexedVideoSource, MediaReference, MusicAnalysis, ProjectDocument, SemanticMatch, ShotAnalysis, ShotContent } from './projectApi';
+import type { IndexedVideoSource, MediaReference, MusicAnalysis, ProjectDocument, SemanticMatch, ShotAnalysis, ShotContent, TimelineClip, TimelineTrack } from './projectApi';
 
 type Candidate = Pick<SemanticMatch, 'source' | 'start_us' | 'end_us' | 'content'> & {
   score?: number; slot?: string | number; exactSource?: boolean; playbackRate?: number;
@@ -250,14 +251,18 @@ const plannerErrors = new Map([
 ]);
 
 export function confirmsLatestAgentDraft(brief: string, history: AgentTurn[] = []): boolean {
-  const confirmation = brief.trim().toLowerCase().replace(/[.!?]+$/, '').trim();
+  const confirmation = brief.trim().toLowerCase().replace(/[.!]+$/, '').trim();
   return history[history.length - 1]?.status === 'draft'
     && /^(oui|fais-le|oui,?\s+fais-le|applique-le|yes|do it|yes,?\s+do it|apply it)$/.test(confirmation);
 }
 
 function requestsDraftReview(brief: string): boolean {
-  const text = brief.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
-  if (/\b(?:sans (?:l[’'])?appliqu\w*|ne (?:l[’'])?applique pas|avant d[’']appliquer|laisse[- ]moi confirmer|do not apply|don[’']t apply|without applying|let me confirm|before applying)\b/.test(text)) return true;
+  const text = brief.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/\s+/g, ' ');
+  // “Apply this draft after I confirm” still needs a separate confirmation.
+  if (/\b(?:apres|avant|quand|lorsque|si|des que|une fois|attend\w*|avec|sans|sur)\b.{0,48}\b(?:accord|confirmation|validation|approbation|autorisation|je confirme|je valide|je (?:te |vous )?dise oui|j[’']approuve|j[’']autorise|feu vert)\b/.test(text)
+    || /\b(?:after|before|if|when|once|until|unless|pending|wait|with|without)\b.{0,48}\b(?:consent|permission|confirmation|approval|approved|confirmed|i confirm|i approve|go ahead|i say yes)\b/.test(text)) return true;
+  if (/\b(?:n[’']|ne (?:l[’']|les )?)appliquez? (?:\w+ ){0,3}(?:pas|rien|jamais|plus)\b/.test(text)) return true;
+  if (/\b(?:sans (?:l[’'])?appliqu\w*|avant d[’']appliquer|laisse[- ]moi confirmer|do not apply|don[’']t apply|without applying|let me confirm|before applying)\b/.test(text)) return true;
   if (/\b(?:applique (?:ce|le|ton) brouillon|apply (?:the|this|that) draft)\b/.test(text)) return false;
   return /\b(?:brouillon|un apercu|previsualis\w*|draft|preview)\b/.test(text);
 }
@@ -289,6 +294,7 @@ function asksForInformation(brief: string) {
 export function agentIntent(brief: string, surface: AgentContext['surface']) {
   const text = visualWords(brief);
   if (/^(?:(?:bonjour|bonsoir|salut|hello|hi|merci|thanks)(?: (?:a toi|beaucoup|you|there))?|good (?:morning|evening)|comment ca va|comment vas tu|how are you)$/.test(text)) return 'conversation';
+  if (/\b(?:ne (?:modifie|change|retouche|deplace|remplace) rien|sans rien (?:modifier|changer|retoucher)|(?:do not|don t) (?:change|edit|modify) anything|without (?:changing|editing|modifying) anything)\b/.test(text)) return 'consultation';
   const request = brief.trim().replace(/^(?:bonjour|bonsoir|salut|hello|hi|merci|thanks|good (?:morning|evening))[\s,!.]+/i, '');
   const analysisRequest = /^(?:(?:peux tu|can you|please) )?(?:analyse[rz]?|analyze|review|audit|evalue[rz]?|examine[rz]?|inspect)\b/.test(visualWords(request));
   if (analysisRequest && (!/\b(?:puis|ensuite|then|and)\s+(?:remplac\w*|modifi\w*|chang\w*|corrig\w*|replace|edit|change|fix)\b/.test(text)
@@ -305,6 +311,11 @@ export function localAgentCommand(brief: string, surface: 'montage' | 'studio') 
   const swap = /^(?:[ée]change|intervertis|swap|exchange)\s+(?:(?:les|the)\s+)?(?:plans?|clips?|shots?)\s+(\d+)\s+(?:et|avec|and|with)\s+(\d+)$/.exec(command);
   if (swap) return { kind: 'swap', first: Number(swap[1]) - 1, second: Number(swap[2]) - 1 } as const;
   if (surface === 'studio') return undefined;
+  const countRequest = command.replace(/\s+/g, ' ');
+  if (/^(?:compte(?:r|z)? (?:les |mes )?|combien de )(?:plans(?: vid[ée]os?)?|clips vid[ée]os?)(?: (?:dans|sur) (?:(?:ma|la|cette) (?:timeline|chronologie)|(?:mon|le|ce) montage))?$/.test(countRequest)
+    || /^(?:please )?(?:count (?:the |my )?|how many )(?:(?:video )?shots|video clips)(?: (?:on|in) (?:my|the) (?:timeline|edit))?$/.test(countRequest)) {
+    return { kind: 'count' } as const;
+  }
   if (/^(?:combien de (?:plans|clips)(?: vidéo)? (?:contient|comporte|y a-t-il dans) (?:la|ma|cette) (?:timeline|chronologie)(?: actuelle| active)?|how many (?:video )?(?:shots|clips) (?:are (?:there )?in|does) (?:the|my) (?:current |active )?(?:timeline|edit)(?: contain)?)$/.test(command)) return { kind: 'count' } as const;
   if (/^(?:lis|consulte|montre(?:-moi)?|affiche|read|show(?: me)?|inspect)\s+(?:(?:la|le|ma|mon|the|my)\s+)?(?:timeline|montage|edit)(?:\s+(?:active?|actuelle?|in montage|dans montage))?$/.test(command)) return { kind: 'read' } as const;
   const fromFolder = /\s+(?:par (?:un plan|une sc[eè]ne) (?:issu[e]? |provenant )?(?:du|d'un|d’un) dossier(?: d[ée]j[à] index[ée])?|with a (?:shot|scene) from (?:the|an) (?:already indexed )?folder)(?:\s+[«"“]([^»"”]+)[»"”])?$/.exec(command);
@@ -316,19 +327,23 @@ export function localAgentCommand(brief: string, surface: 'montage' | 'studio') 
   return undefined;
 }
 
+const lockedForAgent = (track: TimelineTrack, clip: TimelineClip) => Boolean(track.locked || clip.locked_for_agent);
+
 export async function runLocalEditingAgent(brief: string, context: AgentContext): Promise<AgentResult> {
   const { signal, surface } = context;
   const resume = context.resume;
   if (resume) brief = resume.brief;
   const localCommand = localAgentCommand(brief, surface);
   const confirmedDraft = Boolean(context.pending && confirmsLatestAgentDraft(brief, context.history));
+  const textBrief = visualWords(brief);
+  const canAcceptDraft = confirmedDraft || Boolean(context.pending && /\b(?:brouillon|draft)\b/.test(textBrief)
+    && /\b(?:appliqu\w*|repren\w*|accept\w*|apply|resume|continue|retouch\w*|adjust|refine)\b/.test(textBrief));
   const intent = agentIntent(brief, surface);
   const creation = intent === 'creation';
   const conversation = !resume && !confirmedDraft && intent === 'conversation';
   const readOnly = !confirmedDraft && (conversation || intent === 'consultation');
-  const textBrief = visualWords(brief);
   const explicitFollowUp = /^(?:(?:oui|yes) )?(?:(?:change|corrige|retouche|remplace)(?: moi)? (?:ca|cela|ces plans|ces passages)|(?:change|fix|replace) (?:it|that|them|those shots))$/.test(textBrief);
-  const directFollowUp = explicitFollowUp || /^(?:(?:oui|yes) )?(?:fais le|do it|oui|yes)$/.test(textBrief);
+  const directFollowUp = explicitFollowUp || !readOnly && /^(?:(?:oui|yes) )?(?:fais le|do it|oui|yes)$/.test(textBrief);
   const priorTurn = context.history?.[context.history.length - 1];
   const pastFindings = priorTurn?.findings ?? [];
   const followUp = resume?.followUp ?? (!confirmedDraft && directFollowUp && priorTurn?.status === 'readOnly'
@@ -342,11 +357,12 @@ export async function runLocalEditingAgent(brief: string, context: AgentContext)
     'Search the project’s authorized indexes using SigLIP 2 and cached WD tags. Use English visual terms or character names. Pass the target to find candidates that fit its duration. Use next_offset only when returned.',
     { query: description, [searchTarget]: surface === 'studio' ? integer : identifier, offset: page }, ['offset', searchTarget]);
   const tools = conversation ? [] : [...inspections.filter(({ function: { name } }) => (!readOnly || name !== 'accept_draft' && name !== 'verify')
-    && (name !== 'accept_draft' || Boolean(context.pending)) && (name !== 'music' || Boolean(context.analysis))
+    && (name !== 'accept_draft' || canAcceptDraft) && (name !== 'music' || Boolean(context.analysis))
     && (name !== 'review_draft' || Boolean(context.plan))
     && (surface === 'studio' ? name !== 'timeline' : !['proposal', 'music', 'review_draft'].includes(name))),
   ...(context.authorizedSources?.length === 0 ? [] : [searchTool]),
-  ...(readOnly ? [] : surface === 'studio' ? studioTools : montageTools)];
+  ...(readOnly ? [] : surface === 'studio' ? studioTools : localCommand?.kind === 'replace'
+    ? montageTools.filter(({ function: { name } }) => name === 'clip_alternatives' || name === 'replace_clip') : montageTools)];
   const searchBrief = visualWords(brief);
   const asksForIndexedShots = readOnly && Boolean(context.authorizedSources?.length)
     && /\b(?:plans?|scenes?|clips?|extraits?|shots?)\b/.test(searchBrief)
@@ -355,11 +371,13 @@ export async function runLocalEditingAgent(brief: string, context: AgentContext)
   let searchedScenes = false;
   let searchFollowUp = false;
   const timelineClips = (document: ProjectDocument) => document.timeline.tracks
-    .flatMap((track) => track.clips.map((clip) => ({ track, clip, start: frameTimeToSeconds(clip.start), duration: frameTimeToSeconds(clip.duration) })))
+    .flatMap((track) => track.clips.map((clip) => ({ track, clip, locked: lockedForAgent(track, clip),
+      start: frameTimeToSeconds(clip.start), duration: frameTimeToSeconds(clip.duration) })))
     .sort((a, b) => a.start - b.start);
   const activeClips = timelineClips(context.project);
   const videoIds = new Set(context.project.media.filter(({ media_type }) => media_type === 'video').map(({ id }) => id.toLowerCase()));
-  const activeVideoClips = activeClips.filter(({ track, clip }) => track.kind === 'video' && videoIds.has(clip.media_id.toLowerCase()));
+  const isVideoClip = ({ track, clip }: typeof activeClips[number]) => track.kind === 'video' && videoIds.has(clip.media_id.toLowerCase());
+  const activeVideoClips = activeClips.filter(isVideoClip);
   const timelineSummary = { clips: activeClips.length, duration: activeClips.reduce((end, clip) => Math.max(end, clip.start + clip.duration), 0) };
   const range = requestedTimelineRange(brief);
   const overlapping = (row: typeof activeClips[number], start: number, end: number) =>
@@ -372,14 +390,15 @@ export async function runLocalEditingAgent(brief: string, context: AgentContext)
   const locateClip = locateRequested && surface === 'montage' && range?.start === range?.end && requestedClip
     && /^(?:quel plan|which shot|which clip|where is)\b/.test(textBrief)
     && !/\b(?:analys\w*|compar\w*|expliqu\w*|explain|review)\b/.test(textBrief) ? requestedClip : undefined;
-  const projectState = { surface, montage: surface === 'montage' ? timelineSummary : undefined,
-    targetedClips: surface === 'montage' ? timedClips.slice(0, 12).map(({ clip, start, duration }) => ({ id: clip.id, start, duration })) : undefined,
+  const projectState = { surface, montage: surface === 'montage' ? { ...timelineSummary, videoClips: activeVideoClips.length } : undefined,
+    targetedClips: surface === 'montage' ? timedClips.slice(0, 12).map(({ clip, start, duration, locked }) =>
+      ({ id: clip.id, start, duration, locked: locked || undefined })) : undefined,
     requestedClip: surface === 'montage' ? requestedClip : undefined,
     requestedTime: range,
     selectedClip: surface === 'montage' && activeClips.some(({ clip }) => clip.id === context.selectedClip) ? context.selectedClip : undefined,
     proposalShots: surface === 'studio' ? context.plan?.cuts.length ?? 0 : undefined,
     musicReady: surface === 'studio' ? Boolean(context.analysis) : undefined, selectedSources: context.selectedSources ?? context.sources.length,
-    pendingDraft: Boolean(context.pending), reviewRequired, readOnly, selection: context.selection,
+    pendingDraft: canAcceptDraft, reviewRequired, readOnly, selection: context.selection,
     visualVerificationAvailable: Boolean(context.visualAvailable),
     savedArtDirection: !conversation && Boolean(context.direction.global || context.direction.story
       || Object.keys(context.direction.sections).length) || undefined,
@@ -405,6 +424,7 @@ export async function runLocalEditingAgent(brief: string, context: AgentContext)
   let direction = resume?.changes.direction ?? context.direction;
   const hasChanges = () => project !== context.project || plan !== context.plan || direction !== context.direction;
   let changed = hasChanges();
+  let unchangedEdit = false;
   let verified = false;
   let apply = false;
   let generationError = resume?.generationError;
@@ -433,6 +453,7 @@ export async function runLocalEditingAgent(brief: string, context: AgentContext)
   let draftScan: { plan: MontagePlan; direction: StudioDirection; review: DraftScan;
     ordered: [number, DraftCue[]][] } | undefined;
   const requireFollowUpSlot = (slot: unknown) => {
+    if (localCommand?.kind === 'replace' && slot !== requestedClip) throw new Error('invalidClip');
     if (followUp.length && !followUp.some((finding) => finding.slot === slot)) throw new Error('invalidClip');
   };
   const searches = new Map<string, { matches: SemanticMatch[]; rejected: Record<string, number>; error?: string }>();
@@ -463,12 +484,13 @@ export async function runLocalEditingAgent(brief: string, context: AgentContext)
     const similar = context.sections.filter(({ kind }) => kind === value);
     return similar.length === 1 ? similar[0] : undefined;
   };
-  let sourceCount = -1;
+  let sourceCount = 0;
   const sourceIndexes = new Map<string, ShotAnalysis>();
   const relatedScene = (source: string, start: number, end?: number) => {
-    if (sourceCount !== context.sources.length) {
-      sourceCount = context.sources.length;
-      for (const index of context.sources) sourceIndexes.set(normalizeMediaPath(index.source), index);
+    // Sources are appended in batches as their indexes are requested.
+    while (sourceCount < context.sources.length) {
+      const index = context.sources[sourceCount++]!;
+      sourceIndexes.set(normalizeMediaPath(index.source), index);
     }
     return sceneAt(sourceIndexes.get(normalizeMediaPath(source))?.scenes, start, end);
   };
@@ -618,7 +640,7 @@ export async function runLocalEditingAgent(brief: string, context: AgentContext)
     const media = row && project.media.find((item) => item.id.toLowerCase() === row.clip.media_id.toLowerCase());
     if (!row || !media) throw new Error('invalidClip');
     return { slot: row.clip.id, start: row.start, duration: row.duration, source: media.path,
-      sourceUs: Math.round(frameTimeToSeconds(row.clip.source_in) * 1e6), locked: row.clip.locked_for_agent };
+      sourceUs: Math.round(frameTimeToSeconds(row.clip.source_in) * 1e6), locked: row.locked };
   };
   const studioTarget = (frame: number) => {
     const cut = draftCut(frame);
@@ -701,19 +723,21 @@ export async function runLocalEditingAgent(brief: string, context: AgentContext)
     const rate = candidateRate(item, target.duration);
     if (rate === undefined) return 'scenesTooShort';
     const end = item.start_us + Math.ceil(target.duration * rate * 1e6 - 1e-7);
-    if (direction.excluded?.some((part) => sameSource(part.source, item.source) && studioRangeOverlaps({ ...part, source: item.source }, {
-      source: item.source, start_us: relatedScene(item.source, item.start_us)?.start_us ?? item.start_us,
-      end_us: relatedScene(item.source, item.start_us)?.end_us ?? item.end_us,
-    }))) return 'excludedScene';
     const current = relatedScene(item.source, item.start_us);
+    if (direction.excluded?.some((part) => studioRangeOverlaps(part, {
+      source: item.source, start_us: current?.start_us ?? item.start_us, end_us: current?.end_us ?? item.end_us,
+    }))) return 'excludedScene';
     const content = current?.content ?? item.content;
     if (!item.exactSource && content?.artifact) return 'unwantedShot';
     if (content) {
       const { tags, violent } = shotEvidence(content);
-      const local = resolveStudioIntent(direction, sectionAt(target.start));
-      const known = new Set(tags.keys());
-      const avoids = [direction.globalAvoid, local.avoid].flatMap((text) => text ? exactWdExclusions(text, known) : []);
-      if (avoidViolence && violent || avoids.some((tag) => (tags.get(tag) ?? 0) >= 0.75)) return 'contentExclusion';
+      if (avoidViolence && violent) return 'contentExclusion';
+      const local = intentAt(target.start);
+      if (direction.globalAvoid || local.avoid) {
+        const known = new Set(tags.keys());
+        const avoids = [direction.globalAvoid, local.avoid].flatMap((text) => text ? exactWdExclusions(text, known) : []);
+        if (avoids.some((tag) => (tags.get(tag) ?? 0) >= 0.75)) return 'contentExclusion';
+      }
     }
     const start = current?.start_us ?? item.start_us;
     const stop = current?.end_us ?? end;
@@ -739,6 +763,16 @@ export async function runLocalEditingAgent(brief: string, context: AgentContext)
       return from! <= time * 1e6 && to! > time * 1e6;
     });
   };
+  // All candidates for one target share the same musical passage. Recompute
+  // after a staged edit, including a change to the soundtrack or its direction.
+  let intentCache: { project: ProjectDocument; direction: StudioDirection; start: number;
+    value: ReturnType<typeof resolveStudioIntent> } | undefined;
+  const intentAt = (start: number) => {
+    if (!intentCache || intentCache.project !== project || intentCache.direction !== direction || intentCache.start !== start) {
+      intentCache = { project, direction, start, value: resolveStudioIntent(direction, sectionAt(start)) };
+    }
+    return intentCache.value;
+  };
   const neighborsOf = (target: Target) => {
     const track = surface === 'montage' && project.timeline.tracks.find(({ clips }) => clips.some(({ id }) => id === target.slot));
     const clips = surface === 'studio' ? (plan?.cuts ?? []).map((cut) => ({ slot: cut.startFrame, source: cut.source, sourceUs: cut.sourceInUs }))
@@ -750,7 +784,7 @@ export async function runLocalEditingAgent(brief: string, context: AgentContext)
     return index < 0 ? [] : [clips[index - 1], clips[index + 1]];
   };
   const intendedIntensity = (target: Target) => {
-    const intent = resolveStudioIntent(direction, sectionAt(target.start));
+    const intent = intentAt(target.start);
     if (intent.intensity !== undefined) return intent.intensity / 100;
     const nearby = neighborsOf(target).flatMap((row) => {
       const intensity = row && relatedScene(row.source, row.sourceUs)?.visual?.intensity;
@@ -828,17 +862,19 @@ export async function runLocalEditingAgent(brief: string, context: AgentContext)
         if (end !== undefined && (start === undefined || end < start)) throw new Error('invalidArguments');
         const hits = start === undefined ? clips : clips.filter((row) => row.track.kind === 'video' && overlapping(row, start, end ?? start));
         return { data: { surface: 'montage', fps: project.fps, offset, total: clips.length,
+          videoClips: clips.filter(isVideoClip).length,
           duration: clips.reduce((last, row) => Math.max(last, row.start + row.duration), 0),
           matched: hits.length, next_offset: offset + 18 < hits.length ? offset + 18 : undefined,
-          clips: hits.slice(offset, offset + 18).map(({ track, clip, start, duration }) => ({
+          clips: hits.slice(offset, offset + 18).map(({ track, clip, start, duration, locked }) => ({
           id: clip.id, shot: track.kind === 'video' && videoIds.has(clip.media_id.toLowerCase()) ? offerShot(clip.id) : undefined,
           track: track.id, kind: track.kind, media: mediaNames.get(clip.media_id.toLowerCase()),
-          start, duration, locked: clip.locked_for_agent || undefined,
+          start, duration, locked: locked || undefined,
         })) } };
       }
       case 'clip_alternatives': {
         const target = args.clip ?? (range ? requestedClip : context.selectedClip);
         if (target === undefined && range) throw new Error('ambiguousTimelineTarget');
+        requireFollowUpSlot(target);
         const page = await getAlternatives(montageTarget(target), offset);
         if (!page.choices.length) throw new Error('noAlternatives');
         return { data: { alternatives: page.choices.map(shape), next_offset: page.next } };
@@ -869,7 +905,7 @@ export async function runLocalEditingAgent(brief: string, context: AgentContext)
           eventSections: section ? undefined : [...new Set((events ?? []).flatMap(({ section }) => section ?? []))],
           exclusions: direction.excluded?.length ?? 0,
           locked: surface === 'studio' ? plan?.cuts.filter(({ locked }) => locked).length ?? 0
-            : activeVideoClips.filter(({ clip }) => clip.locked_for_agent).length } };
+            : activeVideoClips.filter(({ locked }) => locked).length } };
       }
       case 'music': {
         if (!context.analysis) throw new Error('musicMissing');
@@ -1050,12 +1086,12 @@ export async function runLocalEditingAgent(brief: string, context: AgentContext)
           || cut.startFrame < section.end && cut.startFrame + cut.frames > section.start).map((cut) => ({
           source: cut.source, sourceInUs: cut.sourceInUs, start: projectFramesToSeconds(cut.startFrame, plan!.fps),
           duration: projectFramesToSeconds(cut.frames, plan!.fps), rate: cut.playbackRate ?? 1, slot: cut.startFrame, locked: Boolean(cut.locked),
-        })) : project.timeline.tracks.filter((track) => track.kind === 'video' && (!targetTrack || track === targetTrack)).flatMap(({ clips }) => clips.flatMap((clip) => {
+        })) : project.timeline.tracks.filter((track) => track.kind === 'video' && (!targetTrack || track === targetTrack)).flatMap(track => track.clips.flatMap((clip) => {
           const media = project.media.find((item) => item.id.toLowerCase() === clip.media_id.toLowerCase() && item.media_type === 'video' && !item.missing);
           const source = media && context.sources.find((item) => normalizeMediaPath(item.source) === normalizeMediaPath(media.path));
           return media ? [{ source: source?.source ?? media.path, sourceInUs: Math.round(frameTimeToSeconds(clip.source_in) * 1e6),
             start: frameTimeToSeconds(clip.start), duration: frameTimeToSeconds(clip.duration), rate: clip.playback_rate ?? 1,
-            slot: clip.id, locked: Boolean(clip.locked_for_agent) }] : [];
+            slot: clip.id, locked: lockedForAgent(track, clip) }] : [];
         })).sort((a, b) => a.start - b.start);
         const candidate = found && { ...found, start_us: Number(args.source_us ?? found.start_us) };
         if (args.source_us !== undefined && (!found || candidate!.start_us < found.start_us || candidate!.start_us >= found.end_us)) {
@@ -1130,6 +1166,15 @@ export async function runLocalEditingAgent(brief: string, context: AgentContext)
           offset: start, next_offset: nextOffset, cuts: rows } };
       }
       case 'verify': {
+        // A pair of swaps or an identical replacement can allocate new objects
+        // while leaving the edit unchanged. Never publish or count such a draft.
+        if (changed) {
+          if (sameMontageContent(context.project, project)) project = context.project;
+          if (sameAgentValue(context.plan, plan)) plan = context.plan;
+          if (sameAgentValue(context.direction, direction)) direction = context.direction;
+          changed = hasChanges();
+          unchangedEdit = !changed;
+        }
         if (args.apply === true && !changed && latestComparison) {
           incompleteEdit = true;
           throw new Error('noEditsStaged');
@@ -1138,7 +1183,7 @@ export async function runLocalEditingAgent(brief: string, context: AgentContext)
         const validation = validateTimelineDocument(project, context.project);
         const planValid = surface === 'studio' && plan ? studioPlanIsContiguous(plan) : undefined;
         const locked = surface === 'studio' ? context.plan?.cuts.filter(({ locked }) => locked) ?? [] : [];
-        const locksKept = locked.every((before) => {
+        const locksKept = keepsMontageLocks(context.project, project) && locked.every((before) => {
           const after = draftCut(before.startFrame);
           return after?.locked && after.frames === before.frames && after.source === before.source && after.sourceInUs === before.sourceInUs
             && after.playbackRate === before.playbackRate;
@@ -1152,7 +1197,7 @@ export async function runLocalEditingAgent(brief: string, context: AgentContext)
           remaining_seconds: followUp.length ? remaining.map(({ start }) => start) : undefined } };
       }
       case 'accept_draft': {
-        if (!context.pending) throw new Error('noDraft');
+        if (!context.pending || !canAcceptDraft) throw new Error('noDraft');
         project = context.pending.project ?? project;
         plan = context.pending.plan ?? plan;
         direction = context.pending.direction ?? direction;
@@ -1182,10 +1227,13 @@ export async function runLocalEditingAgent(brief: string, context: AgentContext)
         if (!id && context.plan && !creation && !/\b(?:tout (?:le montage|la proposition)|toute la proposition|(?:le montage|la proposition) (?:entier|entière|en entier)|(?:whole|entire|full) (?:proposal|montage|edit)|from scratch|de z[ée]ro)\b/i.test(brief)) {
           throw new Error('wholeProposalRequiresRequest');
         }
-        const selection = context.sourceSelection ?? context.authorizedSources ?? [];
-        let allowed: string[] | undefined;
-        if (creation && !id && !noMix) allowed = selection.length ? [...selection] : undefined;
-        else if (!mixRequested && new Set(selection.map(folder)).size > 1) {
+        // An existing plan can reference deselected footage. Load those indexes
+        // to preserve fixed cuts, but never offer them to the planner as candidates.
+        const selected = context.sourceSelection ?? context.authorizedSources;
+        const selection = selected?.filter((source) => !authorized || authorized.has(normalizeMediaPath(source)));
+        if (selection?.length === 0) throw new Error('missingIndex');
+        let allowed = selection;
+        if (selection && !(creation && !id && !noMix) && !mixRequested && new Set(selection.map(folder)).size > 1) {
           const section = sectionFor(id);
           const current = new Set((plan?.cuts ?? []).filter((cut) => !section
             || (cut.startFrame < section.end && cut.startFrame + cut.frames > section.start)).map(({ source }) => folder(source)));
@@ -1324,7 +1372,7 @@ export async function runLocalEditingAgent(brief: string, context: AgentContext)
         const ids = call === 'swap_clips' ? [args.first, args.second] : [args.clip ?? item?.slot];
         const tracks = ids.map((id) => project.timeline.tracks.find(({ clips }) => clips.some((clip) => clip.id === id)));
         if (tracks.some((track) => !track)) throw new Error('invalidClip');
-        if (tracks.some((track, i) => track?.clips.find((clip) => clip.id === ids[i])?.locked_for_agent)) throw new Error('lockedCut');
+        if (tracks.some((track, i) => track?.clips.some(clip => clip.id === ids[i] && lockedForAgent(track, clip)))) throw new Error('lockedCut');
         let next;
         const clip = String(ids[0]);
         if (call === 'split_clip') {
@@ -1369,7 +1417,7 @@ export async function runLocalEditingAgent(brief: string, context: AgentContext)
     const verification = await dispatch('verify', { apply: true });
     context.onEvent({ tool: 'accept_draft', ok: true });
     context.onEvent({ tool: 'verify', ok: verified });
-    if (!verified) throw new Error('invalidEdit');
+    if (!verified || !changed) throw new Error('invalidEdit');
     return { ...context.pending, message: '', apply, scenes: [...candidates],
       facts: JSON.stringify({ operation: 'verify', result: verification.data }) };
   }
@@ -1383,6 +1431,9 @@ export async function runLocalEditingAgent(brief: string, context: AgentContext)
   const readResults = new Map<string, Awaited<ReturnType<typeof dispatch>>>();
   const planTools = new Set(['alternatives', 'exclude_plan', 'review_shot_at', 'replace_plan', 'swap_plans', 'review_sequence']);
   const finish = (message: string, reason?: string): AgentResult => {
+    if (unchangedEdit && !changed && !reason) {
+      return { message: '', apply: false, issue: 'unchangedCuts', scenes: [], facts: facts.slice(-7).join('\n') };
+    }
     const changes = { project: project !== context.project ? project : undefined, plan: plan !== context.plan ? plan : undefined,
       direction: direction !== context.direction ? direction : undefined };
     const recent = [...(resume?.facts.split('\n') ?? []), ...facts].slice(-7).join('\n');
@@ -1557,7 +1608,12 @@ export async function runLocalEditingAgent(brief: string, context: AgentContext)
       context.onEvent({ tool: 'verify', ok: verified });
       return verified ? finish('') : { ...finish(''), project: undefined, plan: undefined, issue: 'invalidEdit' };
     }
-    if (command.kind === 'replace' && !context.visualAvailable) {
+    if (command.kind === 'replace' && requestedClip && pointHits[0]?.locked) {
+      signal.throwIfAborted();
+      context.onEvent({ tool: 'timeline', ok: true });
+      return { ...finish(''), issue: 'lockedCut' };
+    }
+    if (command.kind === 'replace' && (!requestedClip || !context.visualAvailable)) {
       context.onEvent({ tool: 'timeline', ok: Boolean(requestedClip), reason: requestedClip ? undefined : 'ambiguousTimelineTarget' });
       if (!requestedClip) return { ...finish(''), issue: 'ambiguousTimelineTarget' };
       const target = montageTarget(requestedClip);
@@ -1740,6 +1796,7 @@ export async function runLocalEditingAgent(brief: string, context: AgentContext)
       if (!changed && lastFailure && ['noAlternatives', 'contentExclusion', 'chooseSourceFolder', 'missingIndex', 'lockedCut', 'rateOutsideLimits'].includes(lastFailure)) {
         return { ...finish(''), issue: lastFailure };
       }
+      if (!readOnly && !changed && lastFailure) return { ...finish(''), issue: lastFailure };
       return finish(answer);
     }
     messages.push(message);

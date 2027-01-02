@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useState, type ReactNode, type RefObject } from 'react';
-import { useLocale } from './LocaleProvider';
+import { useInterfaceText, useLocale } from './LocaleProvider';
 import { createLocalizer } from './localization';
 import { studioMessages, studioTimestamp as stamp } from './studioMessages';
 
-export default function StudioTransport({ player, duration, seek, start = 0, playbackError, children, disabled }: {
+export default function StudioTransport({ player, duration, seek, start = 0, playbackError, children, disabled, precise, beforePlay, onRetry }: {
   player: RefObject<HTMLMediaElement | null>; duration: number; seek?: (time: number) => void; start?: number;
-  playbackError?: string; children?: ReactNode; disabled?: boolean;
+  playbackError?: string; children?: ReactNode; disabled?: boolean; precise?: boolean;
+  beforePlay?: (media: HTMLMediaElement) => void;
+  onRetry?: () => void;
 }) {
   const { locale } = useLocale();
+  const ui = useInterfaceText();
   const { t, percent } = useMemo(() => createLocalizer(locale, studioMessages), [locale]);
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -21,9 +24,12 @@ export default function StudioTransport({ player, duration, seek, start = 0, pla
     const updatePlaying = () => setPlaying(!media.paused && !media.ended);
     const updateVolume = () => { setVolume(media.volume); setMuted(media.muted); };
     const fail = () => setError(true);
+    const reset = () => { setError(false); updatePlaying(); updateTime(); };
     const listeners = [['timeupdate', updateTime], ['seeking', updateTime], ['play', updatePlaying],
+      ['emptied', reset], ['loadedmetadata', reset], ['playing', reset],
       ['pause', updatePlaying], ['ended', updatePlaying], ['volumechange', updateVolume], ['error', fail]] as const;
     updateTime();
+    updatePlaying();
     updateVolume();
     for (const [event, listener] of listeners) media.addEventListener(event, listener);
     return () => { for (const [event, listener] of listeners) media.removeEventListener(event, listener); };
@@ -36,9 +42,10 @@ export default function StudioTransport({ player, duration, seek, start = 0, pla
       if (!media) return;
       if (!media.paused) { media.pause(); return; }
       setError(false);
+      beforePlay?.(media);
       void media.play().catch((cause) => { if (cause?.name !== 'AbortError') setError(true); });
     }}><span aria-hidden="true">{playing ? 'Ⅱ' : '▶'}</span></button>
-    <span className="studio-transport-time">{stamp(time)} / {stamp(duration)}</span>
+    <span className="studio-transport-time">{stamp(time, precise)} / {stamp(duration, precise)}</span>
     <input className="studio-transport-seek" type="range" min={0} max={duration} step="any" value={Math.min(duration, time)}
       aria-label={t('seek')} aria-valuetext={stamp(time, true)} disabled={disabled} onChange={(event) => {
         const next = start + event.currentTarget.valueAsNumber;
@@ -63,6 +70,7 @@ export default function StudioTransport({ player, duration, seek, start = 0, pla
         }} />
     </div>
     {children}
-    {error && <span role="alert">{playbackError ?? t('audioError')}</span>}
+    {error && !disabled && <span role="alert">{playbackError ?? t('audioError')} {onRetry &&
+      <button type="button" onClick={() => { setError(false); onRetry(); }}>{ui('retry')}</button>}</span>}
   </div>;
 }

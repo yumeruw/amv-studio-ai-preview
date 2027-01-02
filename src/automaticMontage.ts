@@ -11,7 +11,43 @@ export type MontagePace = 'auto' | 'calm' | 'dynamic' | 'fast';
 export type MontageCut = { source: string; sourceInUs: number; startFrame: number; frames: number; locked?: boolean; playbackRate?: number };
 export type MontagePlan = { fps: number; music: string; musicLabel?: string; frames: number; cuts: MontageCut[]; reused: number };
 
-export function transferStudioMontage(project: ProjectDocument, plan: MontagePlan, imported: MediaReference[], sources?: string[]) {
+export type StudioMark = { frame: number; label: string };
+
+// Match the actual clips so the guard also works after reopening or undoing.
+export function findStudioTransfer(project: ProjectDocument, plan: MontagePlan) {
+  if (project.fps !== plan.fps || !studioPlanIsContiguous(plan)) return;
+  const paths = new Map(project.media.map(item => [item.id.toLowerCase(), normalizeMediaPath(item.path)]));
+  const music = normalizeMediaPath(plan.music);
+  const starts = new Set<number>();
+  const frame = (time: Parameters<typeof frameTimeToSeconds>[0]) => secondsToFrames(frameTimeToSeconds(time), plan.fps);
+  for (const track of project.timeline.tracks) {
+    if (track.kind !== 'audio') continue;
+    for (const clip of track.clips) {
+      if (paths.get(clip.media_id.toLowerCase()) === music && frame(clip.duration) === plan.frames
+        && !clip.source_in.value && (clip.playback_rate ?? 1) === 1) starts.add(frame(clip.start));
+    }
+  }
+  if (!starts.size) return;
+  for (const track of project.timeline.tracks) {
+    if (track.kind !== 'video' || track.clips.length !== plan.cuts.length) continue;
+    const first = track.clips[0]!;
+    const start = frame(first.start);
+    if (!starts.has(start)) continue;
+    if (track.clips.every((clip, index) => {
+      const cut = plan.cuts[index]!;
+      return frame(clip.start) === start + cut.startFrame && frame(clip.duration) === cut.frames
+        && Math.round(frameTimeToSeconds(clip.source_in) * 1e6) === cut.sourceInUs
+        // Speeds close to 1 can differ by a few ULPs after a native JSON
+        // round trip. Keep the frame and source time checks exact.
+        && Math.abs((clip.playback_rate ?? 1) - (cut.playbackRate ?? 1)) <= 8 * Number.EPSILON
+        && paths.get(clip.media_id.toLowerCase()) === normalizeMediaPath(cut.source);
+    })) return { clip: first.id, seconds: projectFramesToSeconds(start, plan.fps) };
+  }
+  return undefined;
+}
+
+export function transferStudioMontage(project: ProjectDocument, plan: MontagePlan, imported: MediaReference[], sources?: string[],
+  marks: StudioMark[] = []) {
   if (plan.fps !== project.fps) return null;
   const music = normalizeMediaPath(plan.music);
   const next = planMediaImport(project, imported.map((entry) => plan.musicLabel && normalizeMediaPath(entry.path) === music
@@ -24,8 +60,20 @@ export function transferStudioMontage(project: ProjectDocument, plan: MontagePla
   const soundtrack = byPath.get(music);
   const cuts = plan.cuts.map((cut) => ({ ...cut, media: byPath.get(normalizeMediaPath(cut.source)) }));
   if (!soundtrack || !cuts.every((cut): cut is typeof cut & { media: MediaReference } => Boolean(cut.media))) return null;
-  return appendGeneratedMontage(sources ? { ...next, studio_sources: [...new Set(sources)] } : next,
-    montageAppendFrame(project), soundtrack, plan.frames, cuts);
+  const start = montageAppendFrame(project);
+  const result = appendGeneratedMontage(sources ? { ...next, studio_sources: [...new Set(sources)] } : next,
+    start, soundtrack, plan.frames, cuts);
+  if (!marks.length) return result;
+  const markers = [...(result.timeline.markers ?? [])];
+  const occupied = new Set(markers.map(marker => marker.frame));
+  for (const mark of marks) {
+    const frame = start + mark.frame;
+    if (!Number.isSafeInteger(frame) || mark.frame < 0 || mark.frame >= plan.frames || occupied.has(frame)) continue;
+    occupied.add(frame);
+    markers.push({ frame, label: mark.label, id: crypto.randomUUID() });
+  }
+  markers.sort((a, b) => a.frame - b.frame);
+  return { ...result, timeline: { ...result.timeline, markers } };
 }
 export type StudioPlanOptions = {
   direction: StudioDirection;
@@ -46,7 +94,10 @@ function normalizedMatches(matches: SemanticMatch[]) {
   let high = -Infinity;
   for (const { score } of valid) { low = Math.min(low, score); high = Math.max(high, score); }
   const spread = Math.max(0.02, high - low);
-  return new Map(valid.map(({ source, start_us, score }) => [`${source}\0${start_us}`, (score - low) / spread]));
+  // Keep the 0.02 noise floor centered. A singleton or tied match gets neutral
+  // evidence (0.5), not a worse rank than a shot with no embedding (0.25).
+  const midpoint = (high + low) / 2;
+  return new Map(valid.map(({ source, start_us, score }) => [`${source}\0${start_us}`, 0.5 + (score - midpoint) / spread]));
 }
 
 function seededPreference(index: number, start: number, variant: number) {
@@ -92,6 +143,19 @@ export async function planAutomaticMontage(
   fps: number, music: string, analysis: MusicAnalysis, sources: ShotAnalysis[], pace: MontagePace | number,
   signal: AbortSignal, progress: (ratio: number) => void, relevance: SemanticMatch[] = [], options?: StudioPlanOptions,
 ): Promise<MontagePlan> {
+  signal.throwIfAborted();
+  // Give the UI time to paint and accept cancellation without paying a full
+  // timer tick for every eight cuts, even on small or already indexed projects.
+  const scheduler = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
+  let deadline = 0;
+  const checkpoint = async () => {
+    signal.throwIfAborted();
+    if (performance.now() < deadline) return;
+    if (scheduler?.yield) await scheduler.yield();
+    else await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    signal.throwIfAborted();
+    deadline = performance.now() + 8;
+  };
   const end = durationSecondsToFrames(analysis.duration_seconds, fps);
   const min = Math.max(1, Math.ceil(secondsToFrames(1, fps) * 0.4));
   const grid = (times: number[]) => [...new Set(times.filter(Number.isFinite)
@@ -269,8 +333,7 @@ export async function planAutomaticMontage(
   while (start < end) {
     if (slots.length % 8 === 0) {
       progress(0.2 * start / end);
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
-      signal.throwIfAborted();
+      await checkpoint();
     }
     if (slots.length >= 2000) throw new Error('La proposition dépasse 2 000 plans.');
     const reserved = fixed[fixedIndex];
@@ -437,17 +500,21 @@ export async function planAutomaticMontage(
   let previous: Choice | undefined;
   let reused = 0;
   let excludedByTags = false;
-  const choose = (slot: Slot, shot: Shot, prior: Choice[], rankShot: (shot: Shot, index: number) => number) => {
+  const choose = (slot: Slot, required: number, shot: Shot, prior: Choice[], rankShot: (shot: Shot, index: number) => number) => {
     const index = shotIndex.get(shot);
     if (index === undefined || shot === targetScene) return;
-    const required = sourceWindowUs(slot.frames, fps);
     const rate = options ? fitShotRate(required, shot.end - shot.start, minimumRate) : (shot.end - shot.start >= required ? 1 : undefined);
     if (rate === undefined) return;
-    const length = sourceWindowUs(slot.frames, fps, rate);
+    const length = rate === 1 ? required : sourceWindowUs(slot.frames, fps, rate);
     const rank = rankShot(shot, index);
     if (!Number.isFinite(rank)) { excludedByTags = true; return; }
-    const seen = prior.filter((entry) => entry.shot === shot);
-    const next = seen.reduce((time, choice) => Math.max(time, choice.heldEnd), shot.next);
+    let seen = 0;
+    let next = shot.next;
+    for (const entry of prior) {
+      if (entry.shot !== shot) continue;
+      seen++;
+      next = Math.max(next, entry.heldEnd);
+    }
     const available = availableStart(shot.source, next, length);
     const fresh = available + length <= shot.end;
     const sourceInUs = fresh ? available : availableStart(shot.source, shot.start, length);
@@ -460,7 +527,7 @@ export async function planAutomaticMontage(
       && availableStart(shot.source, sourceInUs, snapLength) === sourceInUs ? sourceInUs + snapLength : sourceInUs + length;
     const baseRank = rank + Math.abs(1 - rate) * 36;
     return { choice: { shot, cut, fresh, intensity: slot.intensity, heldEnd, baseRank },
-      rank: baseRank + (shot.used + seen.length + Number(fixedScenes.has(shot))) * 4 + (fresh ? 0 : 1000)
+      rank: baseRank + (shot.used + seen + Number(fixedScenes.has(shot))) * 4 + (fresh ? 0 : 1000)
         + (recentlyOffered.has(shot) ? 2 : 0) };
   };
 
@@ -476,14 +543,14 @@ export async function planAutomaticMontage(
       continue;
     }
     progress(0.2 + 0.8 * (current.start / end));
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    signal.throwIfAborted();
     let stop = cursor + 1;
     while (stop < Math.min(slots.length, cursor + 8) && !slots[stop]!.fixed) stop++;
     type Sequence = { choices: Choice[]; score: number };
     let beam: Sequence[] = [{ choices: [], score: 0 }];
     for (let position = cursor; position < stop; position++) {
+      await checkpoint();
       const slot = slots[position]!;
+      const required = sourceWindowUs(slot.frames, fps);
       const anchor = slots[position + 1]?.fixed;
       const positives: Criterion[] = [];
       const negatives: Criterion[] = [];
@@ -492,16 +559,14 @@ export async function planAutomaticMontage(
       if (!positives.length && scores.size) positives.push({ semantic: scores, wd: undefined });
       const criteria = positives.filter(({ wd, semantic }) => wd || semantic.size > 0);
       const rankShot = (shot: Shot, index: number) => slot.rank(shot, index, criteria, negatives);
-      const shortlist: { shot: Shot; rank: number }[] = [];
+      type Ranked = NonNullable<ReturnType<typeof choose>>;
+      const shortlist: { shot: Shot; rank: number; candidate: Ranked }[] = [];
       const bySource = new Map<string, { shot: Shot; rank: number }>();
       let ordered: { shot: Shot; rank: number } | undefined;
       excludedByTags = false;
       for (const [index, shot] of shots.entries()) {
-        if (index > 0 && index % 20_000 === 0) {
-          await new Promise<void>((resolve) => setTimeout(resolve, 0));
-          signal.throwIfAborted();
-        }
-        const candidate = choose(slot, shot, [], rankShot);
+        if (index > 0 && index % 4096 === 0) await checkpoint();
+        const candidate = choose(slot, required, shot, [], rankShot);
         if (!candidate) continue;
         if (targetCut && candidate.rank < (bySource.get(shot.source)?.rank ?? Infinity)) {
           bySource.set(shot.source, { shot, rank: candidate.rank });
@@ -511,18 +576,26 @@ export async function planAutomaticMontage(
           ordered = { shot, rank: candidate.rank };
         }
         if (shortlist.length >= 24 && candidate.rank >= shortlist[shortlist.length - 1]!.rank) continue;
-        shortlist.push({ shot, rank: candidate.rank });
-        shortlist.sort((a, b) => a.rank - b.rank);
+        // Insert after equal scores to preserve deterministic source order.
+        let at = shortlist.length;
+        while (at && shortlist[at - 1]!.rank > candidate.rank) at--;
+        shortlist.splice(at, 0, { shot, rank: candidate.rank, candidate });
         if (shortlist.length > 24) shortlist.pop();
       }
       const sourceChoices = [...bySource.values()].sort((a, b) => a.rank - b.rank).slice(0, 12);
       if (options && !targetCut) {
-        reviewChoices.set(slot.start, shortlist.slice(0, 12).flatMap(({ shot }) =>
-          choose(slot, shot, [], rankShot)?.choice ?? []));
+        reviewChoices.set(slot.start, shortlist.slice(0, 12).map(({ candidate }) => candidate.choice));
       }
+      // Only a previous use of this exact shot changes its available window.
+      // The score and the reserved regions are fixed for the duration of a slot.
+      const ranked = new Map(shortlist.map(({ shot, candidate }) => [shot, candidate]));
+      const recent = chosen.slice(-10);
+      if (anchor) recent.push(anchor);
+      const common = [...shortlist, ...sourceChoices].map(({ shot }) => shot);
+      const weight = 0.86 ** (position - cursor);
       const continuations = beam.flatMap((sequence) => {
         const last = sequence.choices[sequence.choices.length - 1] ?? previous;
-        const candidates = new Set([...shortlist, ...sourceChoices].map(({ shot }) => shot));
+        const candidates = new Set(common);
         if (ordered) candidates.add(ordered.shot);
         for (const neighbor of [last, anchor]) {
           if (!neighbor) continue;
@@ -531,13 +604,14 @@ export async function planAutomaticMontage(
           for (const shot of linked.slice(Math.max(0, order - 3), order + 5)) candidates.add(shot);
         }
         return [...candidates].flatMap((shot) => {
-          const candidate = choose(slot, shot, sequence.choices, rankShot);
+          const cached = ranked.get(shot);
+          const candidate = cached && !sequence.choices.some((entry) => entry.shot === shot)
+            ? cached : choose(slot, required, shot, sequence.choices, rankShot);
           if (!candidate) return [];
           const { choice } = candidate;
           const joins = (last ? join(last, choice, slot.phrase) : 0) + (anchor ? join(choice, anchor, false) : 0);
-          const repeats = shot.fingerprints.length && [...chosen.slice(-10), ...sequence.choices, ...(anchor ? [anchor] : [])]
-            .some(({ shot: other }) => shot !== other && nearDuplicate(shot.fingerprints, other.fingerprints));
-          const weight = 0.86 ** (position - cursor);
+          const matches = ({ shot: other }: Choice) => shot !== other && nearDuplicate(shot.fingerprints, other.fingerprints);
+          const repeats = shot.fingerprints.length && (recent.some(matches) || sequence.choices.some(matches));
           return [{ choices: [...sequence.choices, choice], score: sequence.score + weight * (candidate.rank + joins + (repeats ? 6 : 0)) }];
         });
       }).sort((a, b) => a.score - b.score);

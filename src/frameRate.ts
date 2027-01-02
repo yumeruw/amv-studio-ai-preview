@@ -21,6 +21,9 @@ const FRAME_RATES: Array<{ aliases: number[]; ratio: FrameRateRatio }> = [
 
 const RATE_MATCH_TOLERANCE = 1e-9;
 
+/** Project documents keep the decimal alias. Frame calculations use the exact ratio. */
+export const projectFpsChoices = FRAME_RATES.map(({ aliases }) => aliases[0]!);
+
 export const projectFrameRate = (fps: number): FrameRateRatio => {
   if (!Number.isFinite(fps)) throw new Error('La cadence du projet est invalide.');
   const match = FRAME_RATES.find(({ aliases }) => aliases.some((alias) => Math.abs(fps - alias) <= RATE_MATCH_TOLERANCE));
