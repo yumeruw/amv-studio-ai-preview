@@ -1,5 +1,6 @@
 <p align="center">
   <a href="README.md"><b>English</b></a> &nbsp; · &nbsp;
+  <a href="#last-train-du-dérushage-au-mp4">Démo et projet</a> &nbsp; · &nbsp;
   <a href="docs/FIRST_EDIT.fr.md">Mon premier AMV</a> &nbsp; · &nbsp;
   <a href="docs/INSTALLATION.md">Installation</a> &nbsp; · &nbsp;
   <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.2.2-alpha.1">Version 0.2.2-alpha.1</a>
@@ -7,7 +8,7 @@
 
 ![AMV Studio AI · Yumeruw](docs/brand/sakura.webp)
 
-**AMV Studio AI** est un logiciel de montage de clips d’animation pour Windows et Linux. Retrouvez un plan dans un épisode, calez la coupe sur la musique et exportez votre AMV en MP4. Tout le montage se fait sur votre ordinateur. L’IA est facultative.
+**AMV Studio AI** est un logiciel de montage pour Windows et Linux. Retrouvez un plan dans un épisode, calez la coupe sur la musique et exportez votre AMV en MP4. Vous pouvez tout monter à la main. Si vous voulez essayer un autre découpage, le Studio IA en propose un à partir de vos vidéos.
 
 <p align="center">
   <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/amv-studio-ai_0.2.2_x64-setup.exe"><img src="docs/brand/windows.svg" width="238" alt="Télécharger pour Windows x64 (EXE)"></a>
@@ -30,29 +31,42 @@ Microsoft Defender a signalé l’exécutable avec d’anciennes définitions. A
 
 </details>
 
-## Dans les coulisses de Last Train
+## Last Train, du dérushage au MP4
 
-Le train passe. Sur un coup de caisse claire, on coupe sur le regard de la voyageuse. Voici comment choisir ces deux plans et trouver le bon moment pour passer de l’un à l’autre.
+Le train traverse le pont. À 1,50 s, sur un coup de caisse claire, le train apparaît dans l’œil de la voyageuse. Ouvrez le projet et essayez d’avancer la coupe de deux images. Écoutez la différence.
 
-[![Démo de Last Train · télécharger la vidéo en français](docs/brand/preview-fr.webp)](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/last-train-fr.mp4)
+[![Last Train. Télécharger la démo en français, 48 secondes.](docs/brand/preview-fr.webp)](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/last-train-fr.mp4)
 
-[**Télécharger la démo · MP4 · 38 s · 8,8 Mo**](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/last-train-fr.mp4) &nbsp; · &nbsp; [Refaire la coupe avec les deux plans fournis](docs/FIRST_EDIT.fr.md)
+[**Télécharger la vidéo** · MP4 · 48 s](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/last-train-fr.mp4) &nbsp; · &nbsp; [**Télécharger le projet modifiable** · ZIP · 10,6 Mo](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/Last-Train.zip) &nbsp; · &nbsp; [Suivre le guide](docs/FIRST_EDIT.fr.md)
 
-Les captures montrent l’interface de l’alpha sur un projet préparé pour la vidéo. [Comment on a préparé les images et le son](docs/PROJECT_OVERVIEW.md#last-train)
+Décompressez le ZIP. Gardez les trois fichiers ensemble et ouvrez `Last-Train.amvproj` depuis l’accueil. Le montage est prêt à lire et à modifier, sans modèle à installer.
 
-## Du premier plan à l’export
+| Dans la vidéo | À essayer dans l’application |
+| --- | --- |
+| 00:04 · Dérushage | Analysez `Last-Train.mp4` avec **Détecter les plans**. Cliquez sur la deuxième vignette pour revoir le reflet. |
+| 00:13 · Studio IA | Dans un projet vide, choisissez `Last-Train.wav` et cochez la vidéo. Réglez le rythme des coupes dans **Direction artistique**, puis cliquez sur **Créer le montage**. |
+| 00:24 · Plan sélectionné | Verrouillez le plan à garder avant d’essayer une variante. **Ajouter au montage** place le résultat et sa musique après le dernier clip. |
+| 00:29 · Montage | Regardez la coupe entre le train et le reflet, image par image avec `←` et `→`. |
+| 00:34 · Export | Enregistrez le projet, puis exportez avec le son en AAC. Le clip final commence à 00:39 dans la vidéo. |
 
-Dans **Dérushage**, chaque vignette correspond à un plan de la vidéo. Cliquez sur un plan pour le revoir. Depuis un projet, vous pouvez l’ajouter directement au montage. La bibliothèque conserve les analyses compatibles pour vos prochains AMV.
+Les écrans du Studio montrent un découpage préparé pour l’exercice. La dernière séquence est le rendu du projet fourni. [Comment la démo a été réalisée](docs/PROJECT_OVERVIEW.md#last-train)
 
-![Les huit plans de Last Train dans le Dérushage](docs/brand/shots-fr.webp)
+<details>
+<summary>Voir les écrans du Dérushage, du Studio IA et de Montage</summary>
 
-Dans le **Studio IA**, ouvrez le morceau et choisissez vos vidéos. Quand l’analyse de la musique est terminée, cliquez sur **Créer le montage**. Si un plan tombe pile sur le refrain, verrouillez-le avant d’essayer une variante. **Ajouter au montage** place la proposition et sa musique à la suite des clips existants.
+Le Dérushage conserve les analyses compatibles pour vos prochains projets. Depuis un projet ouvert, vous pouvez ajouter un plan directement à la timeline.
 
-![Les huit plans alignés sur la musique dans le Studio IA](docs/brand/studio-fr.webp)
+![Le reflet sélectionné parmi les huit plans du Dérushage](docs/brand/shots-fr.webp)
 
-**Montage** permet de déplacer la coupe image par image, d’ajuster le son et de superposer plusieurs pistes. Si vous préférez tout monter à la main, commencez ici. Avant l’export, vérifiez que la musique s’arrête bien à la fin de votre dernière image.
+Dans le Studio IA, cliquez sur un plan sous la musique pour accéder à ses réglages.
 
-![Le plan de la voyageuse et les pistes vidéo et audio dans Montage](docs/brand/edit-fr.webp)
+![Le plan du reflet verrouillé dans le Studio IA](docs/brand/studio-fr.webp)
+
+Dans Montage, ajustez les coupes, superposez des pistes et réglez le son. Vérifiez la fin de la piste audio pour éviter un écran noir après la dernière image.
+
+![Le reflet dans le moniteur et la tête de lecture sur la première coupe](docs/brand/edit-fr.webp)
+
+</details>
 
 ## Que faut-il installer ?
 
@@ -67,11 +81,13 @@ Au premier lancement, choisissez **Montage essentiel**. Vous pourrez ajouter les
 
 Il n’y a pas encore de minimum de mémoire validé pour tous les usages. Les performances dépendent du matériel et des modèles choisis. [Installation et dépannage](docs/INSTALLATION.md) · [Mesures sur des projets de test](docs/PROJECT_OVERVIEW.md#recorded-measurements)
 
-## Où en est le projet ?
+## Quelle version choisir ?
 
-- **Dans l’alpha** — montage multipiste, dérushage, recherche par description et propositions de montage modifiables. Les outils IA peuvent manquer une action très courte ou choisir un mauvais raccord.
-- **En cours de vérification** — détection des flashes et des fondus, temps d’ouverture des projets et réutilisation des analyses.
-- **À explorer** — mieux suivre un personnage d’un plan à l’autre et comparer plusieurs raccords sur un même passage.
+Les liens en haut de page installent la **0.2.2-alpha.1**. Vous pouvez déjà monter sur plusieurs pistes, détecter les coupes, chercher un plan par description et modifier une proposition du Studio. Relisez le montage avant l’export. Une action brève peut passer inaperçue ou un raccord tomber au mauvais moment.
+
+La **0.2.3 est en développement**. Elle ajoute notamment Beat This! pour le repérage des temps et l’export de timelines en XML ou en OpenTimelineIO. Pour DaVinci Resolve, nous recommandons le XML. Lors de nos essais, Resolve a associé un plan ralenti au mauvais média en OTIO.
+
+Nous vérifions aussi la détection des flashes et des fondus, le temps d’ouverture des projets et la réutilisation des analyses. Le suivi d’un personnage d’un plan à l’autre et la comparaison de raccords sur un même passage restent à l’étude.
 
 La version Linux cible Ubuntu 24.04 x64. Les partages réseau Windows ne sont pas pris en charge. Consultez les [limites connues et l’avis GLib sous Linux](SECURITY.md).
 

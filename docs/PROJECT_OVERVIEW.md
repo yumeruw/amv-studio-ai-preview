@@ -1,8 +1,8 @@
 # Project architecture and demonstration · Architecture et démonstration
 
-AMV Studio AI brings media review, music analysis, a local editing assistant and a conventional timeline together in one desktop application. The same project document backs manual edits, Studio proposals and agent-assisted changes. The agent can help assemble and revise a cut; the editor remains the place to inspect and decide what belongs in the final AMV.
+AMV Studio AI brings media review, music analysis, a local editing assistant and a conventional timeline together in one desktop application. Manual edits, Studio proposals and agent-assisted changes share a project file. Review the agent’s suggestions in the editor and decide which shots to keep.
 
-AMV Studio AI réunit le dérushage, l’analyse musicale, un assistant de montage local et une timeline classique dans une application de bureau. Un même document de projet conserve les montages manuels, les propositions du Studio et les retouches de l’agent. Celui-ci aide à construire et à revoir une séquence ; le dernier mot reste à la personne qui monte.
+AMV Studio AI réunit le dérushage, l’analyse musicale, un assistant de montage local et une timeline classique dans une application de bureau. Un même document de projet conserve les montages manuels, les propositions du Studio et les retouches de l’agent. Vous pouvez examiner les suggestions de l’agent dans l’éditeur et choisir les plans à garder.
 
 ## From media to timeline · Des médias à la timeline
 
@@ -41,7 +41,7 @@ flowchart LR
 
 ### A local agent with editor tools · Un agent local relié à l’éditeur
 
-The agent is more than a chat panel: it can read structured evidence from the open project and ask the editor to perform specific operations. The tool set differs between AI Studio and Montage. It includes reading music passages and directions, inspecting the timeline and source indexes, reviewing a draft, examining candidate frames, finding alternatives, regenerating a passage, and proposing or applying supported shot changes. It does not get unrestricted shell access.
+The agent reads structured data from the open project and asks the editor to perform specific operations. The tool set differs between AI Studio and Montage. It includes reading music passages and directions, inspecting the timeline and source indexes, reviewing a draft, examining candidate frames, finding alternatives, regenerating a passage, and proposing or applying supported shot changes. It does not get unrestricted shell access.
 
 L’agent n’est pas qu’une fenêtre de discussion : il peut consulter les données structurées du projet et demander des opérations précises à l’éditeur. Ses outils varient entre le Studio IA et Montage. Ils permettent notamment de lire des passages musicaux et leur direction, d’examiner la timeline et les index, de revoir un brouillon, d’inspecter des images candidates, de trouver des variantes, de régénérer un passage et de proposer des changements de plans pris en charge. Il ne dispose pas d’un accès libre au terminal.
 
@@ -64,7 +64,7 @@ L’accès aux médias dépend de la session active du projet ou du Dérushage. 
 
 ### GPU acceleration is per component · L’accélération GPU dépend du composant
 
-GPU support is optional and is not one shared switch. FFmpeg hardware decoding/encoding depends on the selected FFmpeg build, GPU and driver. PyTorch CUDA is a separate optional environment used by compatible visual models and TransNetV2. llama.cpp has its own CPU/CUDA runtime for the local agent. The public Linux setup currently offers the agent on CPU; CUDA availability on one model path does not imply support on another. Verify each component from **Settings → Setup**.
+Each component handles GPU acceleration separately. FFmpeg hardware decoding/encoding depends on the selected FFmpeg build, GPU and driver. PyTorch CUDA is a separate optional environment used by compatible visual models and TransNetV2. llama.cpp has its own CPU/CUDA runtime for the local agent. The public Linux setup currently offers the agent on CPU; CUDA availability on one model path does not imply support on another. Verify each component from **Settings → Setup**.
 
 L’accélération graphique est facultative et ne repose pas sur un réglage unique. Le décodage et l’encodage matériels de FFmpeg dépendent du build choisi, de la carte et du pilote. PyTorch CUDA est un environnement facultatif séparé, utilisé par les modèles visuels et TransNetV2 compatibles. llama.cpp possède son propre moteur CPU/CUDA pour l’agent. La configuration Linux publique propose actuellement l’agent sur CPU ; CUDA pour un modèle ne garantit pas sa disponibilité pour les autres. Vérifiez chaque composant dans **Paramètres → Configuration**.
 
@@ -84,15 +84,19 @@ L’accélération graphique est facultative et ne repose pas sur un réglage un
 
 ### Last Train
 
-[English video · 38 s](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/last-train-en.mp4) · [Vidéo française · 38 s](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/last-train-fr.mp4)
+[English video · 48 s](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/last-train-en.mp4) · [Vidéo française · 48 s](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/last-train-fr.mp4)
 
-The train crosses the bridge, then appears in the passenger’s eye. The [first edit guide](FIRST_EDIT.md) includes both shots so you can try the cut with your own music.
+The train crosses a bridge, then appears in the passenger’s eye. The [first edit guide](FIRST_EDIT.md) includes the editable project and two separate shots for practising the cut.
 
-The animation was drawn for this demo. Sound generated the instrumental track. The screenshots use the React interface from 0.2.2-alpha.1 in a browser with a simulated desktop connection. We supplied the shot boundaries and the eight-shot sequence. The public Librosa worker analysed twelve seconds of the soundtrack and found 23 beats at 119.68 BPM. The video combines those screens with animated camera moves, captions and a separate final cut. It shows the editing workflow. It doesn’t measure processing speed or the quality of an automatic edit.
+We drew eight shots for this demo. Sound generated the instrumental track. The public Librosa worker found 18 beats in the nine-second excerpt supplied with the project. FFmpeg detected all seven scene changes in the 24-second source.
 
-Le train traverse le pont, puis on le retrouve dans l’œil de la voyageuse. Les deux plans sont dans le [guide du premier montage](FIRST_EDIT.fr.md). Essayez le raccord avec votre musique.
+The walkthrough uses the 0.2.2-alpha.1 React interface in a browser with a simulated desktop connection. We prepared the shot order and added the pointer, close-ups and captions in post. At 00:39 you see the actual project export. We ran the Rust exporter on the same extracted project in 0.2.2 and the development build of 0.2.3. On this Windows machine, the two 270-frame MP4 files were identical. The video doesn’t measure processing speed or the quality of an automatic edit.
 
-Les dessins ont été créés pour cette démo et la musique instrumentale a été générée avec Sound. Les captures montrent l’interface React de la version 0.2.2-alpha.1 dans un navigateur. La liaison avec l’application de bureau est simulée. Nous avons préparé les huit plans et leur ordre. Le module Librosa de la version publique a analysé douze secondes du morceau et repéré 23 temps à 119,68 BPM. Les mouvements de caméra, les légendes et la séquence finale ont été montés séparément. La vidéo illustre les gestes de montage. Elle ne permet pas de juger la vitesse des calculs ou la qualité d’un montage automatique.
+Le train traverse un pont, puis on le retrouve dans l’œil de la voyageuse. Le [guide du premier montage](FIRST_EDIT.fr.md) propose le projet modifiable et deux plans séparés pour essayer ce raccord.
+
+Nous avons dessiné huit plans pour la démo. Sound a généré la musique instrumentale. Le module Librosa de la version publique a repéré 18 temps dans l’extrait de neuf secondes fourni avec le projet. FFmpeg a retrouvé les sept changements de plan dans les 24 secondes de vidéo source.
+
+Les captures montrent l’interface React de la 0.2.2-alpha.1 dans un navigateur. La liaison avec l’application de bureau est simulée. Nous avons choisi l’ordre des plans et ajouté le pointeur, les gros plans et les légendes au montage. À 00:39, vous voyez le rendu du projet. Sur le même poste Windows, les moteurs d’export Rust de la 0.2.2 et de la 0.2.3 en développement ont produit deux MP4 identiques de 270 images à partir du projet décompressé. La vidéo ne mesure ni la vitesse des calculs ni la qualité d’une proposition automatique.
 
 ## Recorded measurements
 

@@ -2,7 +2,13 @@
 
 [English](FIRST_EDIT.md) · [Retour à AMV Studio AI](../README.fr.md) · [Installation sous Windows](INSTALLATION.md#windows-desktop-installation) ou [Ubuntu](INSTALLATION.md#linux-desktop-installation)
 
-Le train traverse le pont au coucher du soleil. Sur un coup de caisse claire, on passe au regard de la voyageuse. Pour refaire ce raccord, téléchargez les deux plans muets de quatre secondes et choisissez un morceau que vous avez le droit d’utiliser. Prenez un passage où la batterie s’entend bien.
+[Télécharger Last Train et ses médias (ZIP, 10,6 Mo)](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/Last-Train.zip)
+
+Décompressez l’archive dans un dossier de votre choix. Depuis l’accueil, ouvrez `Last-Train.amvproj`. Gardez `Last-Train.mp4` et `Last-Train.wav` à côté du projet. Si l’application vous demande de les lire, vérifiez les noms avant d’autoriser l’accès.
+
+Lancez la lecture avec `Espace`. Le premier raccord arrive à **1,50 s**, à l’image 45. Le train quitte le pont et réapparaît dans l’œil de la voyageuse. Le projet contient huit plans sur neuf secondes de musique. Vous pouvez déjà [exporter le clip](#exporter-le-mp4).
+
+Pour refaire ce raccord à la main, créez un projet vide. Téléchargez les deux plans muets de quatre secondes ci-dessous. Utilisez `Last-Train.wav` ou un morceau que vous avez le droit d’utiliser, avec une batterie bien audible.
 
 [Le train sur le pont · MP4](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/train.mp4) · [Le reflet dans l’œil · MP4](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/eye.mp4) · [Télécharger la démo complète](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/last-train-fr.mp4)
 
@@ -37,6 +43,8 @@ Enregistrez le projet avec `Ctrl+S`. Cliquez sur **Exporter**, gardez les régla
 
 ## Si vos deux plans sont dans une longue vidéo
 
+Pour essayer avec les images de la démo, utilisez le fichier de 24 secondes `Last-Train.mp4` du ZIP. Il contient les huit plans avant montage.
+
 Ouvrez **Dérushage** depuis le projet. Cliquez sur **Ajouter des vidéos…**, cochez uniquement **Détecter les plans** et choisissez **FFmpeg** dans **Réglages avancés**. Cliquez sur **Lancer l’analyse**.
 
 Cliquez sur une vignette pour revoir l’extrait, puis sur **Ajouter le plan au montage**. Ce bouton apparaît uniquement quand vous ouvrez le Dérushage depuis un projet. Depuis l’accueil, vous pouvez parcourir les plans sans avoir de montage ouvert.
@@ -45,10 +53,12 @@ Cliquez sur une vignette pour revoir l’extrait, puis sur **Ajouter le plan au 
 
 ## Essayer un autre découpage avec le Studio IA
 
-Pour comparer les deux versions, créez un second projet. **Ajouter au montage** place la proposition et sa musique après le dernier clip de la timeline.
+Pour comparer les versions, créez un projet vide. **Ajouter au montage** place la proposition et sa musique après le dernier clip de la timeline.
 
-Pour un morceau plus long, prévoyez davantage de vidéos. Dans le **Studio IA**, cliquez sur **Choisir un fichier…** pour ouvrir votre morceau. Si Librosa est indisponible, sélectionnez **Analyse intégrée (Rust)**. Dans **Vidéos à utiliser**, cochez les vidéos qui vous intéressent ou ajoutez-en avec **Fichiers…**.
+Reprenez les deux médias du ZIP pour essayer. Pour un morceau plus long, prévoyez davantage de vidéos. Dans le **Studio IA**, cliquez sur **Choisir un fichier…** pour ouvrir votre morceau. Si Librosa est indisponible, sélectionnez **Analyse intégrée (Rust)**. Dans **Vidéos à utiliser**, cochez les vidéos qui vous intéressent ou ajoutez-en avec **Fichiers…**.
 
-Une fois l’analyse terminée et les vidéos sélectionnées, cliquez sur **Créer le montage**. Regardez à quel moment le Studio change de plan. Cliquez sur **Essayer une variante** pour voir une autre proposition ou sur **Ajouter au montage** pour reprendre les coupes à la main. L’export utilise les clips présents dans *Montage*.
+Dans **Direction artistique**, déplacez **Rythme des coupes** vers la droite si vous voulez plus de changements de plan. Une fois la musique analysée et la vidéo sélectionnée, cliquez sur **Créer le montage**. Le résultat peut différer de la vidéo de présentation.
+
+Cliquez sur une vignette sous la musique, puis sur **Verrouiller** pour garder ce plan. Essayez une variante. Quand le rythme vous convient, cliquez sur **Ajouter au montage**. Ouvrez **Montage** et regardez la fin de la timeline pour retrouver les clips ajoutés. C’est cette timeline que l’application exporte.
 
 ![La musique et les plans proposés pour Last Train dans le Studio IA](brand/studio-fr.webp)

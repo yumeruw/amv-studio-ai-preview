@@ -1,5 +1,6 @@
 <p align="center">
   <a href="README.fr.md"><b>Français</b></a> &nbsp; · &nbsp;
+  <a href="#last-train-from-footage-to-mp4">Demo and project</a> &nbsp; · &nbsp;
   <a href="docs/FIRST_EDIT.md">Your first AMV</a> &nbsp; · &nbsp;
   <a href="docs/INSTALLATION.md">Installation</a> &nbsp; · &nbsp;
   <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/tag/v0.2.2-alpha.1">Release 0.2.2-alpha.1</a>
@@ -7,7 +8,7 @@
 
 ![AMV Studio AI · Yumeruw](docs/brand/sakura.webp)
 
-**AMV Studio AI** is an anime music video editor for Windows and Linux. Find a shot in an episode, cut it to the beat and export your AMV as an MP4. You can do all of this on your computer without installing an AI model.
+**AMV Studio AI** is a video editor for Windows and Linux. Find a shot in an episode, cut it to the beat and export your AMV as an MP4. Edit by hand or ask AI Studio for a different cut using your footage.
 
 <p align="center">
   <a href="https://github.com/yumeruw/amv-studio-ai-preview/releases/download/v0.2.2-alpha.1/amv-studio-ai_0.2.2_x64-setup.exe"><img src="docs/brand/windows.svg" width="238" alt="Download for Windows x64 (EXE)"></a>
@@ -30,29 +31,42 @@ Older Microsoft Defender definitions flagged the executable. After updating the 
 
 </details>
 
-## Inside the edit · Last Train
+## Last Train, from footage to MP4
 
-A train crosses the bridge. On the snare hit, we cut to the passenger’s eye. Watch how the two shots come together, then try the cut yourself.
+A train crosses the bridge. At 1.50 seconds, the snare hits and the train appears in the passenger’s eye. Open the project and move that cut two frames earlier. Listen to the difference.
 
-[![Last Train demo · download the English video](docs/brand/preview-en.webp)](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/last-train-en.mp4)
+[![Last Train. Download the 48-second English demo.](docs/brand/preview-en.webp)](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/last-train-en.mp4)
 
-[**Download the demo · MP4 · 38 s · 8.8 MB**](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/last-train-en.mp4) &nbsp; · &nbsp; [Try the edit with both sample clips](docs/FIRST_EDIT.md)
+[**Download the video** · MP4 · 48 s](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/last-train-en.mp4) &nbsp; · &nbsp; [**Get the editable project** · ZIP · 10.6 MB](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/Last-Train.zip) &nbsp; · &nbsp; [Follow the guide](docs/FIRST_EDIT.md)
 
-The video uses the alpha interface with a staged project. [How we made the demo](docs/PROJECT_OVERVIEW.md#last-train)
+Extract the ZIP, keep all three files together and open `Last-Train.amvproj` from the home screen. You can play and edit the project without installing any AI models.
 
-## From footage to final cut
+| In the video | Try it in the app |
+| --- | --- |
+| 00:04 · Shot review | Analyse `Last-Train.mp4` with **Detect shots**. Click the second thumbnail to see the reflection. |
+| 00:13 · AI Studio | In an empty project, choose `Last-Train.wav` and select the video. Set the cut pace in **Art direction**, then click **Create edit**. |
+| 00:24 · Selected shot | Lock the shot you want to keep before trying a variation. **Add to timeline** places the edit and its music after the last clip. |
+| 00:29 · Montage | Step through the cut from the train to the reflection with `←` and `→`. |
+| 00:34 · Export | Save the project and export with AAC audio. The finished clip starts at 00:39 in the video. |
 
-**Shot review** turns an episode into a strip of thumbnails. Click a shot to watch it. Open Shot review from a project to add a shot straight to the timeline. The library keeps compatible analyses for your next edit.
+The Studio screens use a sequence prepared for this exercise. The final clip is an export of the project you can download here. [How we made the demo](docs/PROJECT_OVERVIEW.md#last-train)
 
-![Eight shots from Last Train in Shot review](docs/brand/shots-en.webp)
+<details>
+<summary>View Shot review, AI Studio and Montage screenshots</summary>
 
-In **AI Studio**, open the song and pick your footage. Once the app has analysed the music, click **Create edit**. If one shot lands exactly where you want it, lock it before trying a variation. **Add to timeline** places the proposed cut and its soundtrack after the last clip on your timeline.
+Shot review keeps compatible analyses for your next edit. Open it from a project to add a shot straight to the timeline.
 
-![The shots lined up under the music in AI Studio](docs/brand/studio-en.webp)
+![The reflection selected from eight shots in Shot review](docs/brand/shots-en.webp)
 
-**Montage** lets you trim a cut frame by frame, adjust the sound and layer tracks. Start here if you like to edit by hand. Before you export, check that the music ends where you want the picture to stop.
+Click a shot below the waveform in AI Studio to open its controls.
 
-![The passenger in the preview monitor above the video and audio tracks](docs/brand/edit-en.webp)
+![The reflection shot locked in AI Studio](docs/brand/studio-en.webp)
+
+In Montage, trim clips, layer tracks and adjust the sound. Check where the music ends to avoid a stretch of black after the last frame.
+
+![The reflection in the monitor with the playhead on the first cut](docs/brand/edit-en.webp)
+
+</details>
 
 ## What do I need to install?
 
@@ -67,11 +81,13 @@ Choose **Essential editing** the first time you open the app. You can add tools 
 
 There’s no single tested memory minimum for every workflow. Performance depends on your hardware and the models you choose. [Setup and troubleshooting](docs/INSTALLATION.md) · [Measurements from test projects](docs/PROJECT_OVERVIEW.md#recorded-measurements)
 
-## What’s next?
+## Which version is available?
 
-- **In the alpha** — multitrack editing, shot detection, search by description and editable AI proposals. Short actions can slip through, and suggested cuts still need a watch-through.
-- **Being tested** — flash and fade detection, project opening times and reuse of previous analyses.
-- **Exploring** — following a character across shots and comparing different cuts for the same passage.
+The downloads above install **0.2.2-alpha.1**. You can already edit on multiple tracks, detect cuts, search by description and revise Studio proposals. Watch the edit before exporting. A short action can slip through or a cut can land on the wrong beat.
+
+**0.2.3 is in development.** It adds Beat This! for beat tracking and timeline export to XML and OpenTimelineIO. We recommend XML for DaVinci Resolve. In our OTIO import, Resolve linked one slow-motion shot to the wrong file.
+
+We’re also testing flash and fade detection, project opening times and reuse of previous analyses. We’re exploring ways to follow a character across shots and compare cuts for the same passage.
 
 Linux packages target Ubuntu 24.04 x64. Windows network shares are currently unsupported. See [known limitations and the Linux GLib advisory](SECURITY.md).
 

@@ -2,7 +2,13 @@
 
 [Français](FIRST_EDIT.fr.md) · [Back to AMV Studio AI](../README.md) · [Install on Windows](INSTALLATION.md#windows-desktop-installation) or [Ubuntu](INSTALLATION.md#linux-desktop-installation)
 
-In *Last Train*, we cut from a train crossing a bridge to its reflection in the passenger’s eye. The cut lands on a snare hit. Try it with the two silent four-second clips below and a track you have permission to use. Pick a passage with a clear drum beat.
+[Download Last Train and its media (ZIP, 10.6 MB)](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/Last-Train.zip)
+
+Extract the archive into a folder of your choice. Open `Last-Train.amvproj` from the home screen. Keep `Last-Train.mp4` and `Last-Train.wav` next to the project. If the app asks to read the media, check the filenames before granting access.
+
+Press `Space` to play. The first cut lands at **1.50 seconds**, on frame 45. The train leaves the bridge and reappears in the passenger’s eye. The project contains eight shots in nine seconds. You can [export the clip](#export-the-mp4) right away.
+
+To make this cut by hand, start an empty project and download the two silent four-second shots below. Use `Last-Train.wav` or a track you have permission to use. Pick a passage with a clear drum beat.
 
 [Train on the bridge · MP4](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/train.mp4) · [Reflection in the eye · MP4](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/eye.mp4) · [Download the full demo](https://github.com/yumeruw/amv-studio-ai-preview/raw/refs/heads/main/docs/brand/last-train-en.mp4)
 
@@ -37,6 +43,8 @@ Save your project with `Ctrl+S`. Click **Export**, keep the project settings and
 
 ## Find two shots in a longer video
 
+Try this with `Last-Train.mp4` from the ZIP. It contains all eight shots before editing and runs for 24 seconds.
+
 Open **Shot review** from your project. Click **Add videos…**, leave only **Detect shots** checked and choose **FFmpeg** under **Advanced settings**. Click **Start analysis**.
 
 Click a thumbnail to watch the shot, then **Add shot to montage** to use it. If that button is missing, open Shot review from a project. The home screen also lets you browse shots without opening an edit.
@@ -45,10 +53,12 @@ Click a thumbnail to watch the shot, then **Add shot to montage** to use it. If 
 
 ## Try a different cut in AI Studio
 
-Create a second project to compare versions. **Add to timeline** places the proposed edit and its soundtrack after the last clip on your timeline.
+Start an empty project to compare versions. **Add to timeline** places the proposed edit and its soundtrack after the last clip on your timeline.
 
-For a longer song, use a larger pool of footage. In **AI Studio**, click **Choose a file…** to pick the song. If Librosa is unavailable, select **Built-in analysis (Rust)**. Under **Videos to use**, select your footage or click **Files…** to add more.
+Use both media files from the ZIP to try this. For a longer song, use a larger pool of footage. In **AI Studio**, click **Choose a file…** to pick the song. If Librosa is unavailable, select **Built-in analysis (Rust)**. Under **Videos to use**, select your footage or click **Files…** to add more.
 
-Once the music analysis finishes and you’ve selected your footage, click **Create edit**. Watch where the Studio cuts from one shot to the next. Click **Try a variation** for another take or **Add to timeline** to fine-tune the cuts by hand. Export uses the clips in *Montage*.
+Under **Art direction**, move **Cut pace** to the right for more frequent cuts. Once the music analysis finishes and you’ve selected your footage, click **Create edit**. Your result may differ from the demo.
+
+Click a thumbnail under the music, then **Lock** to keep the shot. Click **Try a variation**. When the pace feels right, click **Add to timeline**. Open **Montage** and look at the end of the timeline for the new clips. This is the timeline the app exports.
 
 ![The soundtrack and proposed shots for Last Train in AI Studio](brand/studio-en.webp)
